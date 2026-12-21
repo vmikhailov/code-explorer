@@ -8,6 +8,7 @@
 //! - Strictly monotonic percentage guarantees and low-overhead throttling for
 //!   parallel `rayon` loops (zero string allocation on skipped ticks)
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -123,14 +124,51 @@ impl ProgressPhase {
     }
 }
 
-/// Canonical progress event emitted by [`ProgressTracker`].
+/// Semantic lifecycle kind of a [`ProgressEvent`].
+///
+/// Separates block start/completion boundaries from high-frequency intra-block ticks
+/// so output sinks decide granularity structurally without parsing message strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressEventKind {
+    /// Start of a logical phase or processing block.
+    BlockStarted,
+    /// Intra-block progress tick (subject to output throttling / deduplication).
+    Tick,
+    /// Explicit logical milestone inside a phase (e.g. a finished project).
+    Milestone,
+    /// Completion of a logical phase or processing block.
+    BlockCompleted,
+    /// Terminal scan completion (`100%`).
+    ScanCompleted,
+    /// Terminal scan failure.
+    ScanFailed,
+}
+
+impl ProgressEventKind {
+    #[inline]
+    pub const fn is_boundary(self) -> bool {
+        matches!(
+            self,
+            Self::BlockStarted | Self::BlockCompleted | Self::ScanCompleted | Self::ScanFailed
+        )
+    }
+}
+
+/// Canonical structured progress event emitted by [`ProgressTracker`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressEvent {
+    pub kind: ProgressEventKind,
     pub phase: ProgressPhase,
     pub tag: &'static str,
+    /// Clean, percentage-free event/block name (e.g. `"Inferring parameter natures"`).
+    pub event: Cow<'static, str>,
     /// Monotonically non-decreasing completion percentage in `0.0..=100.0`.
     pub percentage: f32,
-    /// Human-readable status description.
+    /// Optional block-local percentage (`0..=100`) stored separately from `event`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_pct: Option<u8>,
+    /// Human-readable status description (for UI/WS compatibility).
     pub message: String,
     /// Optional active item (relative file path, manifest path, or Layer 5 pass name).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +177,7 @@ pub struct ProgressEvent {
     pub processed: usize,
     /// Total items in the current phase (or total nodes on completion).
     pub total: usize,
-    /// `true` for phase start/end/terminal milestones; `false` for intra-phase ticks.
+    /// `true` for block start/end and terminal milestones; `false` for intra-block ticks.
     pub is_phase_boundary: bool,
 }
 
@@ -148,16 +186,29 @@ impl ProgressEvent {
     /// `[L3] [ 42%] Parsing ASTs (420/1000 files) — src/lib.rs`
     pub fn format_cli_line(&self) -> String {
         let pct = self.percentage.round().clamp(0.0, 100.0) as u32;
-        format!("{} [{pct:>3}%] {}", self.tag, self.message)
+        if !self.message.is_empty() {
+            format!("{} [{pct:>3}%] {}", self.tag, self.message)
+        } else if let Some(lp) = self.local_pct {
+            format!("{} [{pct:>3}%] {} ({lp}%)...", self.tag, self.event)
+        } else {
+            format!("{} [{pct:>3}%] {}", self.tag, self.event)
+        }
     }
 
     /// Concise display label suitable for VS Code WebSocket `currentFile` / progress subtitle.
     pub fn display_detail(&self) -> String {
+        let base = if !self.message.is_empty() {
+            self.message.clone()
+        } else if let Some(lp) = self.local_pct {
+            format!("{} ({lp}%)...", self.event)
+        } else {
+            self.event.to_string()
+        };
         match &self.current_item {
-            Some(item) if !item.is_empty() && !self.message.contains(item.as_str()) => {
-                format!("{} — {}", self.message, item)
+            Some(item) if !item.is_empty() && !base.contains(item.as_str()) => {
+                format!("{base} — {item}")
             }
-            _ => self.message.clone(),
+            _ => base,
         }
     }
 }
@@ -259,9 +310,33 @@ impl PhaseWeights {
     }
 }
 
+/// Minimum interval before emitting an identical non-boundary progress line again,
+/// or another intra-stage text log line for the same `(phase, current_item)`.
+const IDENTICAL_EVENT_COOLDOWN: Duration = Duration::from_secs(1);
+
+/// Structural identity of a logical processing block / stage (percentage-free).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StageKey {
+    phase: ProgressPhase,
+    event: String,
+    current_item: Option<String>,
+}
+
+/// Structural signature of a tick including rounded overall & local percentages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TickSignature {
+    stage: StageKey,
+    overall_pct: u32,
+    local_pct: Option<u8>,
+}
+
 struct EmitGate {
     last_emit_at: Instant,
     last_emit_pct: f32,
+    last_tick: Option<TickSignature>,
+    last_tick_at: Instant,
+    last_log_stage: Option<StageKey>,
+    last_log_at: Instant,
 }
 
 /// Thread-safe unified progress coordinator for a single [`crate::IndexerV2::scan`] run.
@@ -295,6 +370,10 @@ impl ProgressTracker {
             gate: Mutex::new(EmitGate {
                 last_emit_at: past,
                 last_emit_pct: -10.0,
+                last_tick: None,
+                last_tick_at: past,
+                last_log_stage: None,
+                last_log_at: past,
             }),
         }
     }
@@ -319,12 +398,16 @@ impl ProgressTracker {
         if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
             return;
         }
+        let msg = message.into();
         let pct = self.advance_monotonic(self.weights.range(phase).start);
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::BlockStarted,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message.into(),
+            local_pct: None,
+            message: msg,
             current_item: None,
             processed: 0,
             total: 0,
@@ -343,13 +426,123 @@ impl ProgressTracker {
         if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
             return;
         }
+        let msg = message.into();
         let pct = self.advance_monotonic(self.weights.range(phase).end);
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::BlockCompleted,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message.into(),
+            local_pct: Some(100),
+            message: msg,
             current_item: None,
+            processed,
+            total,
+            is_phase_boundary: true,
+        });
+    }
+
+    /// Emits an explicit structured `BlockStarted` event for a named processing block.
+    pub fn begin_block(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        event: impl Into<Cow<'static, str>>,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let event = event.into();
+        let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
+        let message = format!("{event}...");
+        self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::BlockStarted,
+            phase,
+            tag: self.tag_for(phase),
+            event,
+            percentage: pct,
+            local_pct: Some(0),
+            message,
+            current_item: current_item.map(str::to_owned),
+            processed: 0,
+            total: 0,
+            is_phase_boundary: true,
+        });
+    }
+
+    /// Emits a structured intra-block `Tick` with separate `event` name and optional `local_pct`.
+    /// Zero string allocation occurs when the tick is throttled or deduplicated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn report_tick(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        event: impl Into<Cow<'static, str>>,
+        local_pct: Option<u8>,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let target_pct = self.weights.range(phase).interpolate(fraction);
+        if !self.should_emit_subprogress(target_pct) {
+            return;
+        }
+        let event = event.into();
+        let pct = self.advance_monotonic(target_pct);
+        let message = match local_pct {
+            Some(lp) => format!("{event} ({lp}%)..."),
+            None => format!("{event}..."),
+        };
+        self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Tick,
+            phase,
+            tag: self.tag_for(phase),
+            event,
+            percentage: pct,
+            local_pct,
+            message,
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total,
+            is_phase_boundary: false,
+        });
+    }
+
+    /// Emits an explicit structured `BlockCompleted` event for a named processing block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_block(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        event: impl Into<Cow<'static, str>>,
+        detail: Option<&str>,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let event = event.into();
+        let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
+        let message = match detail {
+            Some(d) if !d.is_empty() => format!("{event}: {d}"),
+            _ => format!("{event} (done)"),
+        };
+        self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::BlockCompleted,
+            phase,
+            tag: self.tag_for(phase),
+            event,
+            percentage: pct,
+            local_pct: Some(100),
+            message,
+            current_item: current_item.map(str::to_owned),
             processed,
             total,
             is_phase_boundary: true,
@@ -380,12 +573,16 @@ impl ProgressTracker {
             return;
         }
 
+        let msg = message_fn();
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Tick,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message_fn(),
+            local_pct: None,
+            message: msg,
             current_item: current_item.map(str::to_owned),
             processed,
             total,
@@ -424,12 +621,16 @@ impl ProgressTracker {
             gate.last_emit_pct = target_pct;
         }
 
+        let msg = message_fn();
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Tick,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message_fn(),
+            local_pct: None,
+            message: msg,
             current_item: current_item.map(str::to_owned),
             processed,
             total,
@@ -460,12 +661,16 @@ impl ProgressTracker {
             return;
         }
 
+        let msg = message_fn();
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Tick,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message_fn(),
+            local_pct: None,
+            message: msg,
             current_item: current_item.map(str::to_owned),
             processed,
             total: 0,
@@ -487,16 +692,20 @@ impl ProgressTracker {
         if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
             return;
         }
+        let msg = message.into();
         let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
         if let Ok(mut gate) = self.gate.lock() {
             gate.last_emit_at = Instant::now();
             gate.last_emit_pct = pct;
         }
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Milestone,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message.into(),
+            local_pct: None,
+            message: msg,
             current_item: current_item.map(str::to_owned),
             processed,
             total,
@@ -518,16 +727,20 @@ impl ProgressTracker {
         if self.detail < ProgressDetail::Standard || !self.has_listeners() {
             return;
         }
+        let msg = message.into();
         let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
         if let Ok(mut gate) = self.gate.lock() {
             gate.last_emit_at = Instant::now();
             gate.last_emit_pct = pct;
         }
         self.dispatch(ProgressEvent {
+            kind: ProgressEventKind::Milestone,
             phase,
             tag: self.tag_for(phase),
+            event: Cow::Owned(msg.clone()),
             percentage: pct,
-            message: message.into(),
+            local_pct: None,
+            message: msg,
             current_item: current_item.map(str::to_owned),
             processed,
             total,
@@ -542,11 +755,15 @@ impl ProgressTracker {
             return;
         }
         self.last_tenths.store(1000, Ordering::Relaxed);
+        let msg = message.into();
         let ev = ProgressEvent {
+            kind: ProgressEventKind::ScanCompleted,
             phase: ProgressPhase::Completed,
             tag: log_tags::CE,
+            event: Cow::Borrowed("Scan completed"),
             percentage: 100.0,
-            message: message.into(),
+            local_pct: Some(100),
+            message: msg,
             current_item: None,
             processed: nodes_written,
             total: nodes_written,
@@ -567,11 +784,15 @@ impl ProgressTracker {
         if !self.has_listeners() {
             return;
         }
+        let msg = message.into();
         let ev = ProgressEvent {
+            kind: ProgressEventKind::ScanFailed,
             phase: ProgressPhase::Failed,
             tag: log_tags::CE,
+            event: Cow::Borrowed("Scan failed"),
             percentage: 0.0,
-            message: message.into(),
+            local_pct: None,
+            message: msg,
             current_item: None,
             processed: 0,
             total: 0,
@@ -655,16 +876,55 @@ impl ProgressTracker {
     }
 
     fn dispatch(&self, ev: ProgressEvent) {
-        if let Ok(mut gate) = self.gate.lock()
-            && ev.is_phase_boundary
-        {
-            gate.last_emit_at = Instant::now();
-            gate.last_emit_pct = ev.percentage;
+        let is_tick = ev.kind == ProgressEventKind::Tick;
+        let stage_key = StageKey {
+            phase: ev.phase,
+            event: ev.event.as_ref().to_owned(),
+            current_item: ev.current_item.clone(),
+        };
+        let tick_sig = TickSignature {
+            stage: stage_key.clone(),
+            overall_pct: ev.percentage.round().clamp(0.0, 100.0) as u32,
+            local_pct: ev.local_pct,
+        };
+        let mut emit_legacy = true;
+
+        if let Ok(mut gate) = self.gate.lock() {
+            let now = Instant::now();
+            if is_tick
+                && gate.last_tick.as_ref() == Some(&tick_sig)
+                && now.duration_since(gate.last_tick_at) < IDENTICAL_EVENT_COOLDOWN
+            {
+                return;
+            }
+            if is_tick {
+                gate.last_tick = Some(tick_sig);
+                gate.last_tick_at = now;
+                if gate.last_log_stage.as_ref() == Some(&stage_key)
+                    && now.duration_since(gate.last_log_at) < IDENTICAL_EVENT_COOLDOWN
+                {
+                    emit_legacy = false;
+                } else {
+                    gate.last_log_stage = Some(stage_key);
+                    gate.last_log_at = now;
+                }
+            } else {
+                // BlockStarted, BlockCompleted, Milestone, ScanCompleted, ScanFailed always emit immediately.
+                gate.last_tick = None;
+                gate.last_log_stage = Some(stage_key);
+                gate.last_log_at = now;
+                if ev.kind.is_boundary() {
+                    gate.last_emit_at = now;
+                    gate.last_emit_pct = ev.percentage;
+                }
+            }
         }
         if let Some(sink) = &self.event_sink {
             sink(&ev);
         }
-        if let Some(legacy) = &self.legacy_sink {
+        if emit_legacy
+            && let Some(legacy) = &self.legacy_sink
+        {
             legacy(&ev.format_cli_line());
         }
     }
@@ -917,5 +1177,118 @@ mod tests {
         assert_eq!(crate::options::format_seconds_2dp(3835), "3.84");
         assert_eq!(crate::options::format_seconds_2dp(3834), "3.83");
         assert_eq!(crate::options::format_seconds_2dp(0), "0.00");
+    }
+
+    #[test]
+    fn deduplicates_identical_events_within_one_second_while_allowing_distinct_and_final() {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let events = Arc::new(Mutex::new(Vec::<ProgressEvent>::new()));
+        let sink_lines = Arc::clone(&lines);
+        let sink_events = Arc::clone(&events);
+        let tracker = ProgressTracker::new(
+            OntologyLayer::L5,
+            ProgressDetail::Verbose,
+            Some(Arc::new(move |ev| {
+                if let Ok(mut g) = sink_events.lock() {
+                    g.push(ev.clone());
+                }
+            })),
+            Some(Arc::new(move |line: &str| {
+                if let Ok(mut g) = sink_lines.lock() {
+                    g.push(line.to_owned());
+                }
+            })),
+        );
+
+        // Explicit BlockStarted always emits immediately.
+        tracker.begin_block(
+            ProgressPhase::SymbolResolution,
+            0.30,
+            Some("arg_propagation"),
+            "Inferring parameter natures",
+        );
+        assert_eq!(lines.lock().expect("lock").len(), 1);
+        assert_eq!(
+            events.lock().expect("lock").last().unwrap().kind,
+            ProgressEventKind::BlockStarted
+        );
+
+        // 30 identical ticks within <1s -> suppressed in text log (same block within 1s) and deduplicated to 1 in event_sink.
+        for _ in 0..30 {
+            tracker.report_tick(
+                ProgressPhase::SymbolResolution,
+                0.34,
+                Some("arg_propagation"),
+                34,
+                100,
+                "Inferring parameter natures",
+                Some(35),
+            );
+        }
+        assert_eq!(lines.lock().expect("lock").len(), 1);
+        assert_eq!(events.lock().expect("lock").len(), 2);
+
+        // Another tick in the SAME block with different local_pct within <1s:
+        // updates UI event_sink smoothly, but stays throttled in text log (<1s).
+        tracker.report_tick(
+            ProgressPhase::SymbolResolution,
+            0.40,
+            Some("arg_propagation"),
+            40,
+            100,
+            "Inferring parameter natures",
+            Some(40),
+        );
+        assert_eq!(lines.lock().expect("lock").len(), 1);
+        assert_eq!(events.lock().expect("lock").len(), 3);
+        assert_eq!(events.lock().expect("lock").last().unwrap().local_pct, Some(40));
+
+        // Switching to a different event name emits immediately in both sinks.
+        tracker.report_tick(
+            ProgressPhase::SymbolResolution,
+            0.45,
+            Some("arg_propagation"),
+            45,
+            100,
+            "Indexing call slices",
+            Some(45),
+        );
+        assert_eq!(lines.lock().expect("lock").len(), 2);
+
+        // Simulating >= 1s elapsed allows the same block to emit a text log tick again.
+        if let Ok(mut gate) = tracker.gate.lock() {
+            let past = Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
+            gate.last_tick_at = past;
+            gate.last_log_at = past;
+        }
+        tracker.report_tick(
+            ProgressPhase::SymbolResolution,
+            0.50,
+            Some("arg_propagation"),
+            50,
+            100,
+            "Indexing call slices",
+            Some(50),
+        );
+        assert_eq!(lines.lock().expect("lock").len(), 3);
+
+        // BlockCompleted & ScanCompleted always emit immediately.
+        tracker.end_block(
+            ProgressPhase::SymbolResolution,
+            0.55,
+            Some("arg_propagation"),
+            100,
+            100,
+            "Indexing call slices",
+            Some("100 slices"),
+        );
+        tracker.complete("Done", 100);
+        assert_eq!(lines.lock().expect("lock").len(), 5);
+        assert_eq!(
+            events.lock().expect("lock").last().unwrap().kind,
+            ProgressEventKind::ScanCompleted
+        );
     }
 }

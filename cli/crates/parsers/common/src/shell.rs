@@ -48,7 +48,7 @@ static BASH_KINDS: LazyLock<BashKinds> =
 static PS_KINDS: LazyLock<PsKinds> =
     LazyLock::new(|| PsKinds::from_language(&POWERSHELL_LANGUAGE));
 
-/// Pure UAST Shell parser covering Bash, PowerShell, and Windows Batch.
+/// Pure UAST Shell parser covering Bash, Fish, PowerShell, and Windows Batch.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ShellParser;
 
@@ -60,7 +60,9 @@ impl FileParser for ShellParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["sh", "bash", "zsh", "bats", "ps1", "psm1", "psd1", "bat", "cmd"]
+        &[
+            "sh", "bash", "zsh", "fish", "bats", "ps1", "psm1", "psd1", "bat", "cmd",
+        ]
     }
 
     #[inline]
@@ -91,14 +93,11 @@ impl FileParser for ShellParser {
             }
             "bat" | "cmd" => {
                 lower_batch(&mut arena, ctx.source, &mut children);
-                TextSpan {
-                    start_byte: 0,
-                    end_byte: ctx.source.len() as u32,
-                    start_line: 0,
-                    start_col: 0,
-                    end_line: ctx.source.lines().count().saturating_sub(1) as u32,
-                    end_col: 0,
-                }
+                full_text_span(ctx.source)
+            }
+            "fish" => {
+                lower_fish(&mut arena, ctx.source, &mut children);
+                full_text_span(ctx.source)
             }
             _ => {
                 let tree = parse_tree(&BASH_LANGUAGE, ctx.source, "bash")?;
@@ -516,6 +515,196 @@ fn lower_batch(arena: &mut UastArena, src: &str, out: &mut Vec<NodeId>) {
     flush_label(arena, &mut current_label, out);
 }
 
+// ---------------------------------------------------------------------------
+// Fish Shell (`.fish`)
+// ---------------------------------------------------------------------------
+
+fn full_text_span(src: &str) -> TextSpan {
+    TextSpan {
+        start_byte: 0,
+        end_byte: src.len() as u32,
+        start_line: 0,
+        start_col: 0,
+        end_line: src.lines().count().saturating_sub(1) as u32,
+        end_col: 0,
+    }
+}
+
+fn lower_fish(arena: &mut UastArena, src: &str, out: &mut Vec<NodeId>) {
+    let mut current_fn: Option<(SourceSlice, TextSpan, Vec<NodeId>)> = None;
+    let mut nested_blocks: usize = 0;
+
+    let (body, _) = ce_parser_sdk::strip_utf8_bom(src);
+    for (line_idx, raw_line) in body.split_inclusive('\n').enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let off = subslice_offset(src, trimmed);
+        let lspan = line_span(off, off + trimmed.len(), line_idx as u32);
+
+        let mut parts = trimmed.split_whitespace();
+        let Some(cmd) = parts.next() else {
+            continue;
+        };
+
+        if cmd == "function" {
+            let name = parts.find(|t| !t.starts_with('-')).map(unquote).unwrap_or("");
+            if !name.is_empty() {
+                flush_fish_fn(arena, &mut current_fn, out);
+                nested_blocks = 0;
+                current_fn = Some((slice_in(src, name), lspan, Vec::new()));
+                continue;
+            }
+        } else if matches!(cmd, "if" | "for" | "while" | "switch" | "begin") {
+            if current_fn.is_some() {
+                nested_blocks += 1;
+            }
+            continue;
+        } else if cmd == "end" {
+            if nested_blocks > 0 {
+                nested_blocks -= 1;
+            } else if current_fn.is_some() {
+                if let Some((_, ref mut span, _)) = current_fn {
+                    span.end_byte = lspan.end_byte;
+                    span.end_line = lspan.end_line;
+                }
+                flush_fish_fn(arena, &mut current_fn, out);
+            }
+            continue;
+        } else if matches!(cmd, "else" | "case" | "return" | "break" | "continue") {
+            continue;
+        }
+
+        let rest: Vec<&str> = parts.map(unquote).filter(|s| !s.is_empty()).collect();
+        if (cmd == "source" || cmd == ".") && !rest.is_empty() {
+            let imp = arena.alloc(
+                lspan,
+                NodePayload::ImportDeclaration {
+                    source: slice_in(src, rest[0]),
+                    alias: SourceSlice::EMPTY,
+                    modifiers: SyntaxModifiers::NONE,
+                    is_reexport: false,
+                    is_wildcard: false,
+                    specifiers: NodeRange::EMPTY,
+                },
+            );
+            out.push(imp);
+            continue;
+        }
+
+        let call = build_line_call(arena, src, lspan, line_idx as u32, cmd, &rest);
+        if let Some((_, ref mut span, ref mut stmts)) = current_fn {
+            span.end_byte = lspan.end_byte;
+            span.end_line = lspan.end_line;
+            stmts.push(call);
+        } else {
+            out.push(call);
+        }
+    }
+
+    flush_fish_fn(arena, &mut current_fn, out);
+}
+
+fn flush_fish_fn(
+    arena: &mut UastArena,
+    cur: &mut Option<(SourceSlice, TextSpan, Vec<NodeId>)>,
+    out: &mut Vec<NodeId>,
+) {
+    let Some((name, span, stmts)) = cur.take() else {
+        return;
+    };
+    let body = if stmts.is_empty() {
+        None
+    } else {
+        let srange = arena.push_children(&stmts);
+        let blk = arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements: srange,
+                has_comment: false,
+            },
+        );
+        arena.set_parents(srange, blk);
+        Some(blk)
+    };
+    let fid = arena.alloc(
+        span,
+        NodePayload::FunctionDeclaration {
+            kind: FunctionSyntaxKind::Function,
+            name,
+            receiver_type: SourceSlice::EMPTY,
+            modifiers: SyntaxModifiers::PUBLIC,
+            annotations: NodeRange::EMPTY,
+            parameters: NodeRange::EMPTY,
+            return_type: None,
+            body,
+        },
+    );
+    if let Some(b) = body {
+        arena.set_parent(b, fid);
+    }
+    out.push(fid);
+}
+
+fn build_line_call(
+    arena: &mut UastArena,
+    src: &str,
+    lspan: TextSpan,
+    line_0: u32,
+    cmd: &str,
+    rest: &[&str],
+) -> NodeId {
+    let mut arg_ids = Vec::with_capacity(rest.len());
+    for &a in rest {
+        let aslice = slice_in(src, a);
+        let aspan = line_span(
+            aslice.start as usize,
+            aslice.start as usize + aslice.len as usize,
+            line_0,
+        );
+        let lit = arena.alloc(
+            aspan,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: aslice,
+            },
+        );
+        let arg = arena.alloc(
+            aspan,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(lit),
+            },
+        );
+        arena.set_parent(lit, arg);
+        arg_ids.push(arg);
+    }
+    let cmd_slice = slice_in(src, cmd);
+    let callee = arena.alloc(
+        lspan,
+        NodePayload::IdentifierExpression {
+            name: cmd_slice,
+            role: IdentifierRole::Symbol,
+        },
+    );
+    let args = arena.push_children(&arg_ids);
+    let call = arena.alloc(
+        lspan,
+        NodePayload::CallExpression {
+            kind: CallSyntaxKind::Function,
+            semantics: CallValueSemantics::None,
+            callee: Some(callee),
+            receiver: SourceSlice::EMPTY,
+            method: cmd_slice,
+            arguments: args,
+        },
+    );
+    arena.set_parent(callee, call);
+    arena.set_parents(args, call);
+    call
+}
+
 fn build_command_call(
     arena: &mut UastArena,
     src: &str,
@@ -577,4 +766,30 @@ fn slice_in(src: &str, sub: &str) -> SourceSlice {
 #[inline]
 fn unquote(s: &str) -> &str {
     s.trim().trim_matches(['"', '\''])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fish_functions_imports_and_commands() {
+        let src = r#"
+# Fish setup script
+source ./helpers.fish
+
+function deploy_app --description "Deploy service"
+    if test -n "$ENV"
+        kubectl apply -f k8s/
+    end
+end
+
+deploy_app
+"#;
+        let ctx = ParseContext::new("scripts/deploy.fish", src);
+        let (arena, _root) = ShellParser.parse_to_uast(&ctx).expect("parses fish");
+        assert_eq!(arena.all_imports.len(), 1);
+        assert_eq!(arena.all_functions.len(), 1);
+        assert!(arena.all_calls.len() >= 2);
+    }
 }

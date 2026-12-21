@@ -544,7 +544,7 @@ fn find_razor_code_block_ranges(source: &str) -> Vec<(usize, usize)> {
 /// and bare markup lines inside render helpers with valid C# (`null` + ASCII spaces, preserving
 /// `\r`/`\n` and exact byte length) so `CSharpParser` + `splice_from_window` preserve exact spans.
 fn sanitize_razor_inline_markup(block: &str) -> std::borrow::Cow<'_, str> {
-    if !block.contains("@<") && !block.contains("@*") && !block.contains('<') {
+    if !block.contains('@') && !block.contains('<') {
         return std::borrow::Cow::Borrowed(block);
     }
     let bytes = block.as_bytes();
@@ -644,6 +644,29 @@ fn sanitize_razor_inline_markup(block: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
 
+        // Case 3: Razor C# control-flow transition inside a `@code` render helper
+        // (e.g. `@if (...) { <span>...</span> }`, `@foreach (...)`, `@switch (...)`).
+        if at_line_start && b == b'@' && is_razor_control_flow_at(bytes, i) {
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            buf[i] = b' ';
+            i += 1;
+            at_line_start = false;
+            continue;
+        }
+
+        // Case 4: Bare Razor render expression statement on its own line inside a `@code`
+        // render helper (e.g. `@AvatarContent` without a trailing semicolon).
+        if at_line_start
+            && b == b'@'
+            && let Some(end) = find_bare_razor_expr_line_end(bytes, i)
+        {
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            blank_preserving_newlines(&mut buf[i..end], false);
+            i = end;
+            at_line_start = false;
+            continue;
+        }
+
         if b == b'\n' {
             at_line_start = true;
         } else if !matches!(b, b' ' | b'\t' | b'\r') {
@@ -657,6 +680,52 @@ fn sanitize_razor_inline_markup(block: &str) -> std::borrow::Cow<'_, str> {
             String::from_utf8(buf).unwrap_or_else(|_| block.to_owned()),
         ),
         None => std::borrow::Cow::Borrowed(block),
+    }
+}
+
+fn is_razor_control_flow_at(bytes: &[u8], at_pos: usize) -> bool {
+    let rest = &bytes[at_pos + 1..];
+    for kw in [
+        b"if".as_slice(),
+        b"else",
+        b"foreach",
+        b"for",
+        b"while",
+        b"switch",
+        b"try",
+        b"lock",
+        b"using",
+    ] {
+        if rest.starts_with(kw) {
+            let next = rest.get(kw.len()).copied();
+            if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != b'_') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches a standalone `@Identifier` / `@Member.Prop` Razor render-expression line inside `@code`
+/// (ending directly at newline with no `;`, `=`, `(`, or `{`).
+fn find_bare_razor_expr_line_end(bytes: &[u8], at_pos: usize) -> Option<usize> {
+    let mut j = at_pos + 1;
+    if j >= bytes.len() || !(bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+        return None;
+    }
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'.'))
+    {
+        j += 1;
+    }
+    let expr_end = j;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r') {
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] == b'\n' {
+        Some(expr_end)
+    } else {
+        None
     }
 }
 
@@ -803,6 +872,29 @@ mod tests {
             arena.syntax_errors.is_empty(),
             "inline Razor @<...> delegates must not emit C# syntax errors, got {:?}",
             arena.syntax_errors
+        );
+
+        let helper_src = concat!(
+            "@code {\n",
+            "    private void RenderLabel(RenderTreeBuilder __builder)\n",
+            "    {\n",
+            "        @if (!string.IsNullOrEmpty(Icon))\n",
+            "        {\n",
+            "            <span><MudIcon Icon=\"@Icon\" /></span>\n",
+            "        }\n",
+            "        else if (AvatarContent is not null)\n",
+            "        {\n",
+            "            @AvatarContent\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        let hctx = ParseContext::new("Components/MudIconButton.razor", helper_src);
+        let (harena, _) = RazorParser.parse_to_uast(&hctx).expect("parse razor helper");
+        assert!(
+            harena.syntax_errors.is_empty(),
+            "Razor @if and bare @Expr inside @code must not emit C# syntax errors, got {:?}",
+            harena.syntax_errors
         );
     }
 }

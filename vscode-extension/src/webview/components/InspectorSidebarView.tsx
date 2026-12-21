@@ -59,6 +59,7 @@ export type InspectorAction =
   | { type: 'SET_SPACING'; spacingFactor: number }
   | { type: 'SET_ORBIT_DISTANCE'; orbitDistance: number }
   | { type: 'SET_MIN_ORBIT_NODE_DISTANCE'; minOrbitNodeDistance: number }
+  | { type: 'SET_AUTO_SIZING'; enabled: boolean }
   | { type: 'SET_AUTO_RELAYOUT'; enabled: boolean }
   | { type: 'FORCE_RELAYOUT' }
   | { type: 'APPLY_ORBIT_CONFIG'; next: OrbitConfig; clearHiddenFor?: number[]; resetHidden?: boolean }
@@ -100,9 +101,11 @@ function applyOptimisticArchitectureAction(
     case 'SET_SPACING':
       return { ...prev, spacingFactor: action.spacingFactor };
     case 'SET_ORBIT_DISTANCE':
-      return { ...prev, orbitDistance: action.orbitDistance };
+      return { ...prev, orbitDistance: action.orbitDistance, autoSizing: false };
     case 'SET_MIN_ORBIT_NODE_DISTANCE':
-      return { ...prev, minOrbitNodeDistance: action.minOrbitNodeDistance };
+      return { ...prev, minOrbitNodeDistance: action.minOrbitNodeDistance, autoSizing: false };
+    case 'SET_AUTO_SIZING':
+      return { ...prev, autoSizing: action.enabled };
     case 'SET_AUTO_RELAYOUT':
       return { ...prev, autoRelayoutOnFilter: action.enabled };
     case 'SET_NODE_CONTENT_MODE':

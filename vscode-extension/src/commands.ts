@@ -301,6 +301,9 @@ export function registerGraphCommands(
 
       if (typeof filePathOrItem === 'string') {
         targetPath = filePathOrItem;
+      } else if (filePathOrItem?.data?.evidence?.filePath) {
+        targetPath = filePathOrItem.data.evidence.filePath;
+        targetLine = filePathOrItem.data.evidence.lineStart || filePathOrItem.data.evidence.line;
       } else if (filePathOrItem?.data?.filePath) {
         targetPath = filePathOrItem.data.filePath;
         targetLine = filePathOrItem.data.lineStart || filePathOrItem.data.line;
@@ -311,8 +314,14 @@ export function registerGraphCommands(
 
       if (!targetPath) return;
 
+      const normalizedTarget =
+        process.platform === 'win32' && /^\/[^/]/.test(targetPath)
+          ? targetPath.replace(/^\/+/, '')
+          : targetPath;
       const workspaceRoot = getWorkspaceRoot() || '';
-      const absolutePath = path.isAbsolute(targetPath) ? targetPath : path.join(workspaceRoot, targetPath);
+      const absolutePath = path.isAbsolute(normalizedTarget)
+        ? normalizedTarget
+        : path.join(workspaceRoot, normalizedTarget);
 
       try {
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(absolutePath));

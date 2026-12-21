@@ -1440,8 +1440,19 @@ pub fn resolve_enclosing_workspace_dir(
     {
         return None;
     }
+    let temp_dir = std::env::temp_dir();
+    let temp_canon = std::fs::canonicalize(&temp_dir).ok();
     let mut cur = target.parent()?;
     for _ in 0..6 {
+        // Never promote the OS temp directory (`/tmp`, `%TEMP%`) into an enclosing workspace
+        // even if unrelated tools (e.g. MSBuild/ReSharper temp `.proj` files) drop files there.
+        if cur == temp_dir
+            || temp_canon
+                .as_ref()
+                .is_some_and(|tc| std::fs::canonicalize(cur).ok().as_ref() == Some(tc))
+        {
+            break;
+        }
         if dir_has_any_manifest(cur, parsers) {
             return Some(cur.to_path_buf());
         }

@@ -6,6 +6,7 @@ mod cli;
 mod commands_extended;
 mod detectors;
 mod dx_commands;
+mod human_fmt;
 mod platform_wiring;
 mod workspace_init;
 mod xray_cmd;
@@ -140,7 +141,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             format,
         } => {
             if status {
-                commands_extended::cmd_status(dir.as_deref(), db.as_deref())
+                commands_extended::cmd_status(format, dir.as_deref(), db.as_deref())
             } else if let Some(k) = kind.as_deref() {
                 let mut args = Map::new();
                 args.insert("kind".into(), json!(k));
@@ -151,7 +152,11 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 );
                 let res = ce_server::ToolDispatcher::call_tool(&disp, "get_taxonomy", &Value::Object(args));
                 for ce_server::ContentBlock::Text { text } in res.content {
-                    println!("{text}");
+                    let rendered = human_fmt::format_mcp_payload(&text, "taxonomy", format);
+                    print!("{rendered}");
+                    if !rendered.ends_with('\n') {
+                        println!();
+                    }
                 }
                 Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
             } else {
@@ -238,20 +243,23 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Clusters {
             cluster,
             hub_threshold,
+            format,
             dir,
             db,
         } => commands_extended::cmd_clusters(
             cluster.as_deref(),
             hub_threshold,
+            format,
             dir.as_deref(),
             db.as_deref(),
         ),
         Command::Slice {
             seeds,
             max_units,
+            format,
             dir,
             db,
-        } => cmd_slice(&seeds, max_units, dir.as_deref(), db.as_deref()),
+        } => cmd_slice(&seeds, max_units, format, dir.as_deref(), db.as_deref()),
         Command::Export(e_args) => {
             let cli::ExportArgs {
                 diagram_type,
@@ -277,6 +285,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             direction,
             entry_point,
             max_depth,
+            format,
             dir,
             db,
         } => commands_extended::cmd_contracts(
@@ -284,12 +293,16 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             &direction,
             entry_point.as_deref(),
             max_depth,
+            format,
             dir.as_deref(),
             db.as_deref(),
         ),
-        Command::Outline { path, dir, db } => {
-            commands_extended::cmd_outline(&path, dir.as_deref(), db.as_deref())
-        }
+        Command::Outline {
+            path,
+            format,
+            dir,
+            db,
+        } => commands_extended::cmd_outline(&path, format, dir.as_deref(), db.as_deref()),
         Command::Snippets { ranges, nodes, dir } => {
             commands_extended::cmd_snippets(&ranges, nodes.as_deref(), dir.as_deref())
         }
@@ -301,6 +314,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 project,
                 all,
                 include_tests,
+                format,
                 dir,
                 db,
             } = *c_args;
@@ -311,6 +325,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 project.as_deref(),
                 all,
                 include_tests,
+                format,
                 dir.as_deref(),
                 db.as_deref(),
             )
@@ -319,14 +334,23 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             start,
             end,
             max_depth,
+            format,
             dir,
             db,
-        } => commands_extended::cmd_trace(&start, &end, max_depth, dir.as_deref(), db.as_deref()),
+        } => commands_extended::cmd_trace(
+            &start,
+            &end,
+            max_depth,
+            format,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
         Command::Impact {
             symbol,
             file,
             project,
             all,
+            format,
             dir,
             db,
         } => commands_extended::cmd_impact(
@@ -334,12 +358,16 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             file.as_deref(),
             project.as_deref(),
             all,
+            format,
             dir.as_deref(),
             db.as_deref(),
         ),
-        Command::Lineage { table, dir, db } => {
-            commands_extended::cmd_lineage(&table, dir.as_deref(), db.as_deref())
-        }
+        Command::Lineage {
+            table,
+            format,
+            dir,
+            db,
+        } => commands_extended::cmd_lineage(&table, format, dir.as_deref(), db.as_deref()),
         Command::Test(t_args) => {
             let cli::TestArgs {
                 subcommand,
@@ -415,6 +443,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 icon,
                 color,
                 reassign_to,
+                format,
                 root,
                 db,
             } = *dom_args;
@@ -428,11 +457,14 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 icon.as_deref(),
                 color.as_deref(),
                 reassign_to.as_deref(),
+                format,
                 root.as_deref(),
                 db.as_deref(),
             )
         }
-        Command::Status { dir, db } => commands_extended::cmd_status(dir.as_deref(), db.as_deref()),
+        Command::Status { format, dir, db } => {
+            commands_extended::cmd_status(format, dir.as_deref(), db.as_deref())
+        }
         Command::Clear { dir, db } => commands_extended::cmd_clear(dir.as_deref(), db.as_deref()),
         Command::Gate { action } => match action.map(|a| *a) {
             None => print_subcommand_help(Some("gate")),
@@ -462,21 +494,25 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 workspace,
                 category,
                 platform,
+                format,
             }) => commands_extended::cmd_gate_list(
                 workspace.as_deref(),
                 category.as_deref(),
                 platform.as_deref(),
+                format,
             ),
             Some(GateCommand::Anomalies {
                 mode,
                 project,
                 limit,
+                format,
                 workspace,
                 db,
             }) => commands_extended::cmd_gate_anomalies(
                 &mode,
                 &project,
                 limit,
+                format,
                 workspace.as_deref(),
                 db.as_deref(),
             ),
@@ -511,9 +547,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Doctor {
             issues,
             gaps,
+            format,
             dir,
             db,
-        } => dx_commands::cmd_doctor(issues, gaps, dir.as_deref(), db.as_deref()),
+        } => dx_commands::cmd_doctor(issues, gaps, format, dir.as_deref(), db.as_deref()),
         Command::Detector { action, dir } => match action {
             None => print_subcommand_help(Some("detector")),
             Some(act) => dx_commands::cmd_detector(act, dir.as_deref()),
@@ -729,21 +766,13 @@ fn open_store(db: Option<&Path>, workspace: Option<&Path>) -> Result<(ce_server:
 }
 
 fn print_formatted<T: Serialize>(value: &T, format: OutputFormat) -> Result<(), String> {
-    let out = match format {
-        OutputFormat::Yaml => serde_yaml::to_string(value).map_err(|e| e.to_string())?,
-        OutputFormat::Json => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
-    };
-    print!("{out}");
-    if !out.ends_with('\n') {
-        println!();
-    }
-    Ok(())
+    human_fmt::print_output(value, format, None)
 }
 
 fn to_analysis_format(format: OutputFormat) -> AnalysisFormat {
     match format {
-        OutputFormat::Yaml => AnalysisFormat::Yaml,
         OutputFormat::Json => AnalysisFormat::Json,
+        OutputFormat::Yaml | OutputFormat::Text => AnalysisFormat::Yaml,
     }
 }
 
@@ -772,6 +801,9 @@ fn cmd_query(
         _ => &res.rows[..],
     };
     match format {
+        QueryOutputFormat::Text => {
+            print!("{}", human_fmt::render_query_table(&res.columns, row_slice));
+        }
         QueryOutputFormat::Csv | QueryOutputFormat::Tsv => {
             let sep = if format == QueryOutputFormat::Csv { ',' } else { '\t' };
             println!("{}", res.columns.join(&sep.to_string()));
@@ -823,7 +855,7 @@ fn cmd_taxonomy(
     let (_, store) = open_store(db, dir)?;
     let tax = store.get_taxonomy_summary().map_err(|e| e.to_string())?;
     let payload = ce_server::taxonomy_meta::build_taxonomy_payload(&tax);
-    print_formatted(&payload, format)?;
+    human_fmt::print_output(&payload, format, Some("taxonomy"))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -867,20 +899,24 @@ fn cmd_map(
             }
             Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
-        MapOutputFormat::Yaml | MapOutputFormat::Json => {
-            let out_fmt = if format == MapOutputFormat::Json {
-                OutputFormat::Json
-            } else {
-                OutputFormat::Yaml
+        MapOutputFormat::Text | MapOutputFormat::Yaml | MapOutputFormat::Json => {
+            let out_fmt = match format {
+                MapOutputFormat::Json => OutputFormat::Json,
+                MapOutputFormat::Yaml => OutputFormat::Yaml,
+                _ => OutputFormat::Text,
             };
             let view_str = view.unwrap_or("overview");
             if view_str.eq_ignore_ascii_case("overview") && !include_libs {
                 let report = svc.architecture_map(project).map_err(|e| e.to_string())?;
-                let out =
-                    format_report(&report, to_analysis_format(out_fmt)).map_err(|e| e.to_string())?;
-                print!("{out}");
-                if !out.ends_with('\n') {
-                    println!();
+                if out_fmt == OutputFormat::Text {
+                    human_fmt::print_output(&report, OutputFormat::Text, Some("map"))?;
+                } else {
+                    let out = format_report(&report, to_analysis_format(out_fmt))
+                        .map_err(|e| e.to_string())?;
+                    print!("{out}");
+                    if !out.ends_with('\n') {
+                        println!();
+                    }
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -890,10 +926,7 @@ fn cmd_map(
                 args.insert("projectName".into(), json!(p));
             }
             args.insert("includeLibraries".into(), json!(include_libs));
-            args.insert(
-                "format".into(),
-                json!(if out_fmt == OutputFormat::Json { "json" } else { "yaml" }),
-            );
+            args.insert("format".into(), json!("yaml"));
             let disp = CodeExplorerDispatcher::new(
                 resolved_dir,
                 resolved_db_path,
@@ -901,8 +934,9 @@ fn cmd_map(
             );
             let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
             for ce_server::ContentBlock::Text { text } in res.content {
-                print!("{text}");
-                if !text.ends_with('\n') {
+                let rendered = human_fmt::format_mcp_payload(&text, "map", out_fmt);
+                print!("{rendered}");
+                if !rendered.ends_with('\n') {
                     println!();
                 }
             }
@@ -914,6 +948,7 @@ fn cmd_map(
 fn cmd_slice(
     seeds: &[String],
     max_units: usize,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -922,7 +957,7 @@ fn cmd_slice(
     let report = svc
         .slice_workspace_subgraph(seeds, max_units, 0.85)
         .map_err(|e| e.to_string())?;
-    print_formatted(&report, OutputFormat::Yaml)?;
+    human_fmt::print_output(&report, format, Some("slice"))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -940,10 +975,14 @@ fn cmd_deps(
     let report = svc
         .project_dependencies(project, scope, limit)
         .map_err(|e| e.to_string())?;
-    let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
-    print!("{out}");
-    if !out.ends_with('\n') {
-        println!();
+    if format == OutputFormat::Text {
+        human_fmt::print_output(&report, OutputFormat::Text, Some("deps"))?;
+    } else {
+        let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
+        print!("{out}");
+        if !out.ends_with('\n') {
+            println!();
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -964,10 +1003,14 @@ fn cmd_find(
     let report = svc
         .find_symbol_with_mode(symbol, kind, project, mode, limit)
         .map_err(|e| e.to_string())?;
-    let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
-    print!("{out}");
-    if !out.ends_with('\n') {
-        println!();
+    if format == OutputFormat::Text {
+        human_fmt::print_output(&report, OutputFormat::Text, Some("find"))?;
+    } else {
+        let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
+        print!("{out}");
+        if !out.ends_with('\n') {
+            println!();
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

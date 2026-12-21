@@ -145,20 +145,20 @@ Strictly **one Cargo crate per platform** (no catch-all "other" or paradigm crat
 
 | Layer | Crate Directory | Crate Name | Included File & Project Parsers |
 | :--- | :--- | :--- | :--- |
-| Shared | `parsers/common` | `ce-parser-common` | `dotenv`, `properties`, `json` (+ `.webmanifest`), `xml`, `yaml`, `toml`, `sql`, `cypher`, `kql`, `markdown`, `proto`, `graphql`, `thrift`, `avro`, `wsdl` (`.wsdl`/`.xsd`), `prisma`, `gherkin` (`.feature`), `http_file` (`.http`/`.rest`), `jupyter`, `shell` (bash/powershell), `make` |
-| Shared | `parsers/infra` | `ce-parser-infra` | `docker` (Dockerfile + Compose), `helm_tpl` (`.tpl`), `jsonnet` (`.jsonnet`/`.libsonnet`), `kubernetes`, `terraform`, `cloudformation`, `ansible`, `ci_pipeline`, `openapi`, `nix`, `pulumi`, `rego`, `reverse_proxy`, `serverless`, `starlark`, `systemd` (`.service`/`.timer`/`.socket`) |
-| Platform | `parsers/dotnet` | `ce-parser-dotnet` | Files: `csharp`, `fsharp`, `vb`, `razor` (`.razor`/`.cshtml`/`.aspx`/`.ascx`/`.asmx`/`.asax`/`.ashx`/`.svc`/`.asp`), `xaml` (`.xaml`/`.axaml`), `bicep`, `t4` (`.tt`/`.t4`/`.ttinclude`). Projects: `.csproj`/`.fsproj`/`.vbproj`/`.dcproj`/`.shproj`/`.projitems`/`.njsproj`, `.sln`/`.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `packages.config` |
-| Platform | `parsers/jvm` | `ce-parser-jvm` | Files: `java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`, `spring_spi` (`.imports`/`.factories`). Projects: `pom.xml`, `build.gradle(.kts)`, `settings.gradle(.kts)`, `build.sbt`, `project.clj`, `deps.edn` |
-| Platform | `parsers/js` | `ce-parser-js` | Files: `typescript`, `javascript`, `sfc` (Vue/Svelte/Astro). Projects: `package.json`, `tsconfig.json`, `pnpm-workspace.yaml`, `wrangler.toml`/`wrangler.jsonc` |
+| Shared | `parsers/common` | `ce-parser-common` | `dotenv`, `properties`, `json` (+ `.webmanifest`), `xml`, `yaml`, `toml`, `sql` (+ `.psql`/`.tps`/`.tpb`/`.sqm`/`.surql`), `cypher`, `kql`, `markdown`, `proto`, `graphql`, `thrift`, `avro`, `wsdl` (`.wsdl`/`.xsd`), `prisma`, `gherkin` (`.feature`), `http_file` (`.http`/`.rest`), `jupyter`, `shell` (bash/fish/powershell/batch), `make` |
+| Shared | `parsers/infra` | `ce-parser-infra` | `docker` (Dockerfile + Compose), `helm_tpl` (`.tpl`), `jsonnet` (`.jsonnet`/`.libsonnet`), `kubernetes`, `terraform`, `cloudformation`, `ansible`, `ci_pipeline`, `openapi`, `nix`, `pulumi`, `rego`, `reverse_proxy`, `serverless`, `starlark` (+ `.bzlmod`), `systemd` (`.service`/`.timer`/`.socket`). Projects: Terraform, dbt, Bazel/Buck2, Pulumi, Serverless |
+| Platform | `parsers/dotnet` | `ce-parser-dotnet` | Files: `csharp`, `fsharp`, `vb`, `razor` (`.razor`/`.cshtml`/`.aspx`/`.ascx`/`.asmx`/`.asax`/`.ashx`/`.svc`/`.asp`), `xaml` (`.xaml`/`.axaml`), `bicep`, `t4` (`.tt`/`.t4`/`.ttinclude`). Projects: `.csproj`/`.fsproj`/`.vbproj`/`.sqlproj`/`.proj`/`.dcproj`/`.shproj`/`.projitems`/`.njsproj`, `.sln`/`.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `packages.config` |
+| Platform | `parsers/jvm` | `ce-parser-jvm` | Files: `java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`, `aidl` (`.aidl`), `spring_spi` (`.imports`/`.factories`). Projects: `pom.xml`, `build.gradle(.kts)`, `settings.gradle(.kts)`, `*.sbt`, `project.clj`, `deps.edn` |
+| Platform | `parsers/js` | `ce-parser-js` | Files: `typescript` (TS/JS), `sfc` (Vue/Svelte/Astro), `js_template` (`.hbs`/`.handlebars`/`.ejs`/`.mustache`/`.njk`/`.eta`). Projects: `package.json`, `tsconfig.json`, `pnpm-workspace.yaml`, `project.json` (Nx), `wrangler.toml`/`wrangler.jsonc`, `deno.json*`, `rush.json` |
 | Platform | `parsers/beam` | `ce-parser-beam` | Files: `elixir`, `erlang`. Projects: `mix.exs`, `rebar.config` |
-| Platform | `parsers/cpp` | `ce-parser-cpp` | Files: `c`, `cpp`, `cmake`. Projects: `CMakeLists.txt` *(reuses `make::ID` from `common`)* |
+| Platform | `parsers/cpp` | `ce-parser-cpp` | Files: `c`, `cpp`, `cmake`. Projects: `CMakeLists.txt`, `*.vcxproj`, `meson.build`, `vcpkg.json`, `conanfile.*` *(reuses `make::ID` from `common`)* |
 | Platform | `parsers/apple` | `ce-parser-apple` | Files: `swift`, `objc`. Projects: `Package.swift`, `*.xcodeproj` / `Podfile` |
-| Platform | `parsers/python` | `ce-parser-python` | Files: `python`. Projects: `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile` |
-| Platform | `parsers/go` | `ce-parser-go` | Files: `go`. Projects: `go.mod`, `go.work` |
+| Platform | `parsers/python` | `ce-parser-python` | Files: `python`, `jinja` (`.j2`/`.jinja`/`.jinja2`/`.liquid`/`.tera`/`.mako`). Projects: `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg`, `Pipfile`, `environment.yml` (Conda) |
+| Platform | `parsers/go` | `ce-parser-go` | Files: `go`, `gotemplate` (`.tmpl`/`.gohtml`/`.gotmpl`). Projects: `go.mod`, `go.work` |
 | Platform | `parsers/rust` | `ce-parser-rust` | Files: `rust`. Projects: `Cargo.toml` |
 | Platform | `parsers/zig` | `ce-parser-zig` | Files: `zig`. Projects: `build.zig`, `build.zig.zon` |
-| Platform | `parsers/php` | `ce-parser-php` | Files: `php`. Projects: `composer.json` |
-| Platform | `parsers/ruby` | `ce-parser-ruby` | Files: `ruby`. Projects: `Gemfile`, `*.gemspec` |
+| Platform | `parsers/php` | `ce-parser-php` | Files: `php`, `blade` (`*.blade.php`), `twig` (`.twig`). Projects: `composer.json` |
+| Platform | `parsers/ruby` | `ce-parser-ruby` | Files: `ruby`, `erb` (`.erb`/`.rhtml`/`.eex`/`.heex`/`.leex`). Projects: `Gemfile`, `*.gemspec` |
 | Platform | `parsers/dart` | `ce-parser-dart` | Files: `dart`. Projects: `pubspec.yaml` |
 | Platform | `parsers/haskell` | `ce-parser-haskell` | Files: `haskell`. Projects: `*.cabal`, `stack.yaml`, `cabal.project` |
 | Platform | `parsers/ocaml` | `ce-parser-ocaml` | Files: `ocaml`. Projects: `dune-project`, `*.opam` |
@@ -167,6 +167,10 @@ Strictly **one Cargo crate per platform** (no catch-all "other" or paradigm crat
 | Platform | `parsers/abap` | `ce-parser-abap` | Files: `abap`. Projects: `.abapgit.xml` |
 | Platform | `parsers/cobol` | `ce-parser-cobol` | Files: `cobol`. Projects: *(copybook/source project marker rules)* |
 | Platform | `parsers/coldfusion` | `ce-parser-coldfusion` | Files: `coldfusion`. Projects: `box.json`, `Application.cfc` |
+| Platform | `parsers/scientific` | `ce-parser-scientific` | Files: `r` (`.r`/`.R`/`.rmd`), `julia` (`.jl`), `fortran` (`.f90`–`.f08`/`.f`/`.for`/`.fpp`). Projects: `DESCRIPTION`, `Project.toml`, `fpm.toml` |
+| Platform | `parsers/enterprise` | `ce-parser-enterprise` | Files: `apex` (`.cls`/`.trigger`), `delphi` (`.pas`/`.dpr`/`.dpk`/`.pp`/`.lpr`). Projects: `sfdx-project.json`, `*.dproj` |
+| Platform | `parsers/web3` | `ce-parser-web3` | Files: `solidity` (`.sol`), `move` (`.move`). Projects: `foundry.toml`, `Move.toml` |
+| Platform | `parsers/hdl` | `ce-parser-hdl` | Files: `verilog` (`.sv`/`.v`/`.svh`/`.vh`), `vhdl` (`.vhd`/`.vhdl`) |
 
 ### 3.3 Canonical Internal Crate Layout (Rust 2024 Style — No `mod.rs`)
 

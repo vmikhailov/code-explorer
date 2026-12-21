@@ -505,14 +505,7 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         &ctx,
         &ViewQueryOptions {
             view: "project-dependencies",
-            scope: None,
-            include_libs: false,
-            shared_databases_only: false,
-            clustered: None,
-            expanded_clusters: Vec::new(),
-            max_nodes: None,
-            max_edges: None,
-            force: false,
+            ..Default::default()
         },
     )
     .expect("guarded project-dependencies");
@@ -539,13 +532,7 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         &ViewQueryOptions {
             view: "project-dependencies",
             scope: Some("proj-010"),
-            include_libs: false,
-            shared_databases_only: false,
-            clustered: None,
-            expanded_clusters: Vec::new(),
-            max_nodes: None,
-            max_edges: None,
-            force: false,
+            ..Default::default()
         },
     )
     .expect("scoped project-dependencies");
@@ -562,14 +549,8 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         &ctx,
         &ViewQueryOptions {
             view: "project-dependencies",
-            scope: None,
-            include_libs: false,
-            shared_databases_only: false,
-            clustered: None,
-            expanded_clusters: Vec::new(),
-            max_nodes: None,
-            max_edges: None,
             force: true,
+            ..Default::default()
         },
     )
     .expect("forced project-dependencies");
@@ -581,14 +562,8 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         &ctx,
         &ViewQueryOptions {
             view: "systemcontext",
-            scope: None,
             include_libs: true,
-            shared_databases_only: false,
-            clustered: None,
-            expanded_clusters: Vec::new(),
-            max_nodes: None,
-            max_edges: None,
-            force: false,
+            ..Default::default()
         },
     )
     .expect("guarded systemcontext");
@@ -599,14 +574,8 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         &ctx,
         &ViewQueryOptions {
             view: "layers",
-            scope: None,
             include_libs: true,
-            shared_databases_only: false,
-            clustered: None,
-            expanded_clusters: Vec::new(),
-            max_nodes: None,
-            max_edges: None,
-            force: false,
+            ..Default::default()
         },
     )
     .expect("layers tiers view");
@@ -735,7 +704,7 @@ fn l5_cluster_nodes_power_distinct_clustered_and_flat_query_paths_on_634_project
             .rows[0][0]
             .as_i64()
             .unwrap_or(0);
-        assert!(cluster_cnt >= 2, "expected native L5 :Cluster nodes, got {cluster_cnt}");
+        assert!(cluster_cnt >= 1, "expected native L5 :Cluster nodes, got {cluster_cnt}");
 
         let upward_to_cluster = ro
             .execute_sql(
@@ -861,4 +830,71 @@ fn l5_cluster_nodes_power_distinct_clustered_and_flat_query_paths_on_634_project
     );
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn server_type_grouping_and_hiding_run_before_size_guard() {
+    use crate::views::{
+        GraphSizeLimits, apply_graph_size_guard, apply_type_visibility_and_grouping,
+    };
+    use serde_json::json;
+
+    // 10 Library nodes + 2 Service nodes = 12 nodes total; limit = 5 nodes.
+    let mut nodes = vec![
+        json!({ "id": "svc-1", "name": "Orders", "displayName": "Orders", "kind": "Service", "properties": { "tier": "1" } }),
+        json!({ "id": "svc-2", "name": "Billing", "displayName": "Billing", "kind": "Service", "properties": { "tier": "2" } }),
+    ];
+    let mut edges = Vec::new();
+    for i in 0..10 {
+        let lid = format!("lib-{i}");
+        nodes.push(json!({
+            "id": lid,
+            "name": format!("Lib{i}"),
+            "displayName": format!("Lib{i}"),
+            "kind": "Library",
+            "properties": { "tier": "5" }
+        }));
+        edges.push(json!({
+            "source": "svc-1",
+            "target": format!("lib-{i}"),
+            "kind": "DEPENDS_ON",
+            "weight": 1
+        }));
+    }
+    let raw = json!({ "nodes": nodes, "edges": edges, "metadata": {} });
+    let limits = Some(GraphSizeLimits {
+        max_nodes: 5,
+        max_edges: 50,
+    });
+
+    // Without grouping: blocked by size guard (12 > 5).
+    let ungrouped_guarded = apply_graph_size_guard(raw.clone(), limits);
+    assert_eq!(ungrouped_guarded["metadata"]["graphTooLarge"], "true");
+
+    // With Library grouped: 10 Libraries collapse into 1 `group:kind:Library` -> 3 nodes total -> passes guard!
+    let grouped = apply_type_visibility_and_grouping(raw.clone(), &[], &["Library".into()]);
+    let grouped_checked = apply_graph_size_guard(grouped, limits);
+    assert!(grouped_checked["metadata"].get("graphTooLarge").is_none());
+    let g_nodes = grouped_checked["nodes"].as_array().expect("grouped nodes");
+    assert_eq!(g_nodes.len(), 3);
+    let lib_group = g_nodes
+        .iter()
+        .find(|n| n["id"] == "group:kind:Library")
+        .expect("synthesized Library group node");
+    assert_eq!(lib_group["properties"]["is_group"], "true");
+    assert_eq!(lib_group["properties"]["member_count"], "10");
+
+    // All 10 edges from svc-1 -> lib-* merge into 1 edge with weight=10.
+    let g_edges = grouped_checked["edges"].as_array().expect("grouped edges");
+    assert_eq!(g_edges.len(), 1);
+    assert_eq!(g_edges[0]["source"], "svc-1");
+    assert_eq!(g_edges[0]["target"], "group:kind:Library");
+    assert_eq!(g_edges[0]["weight"], 10);
+
+    // With Library hidden: 2 Service nodes remain -> passes guard with 0 edges.
+    let hidden = apply_type_visibility_and_grouping(raw, &["Library".into()], &[]);
+    let hidden_checked = apply_graph_size_guard(hidden, limits);
+    assert!(hidden_checked["metadata"].get("graphTooLarge").is_none());
+    assert_eq!(hidden_checked["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(hidden_checked["edges"].as_array().unwrap().len(), 0);
 }

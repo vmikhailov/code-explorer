@@ -89,6 +89,15 @@ test('appendGraphLimitParams appends limits and optional force flag', () => {
     ),
     'http://127.0.0.1:9999/api/view?view=cicd&maxNodes=150&maxEdges=1500&force=true'
   );
+  assert.equal(
+    appendGraphLimitParams(
+      'http://127.0.0.1:9999/api/view?view=project-map&scope=App',
+      { maxNodes: 300, maxEdges: 3000 },
+      false,
+      { hiddenTypes: ['TestSuite'], groupedTypes: ['Library', 'Database'] }
+    ),
+    'http://127.0.0.1:9999/api/view?view=project-map&scope=App&maxNodes=300&maxEdges=3000&hideTypes=TestSuite&groupTypes=Library%2CDatabase'
+  );
 });
 
 test('evaluateGraphSizeGuard respects server graphTooLarge metadata and parses available scopes', () => {

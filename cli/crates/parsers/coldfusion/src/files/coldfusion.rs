@@ -69,6 +69,14 @@ static CF_INCLUDE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<cfinclude\b[^>]*\btemplate\s*=\s*["']([^"']+)["']"#)
         .expect("valid cfinclude regex")
 });
+static CF_FORM_ACTION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<form\b[^>]*\baction\s*=\s*["']([^"']+)["']"#)
+        .expect("valid form action regex")
+});
+static CF_LOCATION_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<cflocation\b[^>]*\burl\s*=\s*["']([^"']+)["']"#)
+        .expect("valid cflocation url regex")
+});
 static CF_CREATE_OBJECT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\bcreateObject\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']"#)
         .expect("valid createObject regex")
@@ -135,7 +143,8 @@ struct PendingCfFn {
 }
 
 fn parse_coldfusion_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
-    let src = ctx.source;
+    let masked = mask_cfml_comments(ctx.source);
+    let src = masked.as_str();
     let mut arena = UastArena::with_capacity((src.len() / 48).max(32));
     let mut doc_kids: Vec<NodeId> = Vec::new();
     let comp_name = ctx.file_stem();
@@ -244,13 +253,13 @@ fn parse_coldfusion_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
     }
     pending_fns.sort_by_key(|f| f.start_byte);
 
-    // 3. `<cfinclude template="...">` -> `ImportDeclaration`
+    // 3. `<cfinclude template="...">`, `<form action="*.cfm">`, and `<cflocation url="*.cfm">` -> `ImportDeclaration`
     let mut seen_inc: HashSet<String> = HashSet::new();
     for cap in CF_INCLUDE_RE.captures_iter(src) {
         let Some(full) = cap.get(0) else { continue };
         let Some(tmpl_m) = cap.get(1) else { continue };
         let tmpl = tmpl_m.as_str();
-        if !tmpl.is_empty() && seen_inc.insert(tmpl.to_owned()) {
+        if !tmpl.is_empty() && seen_inc.insert(tmpl.to_ascii_lowercase()) {
             let sp = span_for_range(src, full.start(), full.end());
             doc_kids.push(arena.alloc(
                 sp,
@@ -263,6 +272,44 @@ fn parse_coldfusion_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
                     specifiers: NodeRange::EMPTY,
                 },
             ));
+        }
+    }
+    for re in [&*CF_FORM_ACTION_RE, &*CF_LOCATION_URL_RE] {
+        for cap in re.captures_iter(src) {
+            let Some(full) = cap.get(0) else { continue };
+            let Some(target_m) = cap.get(1) else { continue };
+            let raw = target_m.as_str().trim();
+            let clean = raw
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if clean.is_empty()
+                || raw.contains('#')
+                || clean.contains("://")
+                || clean.to_ascii_lowercase().starts_with("javascript:")
+                || clean.to_ascii_lowercase().starts_with("mailto:")
+            {
+                continue;
+            }
+            let low = clean.to_ascii_lowercase();
+            if !(low.ends_with(".cfm") || low.ends_with(".cfml") || low.ends_with(".cfc")) {
+                continue;
+            }
+            if seen_inc.insert(low) {
+                let sp = span_for_range(src, full.start(), full.end());
+                doc_kids.push(arena.alloc(
+                    sp,
+                    NodePayload::ImportDeclaration {
+                        source: slice_of(src, clean),
+                        alias: SourceSlice::EMPTY,
+                        modifiers: SyntaxModifiers::NONE,
+                        is_reexport: false,
+                        is_wildcard: false,
+                        specifiers: NodeRange::EMPTY,
+                    },
+                ));
+            }
         }
     }
 
@@ -700,4 +747,178 @@ fn slice_of(source: &str, sub: &str) -> SourceSlice {
     }
     let off = subslice_offset(source, sub);
     SourceSlice::new(off, off + sub.len())
+}
+
+/// Replaces CFML comments (`<!--- ... --->`, supporting nesting), block comments (`/* ... */`),
+/// and CFScript line comments (`// ...`) with ASCII spaces while preserving exact byte offsets
+/// and line breaks (`\n`, `\r`).
+fn mask_cfml_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    let mut cfml_depth = 0usize;
+    let mut in_block = false;
+    let mut in_line = false;
+    let mut quote: Option<u8> = None;
+
+    while i < len {
+        let b = bytes[i];
+        if cfml_depth > 0 {
+            if i + 5 <= len && &bytes[i..i + 5] == b"<!---" {
+                cfml_depth += 1;
+                for slot in &mut out[i..i + 5] {
+                    *slot = b' ';
+                }
+                i += 5;
+                continue;
+            }
+            if i + 4 <= len && &bytes[i..i + 4] == b"--->" {
+                cfml_depth -= 1;
+                for slot in &mut out[i..i + 4] {
+                    *slot = b' ';
+                }
+                i += 4;
+                continue;
+            }
+            if b != b'\n' && b != b'\r' {
+                out[i] = b' ';
+            }
+            i += 1;
+            continue;
+        }
+        if in_block {
+            if i + 2 <= len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                in_block = false;
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                continue;
+            }
+            if b != b'\n' && b != b'\r' {
+                out[i] = b' ';
+            }
+            i += 1;
+            continue;
+        }
+        if in_line {
+            if b == b'\n' || b == b'\r' {
+                in_line = false;
+            } else {
+                out[i] = b' ';
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'\n' || b == b'\r' {
+            quote = None;
+            i += 1;
+            continue;
+        }
+
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+
+        if i + 5 <= len && &bytes[i..i + 5] == b"<!---" {
+            cfml_depth = 1;
+            for slot in &mut out[i..i + 5] {
+                *slot = b' ';
+            }
+            i += 5;
+            continue;
+        }
+        if i + 2 <= len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            in_block = true;
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+            continue;
+        }
+        if i + 2 <= len
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && (i == 0 || bytes[i - 1] != b':')
+        {
+            in_line = true;
+            out[i] = b' ';
+            out[i + 1] = b' ';
+            i += 2;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        }
+        i += 1;
+    }
+
+    // SAFETY: We only replaced bytes with ASCII spaces (`b' '`) outside multi-byte UTF-8 sequences
+    // or replaced entire multi-byte sequences inside comments with ASCII spaces; any remaining bytes
+    // are untouched valid UTF-8 from `src`.
+    String::from_utf8(out).unwrap_or_else(|_| src.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_cfml_and_script_comments_while_extracting_form_actions() {
+        let src = r#"
+<cfinclude template="haf/params.cfm">
+<!---
+<cfinclude template="haf/commented_out.cfm">
+<form action="commented_page.cfm" method="post"></form>
+--->
+<cfscript>
+    //ws = CreateObject("webservice", "NSA3");
+    live = CreateObject("webservice", "http://wsielogdbweb1.postag.intern:90/PAC.asmx?wsdl");
+</cfscript>
+<form action="ver_neue_adr.cfm" method="post"></form>
+<cflocation url="back.cfm?step=1">
+"#;
+        let ctx = ParseContext::new("CF_apps_NSA/ver_bis_adr.cfm", src);
+        let (arena, root) = parse_coldfusion_to_uast(&ctx);
+        let doc = arena.get(root).expect("doc");
+        let NodePayload::Document { children } = doc.payload else {
+            panic!("expected Document");
+        };
+        let mut imports = Vec::new();
+        let mut create_targets = Vec::new();
+        for &cid in arena.children_of(children) {
+            let node = arena.get(cid).expect("child");
+            match &node.payload {
+                NodePayload::ImportDeclaration { source, .. } => {
+                    imports.push(arena.slice_str(*source, src).to_owned());
+                }
+                NodePayload::CallExpression { arguments, .. } => {
+                    if let Some(&arg1) = arena.children_of(*arguments).get(1)
+                        && let Some(an) = arena.get(arg1)
+                        && let NodePayload::Argument {
+                            expression: Some(expr),
+                            ..
+                        } = an.payload
+                        && let Some(en) = arena.get(expr)
+                        && let NodePayload::LiteralExpression { value, .. } = en.payload
+                    {
+                        create_targets.push(arena.slice_str(value, src).to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            imports,
+            vec!["haf/params.cfm", "ver_neue_adr.cfm", "back.cfm"]
+        );
+        assert_eq!(
+            create_targets,
+            vec!["http://wsielogdbweb1.postag.intern:90/PAC.asmx?wsdl"]
+        );
+    }
 }

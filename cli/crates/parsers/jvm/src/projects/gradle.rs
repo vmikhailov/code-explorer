@@ -22,6 +22,7 @@ pub const GRADLE_PREFERRED_PARSERS: &[ParserId] = &[
     files::scala::ID,
     files::jvm_views::ID,
     files::android::ID,
+    files::aidl::ID,
     ce_parser_common::xml::ID,
     ce_parser_common::yaml::ID,
     ce_parser_common::json::ID,

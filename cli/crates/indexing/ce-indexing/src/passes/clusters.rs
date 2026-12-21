@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! Stage 5.10: Materializes first-class Layer 5 `:Cluster` nodes and strictly top-down
 //! (`L5 -> L5`, `L5 -> L4`, `L5 -> L2`) membership and boundary edges directly in the graph.
 //!
@@ -38,7 +40,7 @@ const CLUSTER_KIND_SHARED_LIBS: &str = "SharedLibraries";
 const CLUSTER_KIND_SUB: &str = "SubCluster";
 
 const MAX_STANDALONE_BEFORE_POOL: usize = 8;
-const SUB_CLUSTER_THRESHOLD: usize = 24;
+const SUB_CLUSTER_THRESHOLD: usize = 25;
 const TARGET_SUB_CLUSTER_SIZE: usize = 18;
 const STRUCTURAL_TWIN_JACCARD_MIN: f64 = 0.65;
 const STRUCTURAL_TWIN_MIN_GROUP: usize = 3;
@@ -918,188 +920,50 @@ fn sql_truthy(val: Option<&Value>) -> bool {
     }
 }
 
+fn is_infra_language(lang: &str) -> bool {
+    let trimmed = lang.trim();
+    ce_semantics::typed_bridge::is_infra_service_ecosystem(trimmed)
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "infra" | "hcl" | "helm" | "kubernetes" | "docker"
+        )
+}
+
+fn format_ecosystem_label(lang: &str) -> String {
+    let trimmed = lang.trim();
+    if trimmed.is_empty() {
+        return "Other".to_owned();
+    }
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "Other".to_owned(),
+    }
+}
+
 fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
     let eligible: Vec<&ClusterProjectInput> = input
         .projects
         .iter()
-        .filter(|p| !p.is_test && !p.is_aggregator && p.is_callable_lang)
+        .filter(|p| !p.is_test && !p.is_aggregator && (p.is_callable_lang || is_infra_language(&p.language)))
         .collect();
     if eligible.is_empty() {
         return ClusterMaterialization::default();
     }
 
     let (units, proj_to_unit) = build_units(&eligible);
-    if units.is_empty() {
+    if units.len() < 2 {
         return ClusterMaterialization::default();
     }
 
     let unit_edges = build_weighted_unit_edges(input, &proj_to_unit, units.len());
-    let (manual_assign, manual_display) =
-        load_manual_cluster_overrides(&input.workspace_root, &units);
-
-    if units.len() < 2 && manual_assign.is_empty() {
-        return ClusterMaterialization::default();
-    }
-
     let mut inbound_by_unit: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); units.len()];
-    let mut adj_undirected: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); units.len()];
     for e in &unit_edges {
         inbound_by_unit[e.to].insert(e.from);
-        adj_undirected[e.from].insert(e.to);
-        adj_undirected[e.to].insert(e.from);
     }
 
-    // 1. Separate high-fan-in library hubs and manual overrides.
-    let mut assigned: FxHashSet<usize> = FxHashSet::default();
-    let mut manual_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (&uidx, cname) in &manual_assign {
-        assigned.insert(uidx);
-        manual_groups.entry(cname.clone()).or_default().push(uidx);
-    }
-
-    let mut shared_lib_members: Vec<usize> = Vec::new();
-    if units.len() >= 5 {
-        let min_in = ((HUB_THRESHOLD * (units.len() as f64)).ceil() as usize).max(3);
-        for (uidx, u) in units.iter().enumerate() {
-            if assigned.contains(&uidx) {
-                continue;
-            }
-            let in_deg = inbound_by_unit[uidx].len();
-            if u.is_library_only && in_deg >= min_in {
-                assigned.insert(uidx);
-                shared_lib_members.push(uidx);
-            }
-        }
-    }
-
-    // 2. Collapse structural-twin leaf pools (identical neighbor signatures, Jaccard >= 0.65).
-    let mut fan_out_pools: Vec<(String, Vec<usize>)> = Vec::new();
-    let twin_candidates: Vec<usize> = (0..units.len())
-        .filter(|&i| {
-            !assigned.contains(&i)
-                && !units[i].is_entrypoint
-                && !units[i].is_library_only
-                && !adj_undirected[i].is_empty()
-                && adj_undirected[i].len() <= STRUCTURAL_TWIN_MAX_DEGREE
-        })
-        .collect();
-    let idf = build_workspace_idf(&units);
-    let mut twin_used: FxHashSet<usize> = FxHashSet::default();
-    for &seed in &twin_candidates {
-        if twin_used.contains(&seed) {
-            continue;
-        }
-        let mut group = vec![seed];
-        for &other in &twin_candidates {
-            if other == seed || twin_used.contains(&other) {
-                continue;
-            }
-            if jaccard_similarity(&adj_undirected[seed], &adj_undirected[other])
-                >= STRUCTURAL_TWIN_JACCARD_MIN
-            {
-                group.push(other);
-            }
-        }
-        if group.len() >= STRUCTURAL_TWIN_MIN_GROUP {
-            for &m in &group {
-                twin_used.insert(m);
-                assigned.insert(m);
-            }
-            let label = synthesize_cluster_label(&group, &units, &idf);
-            fan_out_pools.push((label, group));
-        }
-    }
-
-    // 3. Leiden community detection on remaining connected components.
-    let auto_indices: Vec<usize> = (0..units.len())
-        .filter(|i| !assigned.contains(i))
-        .collect();
-    let mut glob_to_auto: FxHashMap<usize, usize> = FxHashMap::default();
-    for (local_i, &gi) in auto_indices.iter().enumerate() {
-        glob_to_auto.insert(gi, local_i);
-    }
-    let mut auto_edges: Vec<(usize, usize, f64)> = Vec::new();
-    for e in &unit_edges {
-        if let (Some(&lu), Some(&lv)) = (glob_to_auto.get(&e.from), glob_to_auto.get(&e.to)) {
-            auto_edges.push((lu, lv, e.weight));
-        }
-    }
-
-    let wccs = leiden::find_weakly_connected_components(auto_indices.len(), &auto_edges);
-    let mut leiden_groups: Vec<Vec<usize>> = Vec::new();
-    let mut standalones: Vec<usize> = Vec::new();
-
-    for comp in wccs {
-        if comp.len() == 1 {
-            standalones.push(auto_indices[comp[0]]);
-            continue;
-        }
-        let mut comp_local: FxHashMap<usize, usize> = FxHashMap::default();
-        for (ci, &au) in comp.iter().enumerate() {
-            comp_local.insert(au, ci);
-        }
-        let comp_edges: Vec<(usize, usize, f64)> = auto_edges
-            .iter()
-            .filter_map(|&(u, v, w)| Some((*comp_local.get(&u)?, *comp_local.get(&v)?, w)))
-            .collect();
-        let comms = leiden::detect_leiden_communities(comp.len(), &comp_edges, LEIDEN_RESOLUTION);
-        let mut by_cid: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (ci, &cid) in comms.iter().enumerate() {
-            by_cid.entry(cid).or_default().push(auto_indices[comp[ci]]);
-        }
-        for grp in by_cid.into_values() {
-            if grp.len() == 1 {
-                standalones.push(grp[0]);
-            } else {
-                leiden_groups.push(grp);
-            }
-        }
-    }
-
-    // 4. Separate depended-on standalone libraries into SharedLibraries; group stem-based fan-out pools.
-    let mut kept_standalones: Vec<usize> = Vec::new();
-    for uidx in standalones {
-        if units[uidx].is_library_only && !inbound_by_unit[uidx].is_empty() {
-            shared_lib_members.push(uidx);
-        } else {
-            kept_standalones.push(uidx);
-        }
-    }
-
-    let mut stem_buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut ungrouped_standalones: Vec<usize> = Vec::new();
-    for uidx in kept_standalones {
-        if units[uidx].is_entrypoint {
-            ungrouped_standalones.push(uidx);
-            continue;
-        }
-        let stem = extract_unit_stem(&units[uidx].name);
-        if !stem.is_empty() {
-            stem_buckets.entry(stem).or_default().push(uidx);
-        } else {
-            ungrouped_standalones.push(uidx);
-        }
-    }
-    for (stem, members) in stem_buckets {
-        if members.len() >= MIN_FAN_OUT_TWIN_COUNT {
-            fan_out_pools.push((stem, members));
-        } else {
-            ungrouped_standalones.extend(members);
-        }
-    }
-
-    // 5. Pool excess non-entrypoint standalones when > 8 remain.
-    let non_ep_standalones: Vec<usize> = ungrouped_standalones
-        .iter()
-        .copied()
-        .filter(|&i| !units[i].is_entrypoint && !units[i].is_library_only)
-        .collect();
-    let mut standalone_pool: Vec<usize> = Vec::new();
-    if non_ep_standalones.len() > MAX_STANDALONE_BEFORE_POOL {
-        standalone_pool = non_ep_standalones;
-    }
-
-    // 6. Assemble deterministic cluster definitions.
+    // Strictly deterministic Role-based clustering (zero name-prefix heuristics, zero Leiden):
+    // Group projects by their L4 ontology role; singletons (1 unit in a role) stay unclustered.
     struct BuiltCluster {
         cluster_id: String,
         display_name: String,
@@ -1107,75 +971,52 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
         members: Vec<usize>,
     }
 
-    let mut used_ids: FxHashSet<String> = FxHashSet::default();
-    used_ids.insert(SHARED_LIBS_CLUSTER_ID.to_owned());
-    used_ids.insert(STANDALONE_POOL_CLUSTER_ID.to_owned());
+    let mut role_buckets: BTreeMap<(&'static str, &'static str, &'static str), Vec<usize>> =
+        BTreeMap::new();
+    for (uidx, u) in units.iter().enumerate() {
+        let primary_lang = u.languages.first().map(String::as_str).unwrap_or("");
+        let bucket_key = if is_infra_language(primary_lang) {
+            ("infrastructure", "Infrastructure / IaC", CLUSTER_KIND_SERVICE)
+        } else {
+            match u.role {
+                NodeKind::App => ("apps", "Apps", CLUSTER_KIND_SERVICE),
+                NodeKind::CliTool => ("cli-tools", "CLI Tools", CLUSTER_KIND_SERVICE),
+                NodeKind::Worker => ("workers", "Workers", CLUSTER_KIND_SERVICE),
+                NodeKind::Service => ("services", "Services", CLUSTER_KIND_SERVICE),
+                NodeKind::SharedLibrary => (
+                    SHARED_LIBS_CLUSTER_ID,
+                    SHARED_LIBS_DISPLAY_NAME,
+                    CLUSTER_KIND_SHARED_LIBS,
+                ),
+                NodeKind::Library => {
+                    if inbound_by_unit[uidx].len() >= 2 {
+                        (
+                            SHARED_LIBS_CLUSTER_ID,
+                            SHARED_LIBS_DISPLAY_NAME,
+                            CLUSTER_KIND_SHARED_LIBS,
+                        )
+                    } else {
+                        ("libraries", "Libraries", CLUSTER_KIND_SHARED_LIBS)
+                    }
+                }
+                _ => ("services", "Services", CLUSTER_KIND_SERVICE),
+            }
+        };
+        role_buckets.entry(bucket_key).or_default().push(uidx);
+    }
 
     let mut built: Vec<BuiltCluster> = Vec::new();
-
-    for (cname, mut members) in manual_groups {
+    for ((cid, display_name, cluster_kind), mut members) in role_buckets {
+        // Never wrap a singleton (1 project in a role) into a cluster.
+        if members.len() < 2 {
+            continue;
+        }
         members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-        let cid = ensure_unique_slug(&cname, &mut used_ids);
-        let disp = manual_display
-            .get(&cname.to_ascii_lowercase())
-            .cloned()
-            .unwrap_or_else(|| format_cluster_display_name(&cid));
         built.push(BuiltCluster {
-            cluster_id: cid,
-            display_name: disp,
-            cluster_kind: CLUSTER_KIND_MANUAL,
+            cluster_id: cid.to_owned(),
+            display_name: display_name.to_owned(),
+            cluster_kind,
             members,
-        });
-    }
-
-    leiden_groups.sort_by(|a, b| {
-        b.len()
-            .cmp(&a.len())
-            .then_with(|| units[a[0]].name.cmp(&units[b[0]].name))
-    });
-    for mut members in leiden_groups {
-        members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-        let label = synthesize_cluster_label(&members, &units, &idf);
-        let cid = ensure_unique_slug(&label, &mut used_ids);
-        let disp = format_cluster_display_name(&cid);
-        built.push(BuiltCluster {
-            cluster_id: cid,
-            display_name: disp,
-            cluster_kind: CLUSTER_KIND_SERVICE,
-            members,
-        });
-    }
-
-    fan_out_pools.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
-    for (stem, mut members) in fan_out_pools {
-        members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-        let cid = ensure_unique_slug(&stem, &mut used_ids);
-        let disp = format_cluster_display_name(&cid);
-        built.push(BuiltCluster {
-            cluster_id: cid,
-            display_name: disp,
-            cluster_kind: CLUSTER_KIND_FAN_OUT,
-            members,
-        });
-    }
-
-    if !standalone_pool.is_empty() {
-        standalone_pool.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-        built.push(BuiltCluster {
-            cluster_id: STANDALONE_POOL_CLUSTER_ID.to_owned(),
-            display_name: STANDALONE_POOL_DISPLAY_NAME.to_owned(),
-            cluster_kind: CLUSTER_KIND_FAN_OUT,
-            members: standalone_pool,
-        });
-    }
-
-    if !shared_lib_members.is_empty() {
-        shared_lib_members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-        built.push(BuiltCluster {
-            cluster_id: SHARED_LIBS_CLUSTER_ID.to_owned(),
-            display_name: SHARED_LIBS_DISPLAY_NAME.to_owned(),
-            cluster_kind: CLUSTER_KIND_SHARED_LIBS,
-            members: shared_lib_members,
         });
     }
 
@@ -1234,7 +1075,7 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
     for c in &built {
         let top_node_id = format!("cluster:{}", c.cluster_id);
         let sub_groups = if c.members.len() > SUB_CLUSTER_THRESHOLD {
-            build_sub_clusters(&c.cluster_id, &c.members, &units)
+            build_sub_clusters(&c.cluster_id, &c.display_name, &c.members, &units)
         } else {
             Vec::new()
         };
@@ -1462,10 +1303,9 @@ fn build_units(
         by_id.insert(p.id.as_str(), p);
     }
 
-    // Group clean-architecture sibling slices (e.g. `Orders.Api` + `Orders.Domain`) when >= 16 projects,
-    // otherwise keep each project as its own unit (preserving exact 1-to-1 project membership).
+    // Keep each project as its own unit (or group only by explicit parent_project_id),
+    // with zero name-prefix / slice-stem heuristics.
     let mut groups: BTreeMap<String, Vec<&ClusterProjectInput>> = BTreeMap::new();
-    let allow_slice_grouping = projects.len() >= 16;
 
     for &p in projects {
         let mut group_key = p.id.clone();
@@ -1473,10 +1313,6 @@ fn build_units(
             && by_id.contains_key(parent_id.as_str())
         {
             group_key = parent_id.clone();
-        } else if allow_slice_grouping
-            && let Some(stem) = try_extract_slice_stem(&p.name)
-        {
-            group_key = format!("slice:{stem}");
         }
         groups.entry(group_key).or_default().push(p);
     }
@@ -1726,25 +1562,37 @@ struct BuiltSubCluster {
 
 fn build_sub_clusters(
     parent_id: &str,
+    parent_display: &str,
     ordered_members: &[usize],
     units: &[ClusterUnit],
 ) -> Vec<BuiltSubCluster> {
+    let mut by_eco: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &uidx in ordered_members {
+        let lang = units[uidx].languages.first().map(String::as_str).unwrap_or("");
+        let eco = format_ecosystem_label(lang);
+        by_eco.entry(eco).or_default().push(uidx);
+    }
+    if by_eco.len() < 2 {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let chunk_size = TARGET_SUB_CLUSTER_SIZE.max(1);
-    for (idx, chunk) in ordered_members.chunks(chunk_size).enumerate() {
-        let first = chunk
-            .first()
-            .map(|&u| units[u].name.as_str())
-            .unwrap_or("");
-        let last = chunk
-            .last()
-            .map(|&u| units[u].name.as_str())
-            .unwrap_or("");
-        let range_label = format_alpha_range(first, last, idx + 1);
+    for (eco, mut members) in by_eco {
+        members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
+        let slug: String = eco
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = slug.trim_matches('-').to_owned();
         out.push(BuiltSubCluster {
-            sub_id: format!("{parent_id}:sub-{}", idx + 1),
-            display_name: range_label,
-            members: chunk.to_vec(),
+            sub_id: format!("{parent_id}:eco-{slug}"),
+            display_name: format!("{parent_display} · {eco}"),
+            members,
         });
     }
     out
@@ -2000,8 +1848,8 @@ fn compute_cluster_tier(
 ) -> (Option<u8>, String) {
     if is_shared {
         return (
-            Some(5),
-            "Separated Shared Libraries / Platform Hubs cluster".to_owned(),
+            None,
+            "Deterministic Shared Libraries / Libraries role cluster".to_owned(),
         );
     }
     if all_ingress {

@@ -231,7 +231,10 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
                       textDecoration: 'underline',
                       marginTop: 2,
                     }}
-                    onClick={() => onOpenFile?.(item.filePath!, item.lineStart && item.lineStart > 0 ? item.lineStart : undefined)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenFile?.(item.filePath!, item.lineStart && item.lineStart > 0 ? item.lineStart : undefined);
+                    }}
                     title={`Open ${item.filePath}${item.lineStart && item.lineStart > 0 ? `:${item.lineStart}` : ''}`}
                   >
                     <ExternalLinkIcon size={10} />

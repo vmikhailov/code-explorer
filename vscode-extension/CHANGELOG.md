@@ -5,6 +5,28 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] - 2026-12-21
+
+### Added
+- **Android AIDL Parser & Expanded File/Manifest Coverage (`ce-parser-*`, 91 File / 46 Project Parsers)**:
+  - Added pure-UAST Android `.aidl` IPC contract parser (`ce-parser-jvm`, emitting `NamespaceDeclaration`, `ImportDeclaration`, `TypeDeclaration`, and IPC `FunctionDeclaration` nodes).
+  - Expanded extension and manifest support across SQL dialects (`.psql`, `.tps`, `.tpb`, `.sqm` SQLDelight, `.surql` SurrealQL), Bazel/Starlark (`.bzlmod`), Fish Shell (`.fish` with dedicated `lower_fish` UAST lowering), MSBuild (`*.sqlproj`, `*.proj` Traversal aggregators as `PropertySheetDeclaration`), SBT (`*.sbt` with `plugins.sbt`/`version.sbt` as `PropertySheetDeclaration`), and HTML templates (`.liquid`, `.tera`, `.mako`, `.eex`, `.heex`, `.leex`, `.eta`).
+- **3-Way Clustering (`off | role | domain`), Server-Side Type Grouping & Domain Editor Tree (`ce-http-server`, `vscode-extension`)**:
+  - Added `ClusterMode` (`off`, `role`, `domain`) projection from `.ce/domains.json` with server-side type visibility & category grouping (`apply_type_visibility_and_grouping`) applied prior to graph size guards, transitive hidden-topic edge contraction, and hierarchical domain editing (`domainEditorTree.ts`, `DomainIdentifierView`).
+  - Added readable terminal formatting (`human_fmt.rs`) for CLI inspection commands alongside `--json` output and doubled default webview graph limits (`300` nodes / `3000` edges).
+
+### Fixed
+- **JS/TS ORM Dialect Extraction & Database Plausibility (`ce-semantics`, `ce-indexing`)**:
+  - Extracted concrete SQL database engines (`PostgreSQL`, `MySQL`, `SqlServer`, `SQLite`, `Oracle`) directly from JS/TS ORM config literals (`dialect:` for Sequelize/`@nestjs/sequelize`, `type:` for TypeORM/`@nestjs/typeorm`/MikroORM, `client:` for Knex).
+  - Prevented non-imported SQL driver `SqlSinkRule`s with empty `receiver_hints` and no SQL literal from hijacking unrelated `.query()`/`.execute()` calls (such as TypeORM `QueryBuilder.execute()`).
+  - Prioritized explicit ORM-config databases and file-imported SQL drivers over manifest dependency ordering in `DatabasesPass`, and stopped synthesizing phantom `via: "package"` databases for unused manifest dependencies (e.g. template-copied `mysql` next to `pg` or services with zero SQL code/imports).
+- **Parser `ScanIssue` Elimination Across 955-Repo Archive Audit (`ce-parser-dotnet`, `ce-parser-js`, `ce-parser-sdk`, `ce-indexing`)**:
+  - Spliced multi-block T4 `<#+ ... #>` class-feature blocks into a single line-preserving C# buffer, extended Razor `@code` inline markup sanitization (`@if`/`@foreach`/`@switch` and bare `@Expr` lines), and suppressed false-positive `unsafe` C# `*p++` / `*p--` pointer syntax errors via verification-backed re-parsing.
+  - Skipped Qt Linguist `.ts` XML files and elFinder `*.html.js` snippets, routed `@flow`-annotated `.js`/`.jsx` files to TSX, suppressed upstream `tree-sitter-typescript` grammar quirks (`<!--` in strings/templates, `String.raw`, NUL bytes, ES2025 `import ... with`, contextual `accessor(` methods), and broadened unexpanded template guards (`package {{`, Handlebars `{{#...}}`, `%%PLACEHOLDER%%`).
+  - Switched Layer 3–4 file scheduling to a hybrid `>= 128 KiB` LPT + `rel_path` locality sort to reduce cold-disk seek stalls on large repositories.
+- **Domain Cluster Zoom & Expand Actions (`ce-http-server`, `vscode-extension`)**:
+  - Standardized domain cluster properties (`is_cluster`, `cluster_id`, `parent_cluster_id`, `member_count`, `members_preview_json`, `private_*_count`) and fixed cluster ID resolution so both **`Zoom Into Group`** (drill-down) and **`Expand on Map`** (in-place expand) work reliably for Domain and Role clusters.
+
 ## [2.5.0] - 2026-12-20
 
 ### Added

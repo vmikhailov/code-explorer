@@ -312,10 +312,12 @@ pub fn get_edge_evidence(
     let kind_clause = kind_filter
         .map(|k| format!(" AND e.kind = {}", k.id()))
         .unwrap_or_default();
+    let a_fp = resolved_fp_sql("a");
+    let b_fp = resolved_fp_sql("b");
     let sql = format!(
-        "SELECT a.id, a.kind, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
+        "SELECT a.id, a.kind, coalesce(a.name, a.id), {a_fp}, json(a.properties), \
                 e.kind, json(e.properties), \
-                b.id, b.kind, coalesce(b.name, b.id), coalesce(b.file_path, b.path, ''), json(b.properties) \
+                b.id, b.kind, coalesce(b.name, b.id), {b_fp}, json(b.properties) \
          FROM edges e \
          JOIN nodes a ON a.nid = e.from_id \
          JOIN nodes b ON b.nid = e.to_id \
@@ -466,8 +468,10 @@ pub fn resolve_recorded_node_evidence(
     ]);
     let nid_list = join_i64s(&target_nids);
 
+    let src_fp = resolved_fp_sql("src");
+    let dst_fp = resolved_fp_sql("dst");
     let sql = format!(
-        "SELECT src.id, src.kind, coalesce(src.name, src.id), coalesce(src.file_path, src.path, ''), json(src.properties), \
+        "SELECT src.id, src.kind, coalesce(src.name, src.id), {src_fp}, json(src.properties), \
                 e.kind, json(e.properties), \
                 tgt.id, tgt.kind, coalesce(tgt.name, tgt.id), json(tgt.properties) \
          FROM edges e \
@@ -475,7 +479,7 @@ pub fn resolve_recorded_node_evidence(
          JOIN nodes tgt ON tgt.nid = e.to_id \
          WHERE e.to_id IN ({nid_list}) AND e.kind IN ({rels_in}) AND src.kind IN ({symbol_kinds}) \
          UNION ALL \
-         SELECT dst.id, dst.kind, coalesce(dst.name, dst.id), coalesce(dst.file_path, dst.path, ''), json(dst.properties), \
+         SELECT dst.id, dst.kind, coalesce(dst.name, dst.id), {dst_fp}, json(dst.properties), \
                 e.kind, json(e.properties), \
                 tgt.id, tgt.kind, coalesce(tgt.name, tgt.id), json(tgt.properties) \
          FROM edges e \
@@ -621,9 +625,10 @@ pub fn get_node_evidence(
             NodeKind::Topic,
             NodeKind::Table,
         ]);
+        let n_fp = resolved_fp_sql("n");
         let sql = format!(
-            "SELECT id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-             FROM nodes WHERE nid IN ({}) AND kind IN ({ep_kinds}) LIMIT {cap};",
+            "SELECT n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
+             FROM nodes n WHERE n.nid IN ({}) AND n.kind IN ({ep_kinds}) LIMIT {cap};",
             join_i64s(&scope_nids),
         );
         let rows = store.execute_sql(&sql, &BTreeMap::new())?.rows;
@@ -935,9 +940,10 @@ fn hydrate_contributing_edges(
             placeholders.push(format!("@{key}"));
             params.insert(key, json!(id));
         }
+        let n_fp = resolved_fp_sql("n");
         let sql = format!(
-            "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-             FROM nodes WHERE id IN ({});",
+            "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
+             FROM nodes n WHERE n.id IN ({});",
             placeholders.join(", ")
         );
         for row in store.execute_sql(&sql, &params)?.rows {
@@ -1148,11 +1154,12 @@ fn load_matching_nodes(
         let kind_clause = kind_filter
             .map(|k| format!(" AND kind = {}", k.id()))
             .unwrap_or_default();
+        let n_fp = resolved_fp_sql("n");
         let sql = format!(
-            "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-             FROM nodes \
-             WHERE (lower(id) = @raw OR lower(id) = @clean OR lower(coalesce(name, '')) = @clean){kind_clause} \
-             ORDER BY CASE WHEN lower(id) = @raw THEN 0 WHEN kind IN ({wk_sql}) THEN 1 WHEN kind IN ({res_sql}) THEN 2 ELSE 3 END \
+            "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
+             FROM nodes n \
+             WHERE (lower(n.id) = @raw OR lower(n.id) = @clean OR lower(coalesce(n.name, '')) = @clean){kind_clause} \
+             ORDER BY CASE WHEN lower(n.id) = @raw THEN 0 WHEN n.kind IN ({wk_sql}) THEN 1 WHEN n.kind IN ({res_sql}) THEN 2 ELSE 3 END \
              LIMIT 10;"
         );
         for row in store.execute_sql(&sql, &params)?.rows {
@@ -1164,6 +1171,13 @@ fn load_matching_nodes(
         }
     }
     Ok(out)
+}
+
+fn resolved_fp_sql(alias: &str) -> String {
+    format!(
+        "coalesce({}, {alias}.path, '')",
+        ce_ontology::node_file_path_sql(alias)
+    )
 }
 
 fn row_to_loaded_node(row: &[Value]) -> Option<LoadedNode> {

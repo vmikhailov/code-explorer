@@ -1031,6 +1031,17 @@
   color: #f1f5f9;
 }
 
+.visibility-type-card.is-grouped {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: inset 2px 0 0 #38bdf8;
+}
+
+.visibility-type-card.is-grouped:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
 .visibility-type-card.is-hidden {
   background: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.3);
@@ -1077,18 +1088,59 @@
   color: #cbd5e1;
 }
 
-.visibility-type-eye {
-  display: flex;
+.visibility-type-group-btn {
+  display: inline-flex;
   align-items: center;
-  color: #94a3b8;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: #64748b;
+  opacity: 0.42;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.visibility-type-group-btn:hover {
+  color: #cbd5e1;
+  opacity: 0.85;
+}
+
+.visibility-type-group-btn.is-active {
+  color: #38bdf8;
+  opacity: 1;
+}
+
+.visibility-type-group-btn.is-active:hover {
+  color: #7dd3fc;
+  opacity: 1;
+}
+
+.visibility-type-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: #64748b;
+  opacity: 0.42;
+  transition: color 0.15s ease, opacity 0.15s ease;
 }
 
 .visibility-type-card.is-visible .visibility-type-eye {
   color: #38bdf8;
+  opacity: 1;
 }
 
 .visibility-type-card.is-hidden .visibility-type-eye {
-  color: #fca5a5;
+  color: #64748b;
+  opacity: 0.35;
+}
+
+.visibility-type-card:hover .visibility-type-eye {
+  opacity: 0.9;
 }
 
 .visibility-presets-list {

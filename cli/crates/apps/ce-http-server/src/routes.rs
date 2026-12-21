@@ -403,6 +403,9 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         .unwrap_or_else(|| crate::views::default_include_libraries(view, false));
     let shared_databases_only = req.query_bool("sharedDatabasesOnly").unwrap_or(false);
     let clustered = req.query_bool("clustered");
+    let cluster_mode = req
+        .query_param("clusterMode")
+        .and_then(crate::cluster_projector::ClusterMode::parse);
     let expanded_clusters: Vec<String> = req
         .query_param("expanded")
         .map(|s| {
@@ -417,6 +420,26 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
     let max_nodes = req.query_opt_usize("maxNodes");
     let max_edges = req.query_opt_usize("maxEdges");
     let force = req.query_bool("force").unwrap_or(false);
+    let hidden_types: Vec<String> = req
+        .query_param("hideTypes")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let grouped_types: Vec<String> = req
+        .query_param("groupTypes")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let opts = ViewQueryOptions {
         view,
@@ -424,10 +447,13 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         include_libs,
         shared_databases_only,
         clustered,
+        cluster_mode,
         expanded_clusters,
         max_nodes,
         max_edges,
         force,
+        hidden_types,
+        grouped_types,
     };
     match crate::views::build_view_graph_with_opts(ctx, &opts) {
         Ok(graph) => HttpResponse::ok_json(&graph),

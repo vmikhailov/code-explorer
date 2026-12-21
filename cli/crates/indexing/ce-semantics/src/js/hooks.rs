@@ -48,6 +48,7 @@ pub fn apply_ts_uast_semantics<'a>(
 
     apply_ts_decorator_semantics(arena, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_ts_call_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
+    apply_js_orm_dialect_config(arena, root, ctx, &file_id, out, &mut seen_nodes);
     apply_ts_uast_graph_enhancements(
         arena,
         root,
@@ -127,6 +128,96 @@ pub fn apply_sfc_uast_semantics<'a>(
     });
 
     apply_ts_uast_semantics(arena, root, ctx, out);
+}
+
+/// Extracts concrete SQL database engines from JS/TS ORM configuration objects
+/// (`Sequelize` / `@nestjs/sequelize` `dialect: 'postgres'`, `TypeORM` / `@nestjs/typeorm` /
+/// `MikroORM` `type: 'postgres'`, `Knex` `client: 'pg'`) in files that import the ORM.
+fn apply_js_orm_dialect_config<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+) {
+    let mut has_sequelize = false;
+    let mut has_typeorm_or_mikro = false;
+    let mut has_knex = false;
+    for imp in &out.imports {
+        let low = imp.to_ascii_lowercase();
+        if low == "sequelize"
+            || low.starts_with("sequelize/")
+            || low == "sequelize-typescript"
+            || low == "@nestjs/sequelize"
+        {
+            has_sequelize = true;
+        } else if low == "typeorm"
+            || low.starts_with("typeorm/")
+            || low == "@nestjs/typeorm"
+            || low.starts_with("@mikro-orm/")
+        {
+            has_typeorm_or_mikro = true;
+        } else if low == "knex" || low.starts_with("knex/") {
+            has_knex = true;
+        }
+    }
+    if !(has_sequelize || has_typeorm_or_mikro || has_knex) {
+        return;
+    }
+
+    let src = ctx.source;
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return true;
+        };
+        if let NodePayload::KeyValueExpression {
+            key,
+            value: Some(val_id),
+        } = &node.payload
+        {
+            let k = arena
+                .slice_trimmed(*key, src)
+                .trim_matches(['"', '\'']);
+            let key_matches = (has_sequelize && k == "dialect")
+                || (has_typeorm_or_mikro && k == "type")
+                || (has_knex && k == "client");
+            if key_matches
+                && let Some(raw_val) = extract_uast_string_arg(arena, *val_id, src)
+                && let Some(engine_name) = map_js_orm_dialect_to_engine(&raw_val)
+            {
+                let (line, _) = node.span.start_pos_1based();
+                let db_id = ids::database_id(engine_name, engine_name);
+                if seen_nodes.insert(db_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&db_id, NodeKind::Database, engine_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(line, line)
+                            .with_prop("engine", engine_name),
+                    );
+                    out.parsed.add_edge(
+                        ExtractedEdge::new(file_id, &db_id, RelationshipKind::UsesDb)
+                            .with_prop("via", "orm-config")
+                            .with_prop("provider", engine_name)
+                            .with_prop("line", line),
+                    );
+                }
+            }
+        }
+        true
+    });
+}
+
+fn map_js_orm_dialect_to_engine(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" | "cockroachdb" => Some("PostgreSQL"),
+        "mysql" | "mysql2" | "mariadb" => Some("MySQL"),
+        "mssql" | "tedious" => Some("SqlServer"),
+        "sqlite" | "sqlite3" | "better-sqlite3" | "libsql" => Some("SQLite"),
+        "oracle" | "oracledb" => Some("Oracle"),
+        _ => None,
+    }
 }
 
 /// Pure-UAST extraction of JS/TS test suites and test cases (`describe`/`it`/`test`/`suite`/`context`/`specify`)

@@ -71,7 +71,7 @@ impl GraphPass for SymbolResolutionPass {
             if import_refs_total > 0 && i > 0 && (i & 0xFF) == 0 {
                 let frac = 0.20 + (i as f32 / import_refs_total as f32) * 0.25;
                 let pct = crate::passes::local_pct(i, import_refs_total);
-                progress.report(frac, || format!("Resolving imports ({pct}%)..."));
+                progress.tick(frac, "Resolving imports", Some(pct));
             }
             if !ctx.graph.is_alive(uref.source) {
                 continue;
@@ -198,7 +198,7 @@ impl GraphPass for SymbolResolutionPass {
         }
 
         let t_p2a = std::time::Instant::now();
-        progress.report(0.48, || "Resolving types and calls (0%)...".to_owned());
+        progress.begin_block(0.48, "Resolving types and calls");
         let p2a_hits: Vec<Pass2Resolution> = {
             let graph_ref: &WorkGraph = &*ctx.graph;
             let semantics_ref = ctx.semantics;
@@ -210,7 +210,7 @@ impl GraphPass for SymbolResolutionPass {
                     if pass2_total > 0 && (done & 0xFFF) == 0 {
                         let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
                         let pct = crate::passes::local_pct(done, pass2_total);
-                        progress.report(frac, || format!("Resolving types and calls ({pct}%)..."));
+                        progress.tick(frac, "Resolving types and calls", Some(pct));
                     }
                     let uref = &refs[ref_idx];
                     if !graph_ref.is_alive(uref.source) {
@@ -425,7 +425,7 @@ impl GraphPass for SymbolResolutionPass {
                     if pass2_total > 0 && (done & 0xFFF) == 0 {
                         let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
                         let pct = crate::passes::local_pct(done, pass2_total);
-                        progress.report(frac, || format!("Resolving types and calls ({pct}%)..."));
+                        progress.tick(frac, "Resolving types and calls", Some(pct));
                     }
                     let uref = &refs[ref_idx];
                     if !graph_ref.is_alive(uref.source) {

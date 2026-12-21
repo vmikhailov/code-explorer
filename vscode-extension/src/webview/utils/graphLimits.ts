@@ -120,18 +120,31 @@ export function resolveProfileLimits(
   return base;
 }
 
+export interface GraphQueryTypeFilters {
+  hiddenTypes?: string[];
+  groupedTypes?: string[];
+}
+
 /**
- * Appends `maxNodes`, `maxEdges`, and optional `force=true` query parameters to an HTTP `/api/view` URL.
+ * Appends `maxNodes`, `maxEdges`, optional `force=true`, and optional server-side
+ * `hideTypes` / `groupTypes` query parameters to an HTTP `/api/view` URL.
  */
 export function appendGraphLimitParams(
   url: string,
   limits: GraphRenderLimits,
-  force = false
+  force = false,
+  typeFilters?: GraphQueryTypeFilters
 ): string {
   const sep = url.includes('?') ? '&' : '?';
   const parts = [`maxNodes=${limits.maxNodes}`, `maxEdges=${limits.maxEdges}`];
   if (force) {
     parts.push('force=true');
+  }
+  if (typeFilters?.hiddenTypes && typeFilters.hiddenTypes.length > 0) {
+    parts.push(`hideTypes=${encodeURIComponent(typeFilters.hiddenTypes.join(','))}`);
+  }
+  if (typeFilters?.groupedTypes && typeFilters.groupedTypes.length > 0) {
+    parts.push(`groupTypes=${encodeURIComponent(typeFilters.groupedTypes.join(','))}`);
   }
   return `${url}${sep}${parts.join('&')}`;
 }

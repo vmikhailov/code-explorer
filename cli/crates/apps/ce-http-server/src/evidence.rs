@@ -1216,20 +1216,33 @@ fn build_node_evidence(
         params.insert("pref".into(), json!(format!("{}/%", pref.to_ascii_lowercase())));
         params.insert("exact_pref".into(), json!(pref.to_ascii_lowercase()));
 
+        let n_fp = resolved_fp_sql("n");
         let meta_rows = store
             .execute_sql(
                 &format!(
-                    "SELECT id, kind, coalesce(name, id), coalesce(path, file_path, '') \
-                     FROM nodes WHERE (lower(id) = @raw OR lower(id) = @q OR lower(name) = @q) \
-                     ORDER BY CASE WHEN kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
+                    "SELECT n.id, n.kind, coalesce(n.name, n.id), {n_fp} \
+                     FROM nodes n WHERE (lower(n.id) = @raw OR lower(n.id) = @q OR lower(n.name) = @q) \
+                     ORDER BY CASE WHEN n.kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
                 ),
                 &params,
             )
             .map(|r| r.rows)
             .unwrap_or_default();
 
+        let fallback_pref = if pref.contains(':') && !pref.contains('/') && !pref.contains('\\') {
+            String::new()
+        } else {
+            pref.clone()
+        };
+
         let (resolved_id, node_kind, node_name, manifest_path) = if let Some(m) = meta_rows.first()
         {
+            let raw_fp = m.get(3).and_then(Value::as_str).unwrap_or("");
+            let resolved_manifest = if !raw_fp.is_empty() {
+                raw_fp.to_owned()
+            } else {
+                fallback_pref.clone()
+            };
             (
                 m.first().and_then(Value::as_str).unwrap_or(raw_id).to_owned(),
                 decode_node_kind(m.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
@@ -1239,7 +1252,7 @@ fn build_node_evidence(
                     .and_then(Value::as_str)
                     .unwrap_or(&clean)
                     .to_ascii_lowercase(),
-                m.get(3).and_then(Value::as_str).unwrap_or(&pref).to_owned(),
+                resolved_manifest,
             )
         } else {
             (
@@ -1248,7 +1261,7 @@ fn build_node_evidence(
                     .clone()
                     .unwrap_or_else(|| "Service".to_owned()),
                 clean.to_ascii_lowercase(),
-                pref.clone(),
+                fallback_pref,
             )
         };
 

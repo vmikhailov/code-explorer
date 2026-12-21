@@ -83,10 +83,13 @@ impl FileParser for TypeScriptParser {
             || lower.ends_with(".chunk.cjs")
             || lower.ends_with("_debug.ts")
             || lower.ends_with("_debug.js")
+            || lower.ends_with(".html.js")
     }
 
     fn should_skip_content(&self, source: &str) -> bool {
-        is_minified_js_content(source) || ce_parser_sdk::is_unexpanded_template_source(source)
+        is_qt_linguist_or_xml_content(source)
+            || is_minified_js_content(source)
+            || ce_parser_sdk::is_unexpanded_template_source(source)
     }
 
     #[inline]
@@ -102,6 +105,15 @@ impl FileParser for TypeScriptParser {
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_ts_to_uast(ctx.file_path, ctx.source)
     }
+}
+
+/// Detects Qt Linguist `.ts` translation files and raw XML/HTML documents masquerading under
+/// `.ts`/`.js` extensions (e.g. `<?xml version="1.0"?>`, `<!DOCTYPE TS>`).
+fn is_qt_linguist_or_xml_content(source: &str) -> bool {
+    let trimmed = source.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with("<?xml")
+        || trimmed.starts_with("<!DOCTYPE TS")
+        || trimmed.starts_with("<!doctype ts")
 }
 
 /// Detects minified or pre-bundled JavaScript payloads from the leading 8 KiB prefix
@@ -178,5 +190,8 @@ mod tests {
         assert!(!p.should_skip_content(
             "export function greet(name: string) {\n  return `Hello, ${name}`;\n}\n"
         ));
+        assert!(p.should_skip_content("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TS version=\"2.1\"></TS>"));
+        assert!(p.should_skip_content("<!DOCTYPE TS><TS></TS>"));
+        assert!(p.should_skip_file("wwwroot/lib_npm/elfinder/js/i18n/help/cs.html.js"));
     }
 }

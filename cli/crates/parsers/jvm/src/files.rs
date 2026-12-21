@@ -1,6 +1,7 @@
-//! JVM file parsers (`java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`, `spring_spi`)
+//! JVM file parsers (`java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`, `aidl`, `spring_spi`)
 //! — pure UAST output only.
 
+pub mod aidl;
 pub mod android;
 pub mod clojure;
 pub mod groovy;

@@ -1,13 +1,15 @@
-//! Pure UAST SBT project manifest parser (`build.sbt`).
+//! Pure UAST SBT project manifest parser (`*.sbt`: `build.sbt`, `project/plugins.sbt`,
+//! `version.sbt`, etc.).
 //!
 //! Zero `std::fs`: parses `name := "..."`, `organization := "..."`, `scalaVersion := "..."`,
-//! `libraryDependencies` (`"org" %% "artifact" % "ver"`), and `file("...")` subproject refs
-//! into `ProjectDeclaration` + `PackageDependency` + `ProjectReference` + `BuildProperty`.
+//! `libraryDependencies` / `addSbtPlugin` (`"org" %% "artifact" % "ver"`), and `file("...")`
+//! subproject refs into `ProjectDeclaration` (for `build.sbt`) or `PropertySheetDeclaration`
+//! (for auxiliary `*.sbt` files) + `PackageDependency` + `ProjectReference` + `BuildProperty`.
 
 use ce_parser_sdk::{ParseContext, ParseResult, ParserId, ProjectParser, line_span, subslice_offset};
 use ce_uast::{
-    DependencyScope, NodeId, NodePayload, NodeRange, ProjectRefKind, ProjectRoleHint, SourceSlice,
-    TextSpan, UastArena,
+    DependencyScope, NodeId, NodePayload, NodeRange, ProjectRefKind, ProjectRoleHint,
+    PropertySheetKind, SourceSlice, TextSpan, UastArena,
 };
 
 use crate::files;
@@ -37,7 +39,11 @@ impl ProjectParser for SbtProjectParser {
     }
 
     fn manifest_patterns(&self) -> &'static [&'static str] {
-        &["build.sbt"]
+        &["*.sbt"]
+    }
+
+    fn is_aggregator_manifest(&self, file_name: &str) -> bool {
+        !file_name.eq_ignore_ascii_case("build.sbt")
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
@@ -179,29 +185,42 @@ impl ProjectParser for SbtProjectParser {
             end_col: 0,
         };
         let eco = arena.intern_str("jvm");
-        let name_slice = arena.intern_str(proj_name);
-        let pkg_slice = arena.intern_str(&pkg_name);
-        let ptype = arena.intern_str("sbt");
         let dep_range = arena.push_children(&deps);
-        let ref_range = arena.push_children(&proj_refs);
         let prop_range = arena.push_children(&props);
-
-        let proj = arena.alloc(
-            doc_span,
-            NodePayload::ProjectDeclaration {
-                name: name_slice,
-                package_name: pkg_slice,
-                ecosystem: eco,
-                project_type: ptype,
-                role_hint,
-                is_test: false,
-                dependencies: dep_range,
-                project_refs: ref_range,
-                properties: prop_range,
-                entries: NodeRange::EMPTY,
-            },
-        );
-        let children = arena.push_children(&[proj]);
+        let is_aux_sbt = !ctx.file_name().eq_ignore_ascii_case("build.sbt");
+        let root_child = if is_aux_sbt {
+            arena.alloc(
+                doc_span,
+                NodePayload::PropertySheetDeclaration {
+                    ecosystem: eco,
+                    kind: PropertySheetKind::BuildProps,
+                    extends: SourceSlice::EMPTY,
+                    dependencies: dep_range,
+                    properties: prop_range,
+                },
+            )
+        } else {
+            let name_slice = arena.intern_str(proj_name);
+            let pkg_slice = arena.intern_str(&pkg_name);
+            let ptype = arena.intern_str("sbt");
+            let ref_range = arena.push_children(&proj_refs);
+            arena.alloc(
+                doc_span,
+                NodePayload::ProjectDeclaration {
+                    name: name_slice,
+                    package_name: pkg_slice,
+                    ecosystem: eco,
+                    project_type: ptype,
+                    role_hint,
+                    is_test: false,
+                    dependencies: dep_range,
+                    project_refs: ref_range,
+                    properties: prop_range,
+                    entries: NodeRange::EMPTY,
+                },
+            )
+        };
+        let children = arena.push_children(&[root_child]);
         let doc = arena.alloc(doc_span, NodePayload::Document { children });
         arena.set_parents(children, doc);
         arena.root = Some(doc);
@@ -222,4 +241,33 @@ fn parent_dir_name(file_path: &str) -> &str {
     let mut parts = trimmed.rsplit(['/', '\\']);
     let _fname = parts.next();
     parts.next().filter(|s| !s.is_empty()).unwrap_or("scala-project")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auxiliary_sbt_files_emit_property_sheet_with_plugin_deps() {
+        assert!(!SbtProjectParser.is_aggregator_manifest("build.sbt"));
+        assert!(SbtProjectParser.is_aggregator_manifest("plugins.sbt"));
+        assert!(SbtProjectParser.is_aggregator_manifest("version.sbt"));
+
+        let src = r#"
+addSbtPlugin("org.typelevel" % "sbt-typelevel" % "0.7.4")
+addSbtPlugin("org.scalameta" % "sbt-scalafmt" % "2.5.2")
+"#;
+        let ctx = ParseContext::new("project/plugins.sbt", src);
+        let (arena, doc) = SbtProjectParser.parse_manifest_to_uast(&ctx).expect("parses");
+        let NodePayload::Document { children } = arena.get(doc).expect("doc").payload else {
+            panic!("expected Document");
+        };
+        let child = arena.children_of(children)[0];
+        let NodePayload::PropertySheetDeclaration { dependencies, .. } =
+            arena.get(child).expect("sheet").payload
+        else {
+            panic!("expected PropertySheetDeclaration");
+        };
+        assert_eq!(arena.children_of(dependencies).len(), 2);
+    }
 }

@@ -328,13 +328,152 @@ pub fn build_domain_or_clustered_json_with_parsers(
     )
 }
 
-/// Entry point for `DomainMap` / `Clusters` with sharply separated SQL query paths:
-/// - **Clustered path** (`clustered == Some(true)` or auto-clustered): queries materialized
-///   Layer 5 `:Cluster` nodes and top-down edges directly from SQLite (`l5-graph`), avoiding
-///   workspace coarsening and Leiden clustering on every request.
-/// - **Flat path** (`clustered == Some(false)` or small workspace): NEVER reads `:Cluster`
-///   nodes for projection and NEVER runs coarsening or Leiden; performs a fast SQL pre-flight
-///   count guard before loading `build_domain_architecture`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterMode {
+    Off,
+    Role,
+    Domain,
+}
+
+impl ClusterMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let low = raw.trim().to_ascii_lowercase();
+        let norm = low.trim_end_matches('s');
+        match norm {
+            "off" | "flat" => Some(Self::Off),
+            "role" | "type" => Some(Self::Role),
+            "domain" => Some(Self::Domain),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Role => "role",
+            Self::Domain => "domain",
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct DomainsJsonFile {
+    #[serde(default)]
+    domains: Vec<DomainsJsonEntry>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DomainsJsonEntry {
+    name: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    codicon: Option<String>,
+    #[serde(default)]
+    projects: Vec<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+fn load_domains_json_file(workspace_root: &Path) -> Option<DomainsJsonFile> {
+    let path = ce_storage::resolve_ce_data_dir(workspace_root).join("domains.json");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let parsed: DomainsJsonFile = serde_json::from_str(&raw).ok()?;
+    let has_assignments = parsed
+        .domains
+        .iter()
+        .any(|d| !d.projects.is_empty() || !d.paths.is_empty());
+    if parsed.domains.is_empty() || !has_assignments {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn stamp_cluster_mode_meta(mut val: Value, mode: ClusterMode, has_domains: bool) -> Value {
+    if let Some(meta) = val.get_mut("metadata").and_then(Value::as_object_mut) {
+        meta.insert("clusterMode".into(), Value::String(mode.as_str().into()));
+        meta.insert(
+            "hasDomainsFile".into(),
+            Value::String(if has_domains { "true" } else { "false" }.into()),
+        );
+    }
+    val
+}
+
+/// Entry point for `DomainMap` / `Clusters` with explicit 3-way `ClusterMode` (`off | role | domain`):
+/// - Auto-default (`cluster_mode == None`): `Domain` if `.ce/domains.json` exists, else `Role`
+///   when `raw_count > 30 && l5_cluster_count >= 2`, else `Off`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_domain_or_clustered_json_with_mode(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    cluster_mode: Option<ClusterMode>,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    let l5_cluster_count = crate::cluster_l5_query::count_l5_top_clusters(store);
+    let domains_doc = load_domains_json_file(workspace_root);
+    let has_domains = domains_doc.is_some();
+
+    let effective_mode = match cluster_mode {
+        Some(m) => m,
+        None => {
+            if has_domains {
+                ClusterMode::Domain
+            } else if l5_cluster_count >= 1 {
+                let (_, raw_count) =
+                    crate::cluster_l5_query::count_flat_domain_entities(store, true, parsers);
+                if raw_count > 30 {
+                    ClusterMode::Role
+                } else {
+                    ClusterMode::Off
+                }
+            } else {
+                ClusterMode::Off
+            }
+        }
+    };
+
+    let result = match effective_mode {
+        ClusterMode::Domain => query_domain_clustered_graph(
+            store,
+            workspace_root,
+            domains_doc.as_ref(),
+            include_libraries,
+            shared_databases_only,
+            expanded_clusters,
+            limits,
+        )?,
+        ClusterMode::Role => query_clustered_domain_graph(
+            store,
+            workspace_root,
+            include_libraries,
+            shared_databases_only,
+            expanded_clusters,
+            parsers,
+            l5_cluster_count,
+            limits,
+        )?,
+        ClusterMode::Off => query_flat_domain_graph(
+            store,
+            workspace_root,
+            include_libraries,
+            shared_databases_only,
+            parsers,
+            l5_cluster_count,
+            limits,
+        )?,
+    };
+
+    Ok(stamp_cluster_mode_meta(result, effective_mode, has_domains))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_domain_or_clustered_json_with_limits(
     store: &GraphStore,
@@ -346,84 +485,441 @@ pub fn build_domain_or_clustered_json_with_limits(
     parsers: &ce_parser_sdk::ParserRegistry,
     limits: Option<crate::views::GraphSizeLimits>,
 ) -> Result<Value, String> {
-    let l5_cluster_count = crate::cluster_l5_query::count_l5_top_clusters(store);
+    let mode = clustered.map(|c| {
+        if c {
+            ClusterMode::Role
+        } else {
+            ClusterMode::Off
+        }
+    });
+    build_domain_or_clustered_json_with_mode(
+        store,
+        workspace_root,
+        include_libraries,
+        shared_databases_only,
+        mode,
+        expanded_clusters,
+        parsers,
+        limits,
+    )
+}
 
-    match clustered {
-        Some(true) => query_clustered_domain_graph(
-            store,
-            workspace_root,
-            include_libraries,
-            shared_databases_only,
-            expanded_clusters,
-            parsers,
-            l5_cluster_count,
-            limits,
-        ),
-        Some(false) => query_flat_domain_graph(
-            store,
-            workspace_root,
-            include_libraries,
-            shared_databases_only,
-            parsers,
-            l5_cluster_count,
-            limits,
-        ),
-        None => {
-            if l5_cluster_count >= 2 {
-                let (_, raw_count) =
-                    crate::cluster_l5_query::count_flat_domain_entities(store, true, parsers);
-                if raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD {
-                    return query_clustered_domain_graph(
-                        store,
-                        workspace_root,
-                        include_libraries,
-                        shared_databases_only,
-                        expanded_clusters,
-                        parsers,
-                        l5_cluster_count,
-                        limits,
-                    );
-                }
-                return query_flat_domain_graph(
-                    store,
-                    workspace_root,
-                    include_libraries,
-                    shared_databases_only,
-                    parsers,
-                    l5_cluster_count,
-                    limits,
-                );
-            }
+fn query_domain_clustered_graph(
+    store: &GraphStore,
+    workspace_root: &Path,
+    domains_doc: Option<&DomainsJsonFile>,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    expanded_clusters: &[String],
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    let Some(doc) = domains_doc else {
+        let mut empty = TopoGraph {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            metadata: BTreeMap::new(),
+        };
+        empty.metadata.insert("viewType".into(), "DomainMap".into());
+        empty.metadata.insert("clustered".into(), "true".into());
+        empty.metadata.insert("clusterMode".into(), "domain".into());
+        empty.metadata.insert("domainsMissing".into(), "true".into());
+        empty.metadata.insert("hasDomainsFile".into(), "false".into());
+        empty.metadata.insert("clusterCount".into(), "0".into());
+        return Ok(empty.to_json());
+    };
 
-            if let Ok(Some(proj_count)) = store.get_cached_kind_count(NodeKind::Project)
-                && (proj_count as usize) < AUTO_CLUSTER_ENTITY_THRESHOLD
-            {
-                return query_flat_domain_graph(
-                    store,
-                    workspace_root,
-                    include_libraries,
-                    shared_databases_only,
-                    parsers,
-                    l5_cluster_count,
-                    limits,
-                );
-            }
+    let raw_domain = build_domain_architecture(store, workspace_root, include_libraries)?;
+    let flat = build_flat_domain_graph_from_arch(&raw_domain, include_libraries, shared_databases_only);
 
-            // Legacy DB without L5 `:Cluster` nodes on a larger workspace: live fallback.
-            query_legacy_auto_domain_graph(
-                store,
-                workspace_root,
-                include_libraries,
-                shared_databases_only,
-                expanded_clusters,
-                parsers,
-                limits,
+    let expanded_set: HashSet<String> = expanded_clusters
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+
+    struct DomainBucket<'a> {
+        id: String,
+        slug: String,
+        entry: &'a DomainsJsonEntry,
+        proj_set: HashSet<String>,
+        path_prefixes: Vec<String>,
+        members: Vec<&'a TopoNode>,
+    }
+
+    let mut buckets: Vec<DomainBucket<'_>> = Vec::with_capacity(doc.domains.len());
+    for entry in &doc.domains {
+        let slug: String = entry
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect();
+        let slug = slug.trim_matches('-').to_owned();
+        let slug = if slug.is_empty() { "domain".to_owned() } else { slug };
+        let proj_set: HashSet<String> = entry
+            .projects
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let path_prefixes: Vec<String> = entry
+            .paths
+            .iter()
+            .map(|p| p.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect();
+        buckets.push(DomainBucket {
+            id: format!("cluster:domain:{slug}"),
+            slug,
+            entry,
+            proj_set,
+            path_prefixes,
+            members: Vec::new(),
+        });
+    }
+
+    let is_outer_resource = |kind: &str| {
+        matches!(
+            NodeKind::from_label(kind),
+            Some(
+                NodeKind::Database
+                    | NodeKind::DbSchema
+                    | NodeKind::Cache
+                    | NodeKind::Topic
+                    | NodeKind::ExternalService
+                    | NodeKind::Cloud
+                    | NodeKind::CloudResource
             )
+        ) || kind.eq_ignore_ascii_case("CloudService")
+    };
+
+    let mut outer_resources: Vec<&TopoNode> = Vec::new();
+    let mut keep_direct: Vec<&TopoNode> = Vec::new();
+    let mut unassigned: Vec<&TopoNode> = Vec::new();
+
+    for node in &flat.nodes {
+        if is_outer_resource(&node.kind) {
+            outer_resources.push(node);
+            continue;
+        }
+        let name_low = node.name.trim().to_ascii_lowercase();
+        let id_clean = node
+            .id
+            .split(':')
+            .next_back()
+            .unwrap_or(&node.id)
+            .trim()
+            .to_ascii_lowercase();
+        let fp_low = node
+            .file_path
+            .as_deref()
+            .unwrap_or("")
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+
+        let mut matched_idx: Option<usize> = None;
+        for (idx, b) in buckets.iter().enumerate() {
+            if b.proj_set.contains(&name_low) || b.proj_set.contains(&id_clean) {
+                matched_idx = Some(idx);
+                break;
+            }
+            if !fp_low.is_empty()
+                && b.path_prefixes
+                    .iter()
+                    .any(|pref| fp_low == *pref || fp_low.starts_with(&format!("{pref}/")))
+            {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+
+        if let Some(idx) = matched_idx {
+            buckets[idx].members.push(node);
+        } else if node.kind == "SharedLibrary" {
+            keep_direct.push(node);
+        } else {
+            unassigned.push(node);
         }
     }
+
+    let mut out = TopoGraph {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        metadata: BTreeMap::new(),
+    };
+    let mut old_to_new: HashMap<String, String> = HashMap::new();
+    let mut expanded_visible_ids: HashSet<String> = HashSet::new();
+    let mut domain_cluster_count = 0usize;
+
+    for b in &buckets {
+        if b.members.is_empty() {
+            continue;
+        }
+        domain_cluster_count += 1;
+        let disp = b
+            .entry
+            .display_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| b.entry.name.clone());
+        let cid_val = format!("domain:{}", b.slug);
+        let is_exp = expanded_set.contains(&b.id.to_ascii_lowercase())
+            || expanded_set.contains(&cid_val)
+            || expanded_set.contains(&b.slug)
+            || expanded_set.contains(&b.entry.name.to_ascii_lowercase())
+            || expanded_set.contains(&disp.to_ascii_lowercase());
+        if is_exp {
+            for m in &b.members {
+                old_to_new.insert(m.id.clone(), m.id.clone());
+                expanded_visible_ids.insert(m.id.clone());
+                let mut cloned = (*m).clone();
+                cloned.props.insert("parent_cluster_id".into(), cid_val.clone());
+                cloned.props.insert("clusterId".into(), cid_val.clone());
+                cloned.props.insert("domain".into(), disp.clone());
+                out.nodes.push(cloned);
+            }
+        } else {
+            let mut props = BTreeMap::new();
+            props.insert("is_cluster".into(), "true".into());
+            props.insert("cluster_id".into(), cid_val.clone());
+            props.insert("clusterId".into(), cid_val);
+            props.insert("clusterKind".into(), "DomainCluster".into());
+            props.insert("displayName".into(), disp.clone());
+            props.insert("member_count".into(), b.members.len().to_string());
+            props.insert("memberCount".into(), b.members.len().to_string());
+            props.insert("projectCount".into(), b.members.len().to_string());
+            props.insert("domain".into(), disp.clone());
+            if let Some(ref desc) = b.entry.description {
+                props.insert("description".into(), desc.clone());
+            }
+            if let Some(ref icon) = b.entry.codicon {
+                props.insert("codicon".into(), icon.clone());
+            }
+            let preview: Vec<Value> = b
+                .members
+                .iter()
+                .take(30)
+                .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
+                .collect();
+            let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into());
+            props.insert("members_preview_json".into(), preview_json.clone());
+            props.insert("membersPreview".into(), preview_json);
+            let fp = b.members.first().and_then(|m| m.file_path.clone());
+            for m in &b.members {
+                old_to_new.insert(m.id.clone(), b.id.clone());
+            }
+            out.nodes.push(TopoNode {
+                id: b.id.clone(),
+                kind: "Cluster".into(),
+                name: disp.clone(),
+                display_name: Some(disp),
+                file_path: fp,
+                line_start: None,
+                line_end: None,
+                parent_id: None,
+                props,
+            });
+        }
+    }
+
+    if unassigned.len() == 1 {
+        let u = unassigned[0];
+        old_to_new.insert(u.id.clone(), u.id.clone());
+        out.nodes.push(u.clone());
+    } else if unassigned.len() >= 2 {
+        let uid = "cluster:domain:unassigned".to_owned();
+        let is_exp = expanded_set.contains(&uid)
+            || expanded_set.contains("domain:unassigned")
+            || expanded_set.contains("unassigned");
+        domain_cluster_count += 1;
+        if is_exp {
+            for m in &unassigned {
+                old_to_new.insert(m.id.clone(), m.id.clone());
+                expanded_visible_ids.insert(m.id.clone());
+                let mut cloned = (*m).clone();
+                cloned
+                    .props
+                    .insert("parent_cluster_id".into(), "domain:unassigned".into());
+                cloned
+                    .props
+                    .insert("clusterId".into(), "domain:unassigned".into());
+                cloned.props.insert("domain".into(), "Unassigned".into());
+                out.nodes.push(cloned);
+            }
+        } else {
+            let mut props = BTreeMap::new();
+            props.insert("is_cluster".into(), "true".into());
+            props.insert("cluster_id".into(), "domain:unassigned".into());
+            props.insert("clusterId".into(), "domain:unassigned".into());
+            props.insert("clusterKind".into(), "DomainCluster".into());
+            props.insert("displayName".into(), "Unassigned".into());
+            props.insert("member_count".into(), unassigned.len().to_string());
+            props.insert("memberCount".into(), unassigned.len().to_string());
+            props.insert("projectCount".into(), unassigned.len().to_string());
+            let preview: Vec<Value> = unassigned
+                .iter()
+                .take(30)
+                .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
+                .collect();
+            let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into());
+            props.insert("members_preview_json".into(), preview_json.clone());
+            props.insert("membersPreview".into(), preview_json);
+            for m in &unassigned {
+                old_to_new.insert(m.id.clone(), uid.clone());
+            }
+            out.nodes.push(TopoNode {
+                id: uid,
+                kind: "Cluster".into(),
+                name: "Unassigned".into(),
+                display_name: Some("Unassigned".into()),
+                file_path: unassigned.first().and_then(|m| m.file_path.clone()),
+                line_start: None,
+                line_end: None,
+                parent_id: None,
+                props,
+            });
+        }
+    }
+
+    for r in keep_direct {
+        old_to_new.insert(r.id.clone(), r.id.clone());
+        out.nodes.push(r.clone());
+    }
+
+    // Filter outer infrastructure resources (Topics, Databases, External/Cloud Services) just like
+    // Role clustering (`cluster_l5_query.rs`): keep only resources shared across >= 2 domains
+    // or touched by an expanded domain member. Private infra stays encapsulated inside its domain
+    // and is summarized via `privateDbCount` / `privateTopicCount` / `privateExternalCount`.
+    let outer_resource_ids: HashSet<&str> = outer_resources.iter().map(|r| r.id.as_str()).collect();
+    let mut resource_owners: HashMap<&str, HashSet<String>> = HashMap::new();
+    for e in &flat.edges {
+        if outer_resource_ids.contains(e.target.as_str())
+            && let Some(owner) = old_to_new.get(&e.source)
+        {
+            resource_owners
+                .entry(e.target.as_str())
+                .or_default()
+                .insert(owner.clone());
+        }
+        if outer_resource_ids.contains(e.source.as_str())
+            && let Some(owner) = old_to_new.get(&e.target)
+        {
+            resource_owners
+                .entry(e.source.as_str())
+                .or_default()
+                .insert(owner.clone());
+        }
+    }
+
+    let mut private_infra_counts: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    for r in outer_resources {
+        let owners = resource_owners.get(r.id.as_str());
+        let owner_count = owners.map_or(0, HashSet::len);
+        let touches_expanded = owners.is_some_and(|set| {
+            set.iter().any(|o| expanded_visible_ids.contains(o))
+        });
+        let keep = if shared_databases_only {
+            r.kind == "Database" && owner_count >= 2
+        } else {
+            owner_count >= 2 || touches_expanded
+        };
+        if keep {
+            old_to_new.insert(r.id.clone(), r.id.clone());
+            out.nodes.push(r.clone());
+        } else if owner_count == 1
+            && let Some(owner_id) = owners.and_then(|set| set.iter().next())
+        {
+            let entry = private_infra_counts
+                .entry(owner_id.clone())
+                .or_insert((0, 0, 0));
+            match NodeKind::from_label(&r.kind) {
+                Some(NodeKind::Database | NodeKind::DbSchema | NodeKind::Cache) => entry.0 += 1,
+                Some(NodeKind::Topic) => entry.1 += 1,
+                _ => entry.2 += 1,
+            }
+        }
+    }
+
+    for node in &mut out.nodes {
+        if let Some(&(dbs, topics, exts)) = private_infra_counts.get(&node.id) {
+            if dbs > 0 {
+                node.props.insert("private_db_count".into(), dbs.to_string());
+                node.props.insert("privateDbCount".into(), dbs.to_string());
+            }
+            if topics > 0 {
+                node.props
+                    .insert("private_topic_count".into(), topics.to_string());
+                node.props
+                    .insert("privateTopicCount".into(), topics.to_string());
+            }
+            if exts > 0 {
+                node.props
+                    .insert("private_external_count".into(), exts.to_string());
+                node.props
+                    .insert("privateExternalCount".into(), exts.to_string());
+            }
+        }
+    }
+
+    type RolledEdgeMap = BTreeMap<(String, String, String), (String, usize, bool, bool)>;
+    let mut rolled_edges: RolledEdgeMap = BTreeMap::new();
+    for e in &flat.edges {
+        let Some(src) = old_to_new.get(&e.source) else {
+            continue;
+        };
+        let Some(tgt) = old_to_new.get(&e.target) else {
+            continue;
+        };
+        if src == tgt {
+            continue;
+        }
+        let weight = e
+            .props
+            .get("callCount")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let entry = rolled_edges
+            .entry((src.clone(), tgt.clone(), e.kind.clone()))
+            .or_insert_with(|| (e.category.clone(), 0, e.is_transitive, e.is_inferred));
+        entry.1 += weight;
+        // Only stay transitive if all contributing edges for this key are transitive
+        entry.2 = entry.2 && e.is_transitive;
+        entry.3 = entry.3 && e.is_inferred;
+    }
+
+    for ((src, tgt, kind), (cat, count, is_transitive, is_inferred)) in rolled_edges {
+        let mut props = BTreeMap::new();
+        props.insert("callCount".into(), count.to_string());
+        out.edges.push(TopoEdge {
+            id: format!("dom:{src}->{tgt}:{kind}"),
+            source: src,
+            target: tgt,
+            kind,
+            category: cat,
+            is_transitive,
+            is_inferred,
+            props,
+        });
+    }
+
+    out.metadata.insert("viewType".into(), "DomainMap".into());
+    out.metadata.insert("clustered".into(), "true".into());
+    out.metadata.insert("clusterMode".into(), "domain".into());
+    out.metadata.insert("domainsMissing".into(), "false".into());
+    out.metadata.insert("hasDomainsFile".into(), "true".into());
+    out.metadata
+        .insert("clusterCount".into(), domain_cluster_count.to_string());
+    if !expanded_clusters.is_empty() {
+        out.metadata
+            .insert("expandedClusters".into(), expanded_clusters.join(","));
+    }
+    out.metadata
+        .insert("rawEntityCount".into(), flat.nodes.len().to_string());
+    Ok(crate::views::apply_graph_size_guard(out.to_json(), limits))
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 fn query_legacy_auto_domain_graph(
     store: &GraphStore,
     workspace_root: &Path,
@@ -513,7 +1009,7 @@ fn query_flat_domain_graph(
             crate::cluster_l5_query::count_flat_domain_entities(store, include_libraries, parsers);
         if expected_nodes > lim.max_nodes {
             let auto_eligible =
-                raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 2;
+                raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 1;
             let extra = build_flat_guard_extra_meta(raw_count, l5_cluster_count, auto_eligible);
             return Ok(crate::views::build_graph_too_large_dto(
                 "DomainMap",
@@ -530,7 +1026,7 @@ fn query_flat_domain_graph(
     let mut unclustered =
         build_flat_domain_graph_from_arch(&raw_domain, include_libraries, shared_databases_only);
     let raw_count = count_raw_service_and_lib_entities(&raw_domain);
-    let auto_eligible = raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 2;
+    let auto_eligible = raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 1;
     populate_flat_metadata(
         &mut unclustered,
         raw_count,

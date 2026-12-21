@@ -17,7 +17,7 @@ impl FileParser for ErbParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["erb", "rhtml"]
+        &["erb", "rhtml", "eex", "heex", "leex"]
     }
 
     #[inline]

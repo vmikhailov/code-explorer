@@ -44,7 +44,7 @@ impl FileParser for StarlarkParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["bzl", "bazel", "star"]
+        &["bzl", "bazel", "bzlmod", "star"]
     }
 
     #[inline]

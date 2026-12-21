@@ -313,6 +313,8 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             spacingFactor={spacingFactor}
             orbitDistance={orbitDistance}
             minOrbitNodeDistance={minOrbitNodeDistance}
+            autoSizing={state.autoSizing !== false}
+            onSetAutoSizing={(enabled) => dispatch({ type: 'SET_AUTO_SIZING', enabled })}
             autoRelayoutOnFilter={autoRelayoutOnFilter}
             onSetSpacing={(factor) => dispatch({ type: 'SET_SPACING', spacingFactor: factor })}
             onSetOrbitDistance={(dist) =>

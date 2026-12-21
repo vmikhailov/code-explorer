@@ -163,11 +163,24 @@ pub fn run_layers_3_and_4(
     let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(total_files);
     let mut issue_seq: u32 = 0;
 
-    // Sort each project's files largest-first (LPT) to prevent tail stragglers across Rayon workers.
+    // Schedule genuinely large files (>= 128 KiB) first by descending size (LPT) so generated
+    // monoliths never become tail stragglers, while keeping normal source files in strict
+    // `rel_path` order so Rayon splits contiguous directory ranges across workers (preserving
+    // sequential filesystem/page-cache locality on both SSDs and rotational HDDs).
+    const LPT_LARGE_FILE_THRESHOLD_BYTES: u64 = 128 * 1024;
     for proj_files in &mut files_by_project {
         proj_files.sort_by(|a, b| {
-            b.size_bytes
-                .cmp(&a.size_bytes)
+            let a_large = a.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+            let b_large = b.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+            b_large
+                .cmp(&a_large)
+                .then_with(|| {
+                    if a_large {
+                        b.size_bytes.cmp(&a.size_bytes)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
                 .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
     }

@@ -56,7 +56,7 @@ export interface DeclarativeInspectorProps<TNode = SelectedNodeDetail, TEdge = S
 }
 
 export function DeclarativeInspector<
-  TNode extends { id: string; isGroup?: boolean; memberIds?: string[]; memberNodes?: any[] } = SelectedNodeDetail,
+  TNode extends { id: string; isGroup?: boolean; groupType?: string; memberIds?: string[]; memberNodes?: any[] } = SelectedNodeDetail,
   TEdge = SelectedEdgeDetail
 >(props: DeclarativeInspectorProps<TNode, TEdge>): React.ReactElement | null {
   const {
@@ -914,6 +914,40 @@ export function DeclarativeInspector<
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <EntityNodeBadge kind={headerModel.kind} size={20} isGroup={Boolean(selectedNode.isGroup)} />
               <EntityCodeBadge kind={headerModel.kind} />
+              {selectedNode.isGroup && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    letterSpacing: '0.03em',
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    backgroundColor: 'rgba(56, 189, 248, 0.18)',
+                    color: '#7dd3fc',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                  }}
+                  title={
+                    selectedNode.groupType === 'cluster'
+                      ? 'Grouped architectural cluster'
+                      : selectedNode.groupType === 'custom'
+                        ? 'Custom grouped node'
+                        : 'Grouped by entity type'
+                  }
+                >
+                  ⊞{' '}
+                  {selectedNode.groupType === 'cluster'
+                    ? 'CLUSTER'
+                    : selectedNode.groupType === 'custom'
+                      ? 'CUSTOM GROUP'
+                      : 'GROUPED'}
+                  {(selectedNode.memberNodes?.length || selectedNode.memberIds?.length)
+                    ? ` · ${selectedNode.memberNodes?.length || selectedNode.memberIds?.length}`
+                    : ''}
+                </span>
+              )}
               {headerModel.secondaryRoles.map((r: string) => (
                 <span
                   key={r}
@@ -964,7 +998,7 @@ export function DeclarativeInspector<
                   type="button"
                   className="floating-dock-btn action-btn open-cluster-btn"
                   onClick={() => onOpenCluster(selectedNode)}
-                  title="Drill down into this cluster (shows its services and external portals)"
+                  title="Zoom into this group (isolates its internal members and direct neighbors)"
                   style={{
                     background: 'rgba(99, 102, 241, 0.16)',
                     color: '#a5b4fc',
@@ -978,7 +1012,7 @@ export function DeclarativeInspector<
                   }}
                 >
                   <FolderOpenIcon size={12} />
-                  <span>Open</span>
+                  <span>Zoom In</span>
                 </button>
               )}
               {headerModel.isGroup && onUngroupNode && (
@@ -986,7 +1020,7 @@ export function DeclarativeInspector<
                   type="button"
                   className="floating-dock-btn action-btn ungroup-btn"
                   onClick={() => onUngroupNode(selectedNode)}
-                  title="Ungroup / Expand this group in place on the current canvas"
+                  title="Expand this group directly on the current map without hiding other groups"
                   style={{
                     background: 'rgba(56, 189, 248, 0.12)',
                     color: '#7dd3fc',
@@ -996,7 +1030,7 @@ export function DeclarativeInspector<
                     fontWeight: 600,
                   }}
                 >
-                  <span>Ungroup</span>
+                  <span>Expand</span>
                 </button>
               )}
               {onFocusNode && (
@@ -1142,6 +1176,24 @@ export function DeclarativeInspector<
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <EntityNodeBadge kind={headerModel.kind} size={18} isGroup={Boolean(selectedNode.isGroup)} />
               <EntityCodeBadge kind={headerModel.kind} />
+              {selectedNode.isGroup && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    fontSize: 9,
+                    fontWeight: 700,
+                    padding: '0 4px',
+                    borderRadius: 3,
+                    backgroundColor: 'rgba(56, 189, 248, 0.2)',
+                    color: '#7dd3fc',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                  }}
+                >
+                  ⊞ {selectedNode.memberNodes?.length || selectedNode.memberIds?.length || 'GROUP'}
+                </span>
+              )}
               {headerModel.secondaryRoles.map((r: string) => (
                 <span
                   key={r}

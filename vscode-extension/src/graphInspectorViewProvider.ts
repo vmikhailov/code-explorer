@@ -169,6 +169,12 @@ export class GraphInspectorViewProvider implements vscode.WebviewViewProvider {
           const activePanel = GraphPanel.currentPanel;
           if (activePanel) {
             await activePanel.openFileFromInspector(message.filePath, message.lineStart, message.lineEnd);
+          } else if (message.filePath) {
+            await vscode.commands.executeCommand(
+              'codeExplorer.openSource',
+              message.filePath,
+              message.lineStart
+            );
           }
           break;
         }

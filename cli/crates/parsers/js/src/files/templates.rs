@@ -18,7 +18,7 @@ impl FileParser for JsTemplateParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["hbs", "handlebars", "ejs", "mustache", "njk"]
+        &["hbs", "handlebars", "ejs", "mustache", "njk", "eta"]
     }
 
     #[inline]

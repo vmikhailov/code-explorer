@@ -48,13 +48,13 @@ impl GraphPass for ConstantsPass {
         // 1. Fold unresolved `call_slices` and interpolated literals in `call_slices`.
         let t_cs = std::time::Instant::now();
         let total_slices = ctx.scratch.call_slices.len();
-        progress.report(0.15, || "Folding constants (0%)...".to_owned());
+        progress.begin_block(0.15, "Folding constants");
         let mut resolved_updates: Vec<(usize, String)> = Vec::new();
         for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
             if total_slices > 0 && i > 0 && (i & 0xFF) == 0 {
                 let frac = 0.15 + (i as f32 / total_slices as f32) * 0.60;
                 let pct = crate::passes::local_pct(i, total_slices);
-                progress.report(frac, || format!("Folding constants ({pct}%)..."));
+                progress.tick(frac, "Folding constants", Some(pct));
             }
             let owner_file = ctx.graph.owner_file(cs.caller);
             let owner_lang = file_language(ctx.graph, owner_file);

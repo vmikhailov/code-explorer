@@ -964,28 +964,36 @@ export class GraphPanel {
   private async resolveTargetFile(targetPath: string): Promise<string | null> {
     if (!targetPath) return null;
 
+    // On Windows, a leading single slash like "/src/foo.ts" is treated as absolute by path.isAbsolute
+    // (resolving to "C:\src\foo.ts"). Normalize workspace-relative leading slashes before resolving.
+    const normalizedTarget =
+      process.platform === 'win32' &&
+      /^\/[^/]/.test(targetPath)
+        ? targetPath.replace(/^\/+/, '')
+        : targetPath;
+
     // 1. Direct path check (if absolute or relative to workspaceRoot)
-    const directPath = path.isAbsolute(targetPath)
-      ? targetPath
-      : path.resolve(this.workspaceRoot, targetPath);
+    const directPath = path.isAbsolute(normalizedTarget)
+      ? normalizedTarget
+      : path.resolve(this.workspaceRoot, normalizedTarget);
 
     let candidate = this.checkPathOrDirectory(directPath);
     if (candidate) return candidate;
 
     // 2. Check under 'cli/' subfolder if workspace is monorepo root
-    const cliPath = path.resolve(this.workspaceRoot, 'cli', targetPath);
+    const cliPath = path.resolve(this.workspaceRoot, 'cli', normalizedTarget);
     candidate = this.checkPathOrDirectory(cliPath);
     if (candidate) return candidate;
 
     // 3. If targetPath starts with 'cli/', try stripping it in case workspaceRoot is already inside cli/
-    if (targetPath.startsWith('cli/') || targetPath.startsWith('cli\\')) {
-      const stripped = targetPath.replace(/^cli[\\/]/, '');
+    if (normalizedTarget.startsWith('cli/') || normalizedTarget.startsWith('cli\\')) {
+      const stripped = normalizedTarget.replace(/^cli[\\/]/, '');
       candidate = this.checkPathOrDirectory(path.resolve(this.workspaceRoot, stripped));
       if (candidate) return candidate;
     }
 
     // 4. Fallback: Search workspace for matching file or project
-    const baseName = path.basename(targetPath);
+    const baseName = path.basename(normalizedTarget);
     if (baseName) {
       // If it's a project without extension, search for <baseName>.*proj
       const searchPattern = baseName.includes('.') ? `**/${baseName}` : `**/${baseName}.*proj`;

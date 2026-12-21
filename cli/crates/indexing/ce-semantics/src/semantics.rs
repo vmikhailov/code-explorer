@@ -1548,6 +1548,12 @@ fn apply_sql_sink_rules(
         if rule.require_sql_text && sql_text.is_none() {
             continue;
         }
+        // Never allow a non-imported (project-only) driver rule with no receiver hints to
+        // hijack arbitrary `.query()` / `.execute()` calls (e.g. TypeORM QueryBuilder.execute())
+        // when there is not even a SQL literal in the arguments.
+        if !is_file_active && rule.receiver_hints.is_empty() && sql_text.is_none() {
+            continue;
+        }
         *query_seq += 1;
         let target_db_name = ext
             .data_store_rules
@@ -1603,8 +1609,8 @@ fn emit_sql_sink_query_node(
             .with_prop("line", json!(call.line))
             .with_prop("raw_sql", json!(sql));
         if !ctx.is_test {
-            let eng_hint = is_sql_engine.then_some(db_engine);
-            let db_hint = is_sql_engine.then_some(db_target_name);
+            let eng_hint = (is_file_active && is_sql_engine).then_some(db_engine);
+            let db_hint = (is_file_active && is_sql_engine).then_some(db_target_name);
             emit_sql_table_edges(
                 sql,
                 eng_hint,

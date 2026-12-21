@@ -6,6 +6,15 @@ import {
   resolveBestEffortVariant,
   type ReasoningEffortKey,
 } from '../domain/modelEffortGrouping';
+import {
+  buildDomainUnitTree,
+  flattenVisibleTreeUnits,
+  sortDomainUnits,
+  type DomainUnitDisplayMode,
+  type DomainUnitFolderNode,
+  type DomainUnitItem,
+  type DomainUnitSortMode,
+} from '../domain/domainEditorTree';
 
 export interface DomainEntryDto {
   id: string;
@@ -88,26 +97,131 @@ const DOMAIN_COLORS = [
   '#ea580c',
 ];
 
-const CODICON_OPTIONS: Array<{ id: string; glyph: string; label: string }> = [
-  { id: 'symbol-namespace', glyph: '◈', label: 'Domain' },
-  { id: 'credit-card', glyph: '💳', label: 'Billing' },
-  { id: 'database', glyph: '🗄', label: 'Data / Storage' },
-  { id: 'server-process', glyph: '⚙', label: 'Backend / Core' },
-  { id: 'browser', glyph: '🖥', label: 'Frontend / UI' },
-  { id: 'shield', glyph: '🛡', label: 'Auth / Security' },
-  { id: 'cloud', glyph: '☁', label: 'Cloud / Infra' },
-  { id: 'plug', glyph: '🔌', label: 'Integrations' },
-  { id: 'layers', glyph: '☰', label: 'Platform' },
-  { id: 'terminal', glyph: '❯_', label: 'CLI / Tooling' },
-  { id: 'pulse', glyph: '⚡', label: 'Analytics / Events' },
-  { id: 'globe', glyph: '🌐', label: 'Public / Edge' },
+const CODICON_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: 'symbol-namespace', label: 'Domain' },
+  { id: 'credit-card', label: 'Billing' },
+  { id: 'database', label: 'Data / Storage' },
+  { id: 'server-process', label: 'Backend / Core' },
+  { id: 'browser', label: 'Frontend / UI' },
+  { id: 'shield', label: 'Auth / Security' },
+  { id: 'cloud', label: 'Cloud / Infra' },
+  { id: 'plug', label: 'Integrations' },
+  { id: 'layers', label: 'Platform' },
+  { id: 'terminal', label: 'CLI / Tooling' },
+  { id: 'pulse', label: 'Analytics / Events' },
+  { id: 'globe', label: 'Public / Edge' },
 ];
 
-function codiconGlyph(codicon?: string, fallbackIcon?: string): string {
-  if (fallbackIcon) return fallbackIcon;
-  const hit = CODICON_OPTIONS.find((c) => c.id === codicon);
-  return hit ? hit.glyph : '◈';
-}
+const DomainIconSvg: React.FC<{ codicon?: string; size?: number; color?: string }> = ({
+  codicon,
+  size = 15,
+  color = 'currentColor',
+}) => {
+  const common: React.SVGProps<SVGSVGElement> = {
+    width: size,
+    height: size,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: color,
+    strokeWidth: 1.4,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+    style: { flexShrink: 0, display: 'block' },
+  };
+  switch (codicon) {
+    case 'credit-card':
+      return (
+        <svg {...common}>
+          <rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.5" />
+          <line x1="1.75" y1="6.5" x2="14.25" y2="6.5" />
+          <line x1="4.25" y1="9.75" x2="7.25" y2="9.75" />
+        </svg>
+      );
+    case 'database':
+      return (
+        <svg {...common}>
+          <ellipse cx="8" cy="3.75" rx="5.25" ry="2" />
+          <path d="M2.75 3.75v8.5c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2v-8.5" />
+          <path d="M2.75 8c0 1.1 2.35 2 5.25 2s5.25-.9 5.25-2" />
+        </svg>
+      );
+    case 'server-process':
+      return (
+        <svg {...common}>
+          <rect x="2" y="2.25" width="12" height="4.5" rx="1" />
+          <rect x="2" y="9.25" width="12" height="4.5" rx="1" />
+          <circle cx="4.75" cy="4.5" r="0.6" fill={color} stroke="none" />
+          <circle cx="4.75" cy="11.5" r="0.6" fill={color} stroke="none" />
+        </svg>
+      );
+    case 'browser':
+      return (
+        <svg {...common}>
+          <rect x="1.75" y="2.5" width="12.5" height="11" rx="1.5" />
+          <line x1="1.75" y1="5.75" x2="14.25" y2="5.75" />
+          <circle cx="4" cy="4.15" r="0.55" fill={color} stroke="none" />
+          <circle cx="6" cy="4.15" r="0.55" fill={color} stroke="none" />
+        </svg>
+      );
+    case 'shield':
+      return (
+        <svg {...common}>
+          <path d="M8 1.75L2.75 3.8v4.1c0 3.1 2.2 5.5 5.25 6.35 3.05-.85 5.25-3.25 5.25-6.35V3.8L8 1.75z" />
+        </svg>
+      );
+    case 'cloud':
+      return (
+        <svg {...common}>
+          <path d="M4.6 12.75h7.15a2.75 2.75 0 0 0 .42-5.47A4.1 4.1 0 0 0 4.3 6.2a2.95 2.95 0 0 0 .3 6.55z" />
+        </svg>
+      );
+    case 'plug':
+      return (
+        <svg {...common}>
+          <path d="M6 2v3.25M10 2v3.25M4.25 5.25h7.5v2.25a3.75 3.75 0 0 1-7.5 0V5.25zM8 11.25V14" />
+        </svg>
+      );
+    case 'layers':
+      return (
+        <svg {...common}>
+          <path d="M8 2L1.75 5.5 8 9l6.25-3.5L8 2z" />
+          <path d="M1.75 8.5L8 12l6.25-3.5" />
+          <path d="M1.75 11.5L8 15l6.25-3.5" />
+        </svg>
+      );
+    case 'terminal':
+      return (
+        <svg {...common}>
+          <rect x="1.75" y="2.5" width="12.5" height="11" rx="1.5" />
+          <path d="M4.5 6.25L6.75 8.25 4.5 10.25" />
+          <line x1="8.25" y1="10.25" x2="11.5" y2="10.25" />
+        </svg>
+      );
+    case 'pulse':
+      return (
+        <svg {...common}>
+          <path d="M1.75 8.25h2.75l1.6-4.5 2.6 8.5 1.7-4h3.85" />
+        </svg>
+      );
+    case 'globe':
+      return (
+        <svg {...common}>
+          <circle cx="8" cy="8" r="6" />
+          <ellipse cx="8" cy="8" rx="2.75" ry="6" />
+          <line x1="2.2" y1="8" x2="13.8" y2="8" />
+        </svg>
+      );
+    case 'symbol-namespace':
+    default:
+      return (
+        <svg {...common}>
+          <path d="M8 1.75L13.5 4.9v6.2L8 14.25 2.5 11.1V4.9L8 1.75z" />
+          <path d="M8 8v6.25M8 8l5.5-3.1M8 8L2.5 4.9" />
+        </svg>
+      );
+  }
+};
 
 export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
   onOpenSettings,
@@ -128,6 +242,82 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
   const [isAiDraft, setIsAiDraft] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  type DraggableUnit = { label: string; isPath: boolean; sourceDomIdx: number | null };
+  const makeUnitKey = (sourceDomIdx: number | null, isPath: boolean, label: string) =>
+    `${sourceDomIdx ?? 'u'}:${isPath ? 'p' : 'm'}:${label.toLowerCase()}`;
+
+  const [draggedUnits, setDraggedUnits] = useState<DraggableUnit[]>([]);
+  const [dropTarget, setDropTarget] = useState<number | 'unassigned' | null>(null);
+  const [selectedUnits, setSelectedUnits] = useState<Map<string, DraggableUnit>>(() => new Map());
+  const [selectionAnchor, setSelectionAnchor] = useState<{ sourceDomIdx: number | null; index: number } | null>(null);
+  const [openIconPickerIdx, setOpenIconPickerIdx] = useState<number | null>(null);
+  const [displayMode, setDisplayMode] = useState<DomainUnitDisplayMode>(() => {
+    try {
+      const saved = localStorage.getItem('ce_domain_id_display_mode');
+      if (saved === 'list' || saved === 'tree') return saved;
+    } catch {}
+    return 'list';
+  });
+  const [sortMode, setSortMode] = useState<DomainUnitSortMode>(() => {
+    try {
+      const saved = localStorage.getItem('ce_domain_id_sort_mode');
+      if (
+        saved === 'name-asc' ||
+        saved === 'name-desc' ||
+        saved === 'path-asc' ||
+        saved === 'language' ||
+        saved === 'role'
+      ) {
+        return saved;
+      }
+    } catch {}
+    return 'name-asc';
+  });
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+
+  const handleSetDisplayMode = (mode: DomainUnitDisplayMode) => {
+    setDisplayMode(mode);
+    setSelectionAnchor(null);
+    try {
+      localStorage.setItem('ce_domain_id_display_mode', mode);
+    } catch {}
+  };
+
+  const handleSetSortMode = (mode: DomainUnitSortMode) => {
+    setSortMode(mode);
+    setSelectionAnchor(null);
+    try {
+      localStorage.setItem('ce_domain_id_sort_mode', mode);
+    } catch {}
+  };
+
+  const toggleFolderCollapse = (collapseId: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(collapseId)) next.delete(collapseId);
+      else next.add(collapseId);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenIconPickerIdx(null);
+        setSelectedUnits((prev) => (prev.size > 0 ? new Map() : prev));
+        setSelectionAnchor(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
+
+  useEffect(() => {
+    if (openIconPickerIdx === null) return;
+    const handleClose = () => setOpenIconPickerIdx(null);
+    window.addEventListener('click', handleClose);
+    return () => window.removeEventListener('click', handleClose);
+  }, [openIconPickerIdx]);
 
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
   const [builtinModels, setBuiltinModels] = useState<ModelDescriptor[]>([]);
@@ -474,21 +664,122 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
     setIsDirty(true);
   };
 
-  const assignUnitToDomain = (domIdx: number, unit: string, asPath: boolean) => {
-    if (!unit || domIdx < 0) return;
+  const assignUnitsToDomain = (domIdx: number, items: Array<{ label: string; isPath: boolean }>) => {
+    if (domIdx < 0 || items.length === 0) return;
+    const labelSet = new Set(items.map((it) => it.label.toLowerCase()));
     setWorkingDomains((prev) =>
       prev.map((d, i) => {
-        const cleanedProjs = (d.projects || []).filter((p) => p.toLowerCase() !== unit.toLowerCase());
-        const cleanedPaths = (d.paths || []).filter((p) => p.toLowerCase() !== unit.toLowerCase());
+        const cleanedProjs = (d.projects || []).filter((p) => !labelSet.has(p.toLowerCase()));
+        const cleanedPaths = (d.paths || []).filter((p) => !labelSet.has(p.toLowerCase()));
         if (i !== domIdx) {
           return { ...d, projects: cleanedProjs, paths: cleanedPaths };
         }
-        return asPath
-          ? { ...d, projects: cleanedProjs, paths: [...cleanedPaths, unit] }
-          : { ...d, projects: [...cleanedProjs, unit], paths: cleanedPaths };
+        const addedProjs: string[] = [];
+        const addedPaths: string[] = [];
+        const seen = new Set<string>();
+        for (const it of items) {
+          const low = it.label.toLowerCase();
+          if (seen.has(low)) continue;
+          seen.add(low);
+          if (it.isPath) addedPaths.push(it.label);
+          else addedProjs.push(it.label);
+        }
+        return {
+          ...d,
+          projects: [...cleanedProjs, ...addedProjs],
+          paths: [...cleanedPaths, ...addedPaths],
+        };
       })
     );
     setIsDirty(true);
+  };
+
+  const assignUnitToDomain = (domIdx: number, unit: string, asPath: boolean) => {
+    if (!unit || domIdx < 0) return;
+    assignUnitsToDomain(domIdx, [{ label: unit, isPath: asPath }]);
+  };
+
+  const removeUnitsFromDomains = (items: Array<{ label: string; isPath: boolean }>) => {
+    if (items.length === 0) return;
+    const labelSet = new Set(items.map((it) => it.label.toLowerCase()));
+    setWorkingDomains((prev) =>
+      prev.map((d) => ({
+        ...d,
+        projects: (d.projects || []).filter((p) => !labelSet.has(p.toLowerCase())),
+        paths: (d.paths || []).filter((p) => !labelSet.has(p.toLowerCase())),
+      }))
+    );
+    setIsDirty(true);
+  };
+
+  const handleUnitClick = (
+    e: React.MouseEvent,
+    sourceDomIdx: number | null,
+    list: Array<{ label: string; isPath: boolean }>,
+    clickedIdx: number
+  ) => {
+    e.stopPropagation();
+    const item = list[clickedIdx];
+    if (!item) return;
+    const key = makeUnitKey(sourceDomIdx, item.isPath, item.label);
+    const isCtrl = e.ctrlKey || e.metaKey;
+    const isShift = e.shiftKey;
+
+    if (isShift && selectionAnchor && selectionAnchor.sourceDomIdx === sourceDomIdx) {
+      const start = Math.min(selectionAnchor.index, clickedIdx);
+      const end = Math.max(selectionAnchor.index, clickedIdx);
+      setSelectedUnits((prev) => {
+        const next = isCtrl ? new Map(prev) : new Map<string, DraggableUnit>();
+        for (let i = start; i <= end; i++) {
+          const u = list[i];
+          if (!u) continue;
+          next.set(makeUnitKey(sourceDomIdx, u.isPath, u.label), {
+            label: u.label,
+            isPath: u.isPath,
+            sourceDomIdx,
+          });
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (isCtrl) {
+      setSelectedUnits((prev) => {
+        const next = new Map(prev);
+        if (next.has(key)) next.delete(key);
+        else next.set(key, { label: item.label, isPath: item.isPath, sourceDomIdx });
+        return next;
+      });
+      setSelectionAnchor({ sourceDomIdx, index: clickedIdx });
+      return;
+    }
+
+    setSelectedUnits(
+      new Map([[key, { label: item.label, isPath: item.isPath, sourceDomIdx }]])
+    );
+    setSelectionAnchor({ sourceDomIdx, index: clickedIdx });
+  };
+
+  const startDragForUnit = (
+    e: React.DragEvent,
+    sourceDomIdx: number | null,
+    unit: { label: string; isPath: boolean }
+  ) => {
+    const key = makeUnitKey(sourceDomIdx, unit.isPath, unit.label);
+    let payload: DraggableUnit[];
+    if (selectedUnits.has(key) && selectedUnits.size > 1) {
+      payload = Array.from(selectedUnits.values());
+    } else {
+      const single: DraggableUnit = { label: unit.label, isPath: unit.isPath, sourceDomIdx };
+      payload = [single];
+      if (!selectedUnits.has(key)) {
+        setSelectedUnits(new Map([[key, single]]));
+      }
+    }
+    setDraggedUnits(payload);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', payload.map((p) => p.label).join(', '));
   };
 
   const copyText = (text: string) => {
@@ -967,13 +1258,145 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                   ✓ {saveToast}
                 </span>
               )}
+              {selectedUnits.size > 0 && (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '0.74rem',
+                    padding: '2px 8px',
+                    borderRadius: '99px',
+                    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    color: '#7dd3fc',
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>{selectedUnits.size} selected</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedUnits(new Map());
+                      setSelectionAnchor(null);
+                    }}
+                    title="Clear selection (Esc)"
+                    style={{
+                      border: 0,
+                      background: 'none',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      padding: 0,
+                      fontSize: '0.78rem',
+                      lineHeight: 1,
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
             </div>
             <div style={{ fontSize: '0.8rem', opacity: 0.78, marginTop: '2px' }}>
-              Rename domains, edit descriptions, or reassign modules below before saving to <code>.ce/domains.json</code>.
+              Rename domains, edit descriptions, or drag &amp; drop modules between domains (<code>Ctrl</code> multi-select, <code>Shift</code> range) before saving to <code>.ce/domains.json</code>.
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {/* List / Tree display mode toggle */}
+            <div
+              role="group"
+              aria-label="Module display mode"
+              style={{
+                display: 'inline-flex',
+                borderRadius: '4px',
+                overflow: 'hidden',
+                border: '1px solid var(--vscode-panel-border, #454545)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => handleSetDisplayMode('list')}
+                title="Display modules as a flat list"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 9px',
+                  border: 0,
+                  backgroundColor:
+                    displayMode === 'list'
+                      ? 'rgba(56, 189, 248, 0.2)'
+                      : 'var(--vscode-button-secondaryBackground, #313131)',
+                  color:
+                    displayMode === 'list'
+                      ? '#7dd3fc'
+                      : 'var(--vscode-button-secondaryForeground, #cccccc)',
+                  fontSize: '0.78rem',
+                  fontWeight: displayMode === 'list' ? 600 : 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                  <line x1="2.5" y1="4" x2="13.5" y2="4" />
+                  <line x1="2.5" y1="8" x2="13.5" y2="8" />
+                  <line x1="2.5" y1="12" x2="13.5" y2="12" />
+                </svg>
+                <span>List</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetDisplayMode('tree')}
+                title="Group modules by folder tree"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 9px',
+                  border: 0,
+                  borderLeft: '1px solid var(--vscode-panel-border, #454545)',
+                  backgroundColor:
+                    displayMode === 'tree'
+                      ? 'rgba(56, 189, 248, 0.2)'
+                      : 'var(--vscode-button-secondaryBackground, #313131)',
+                  color:
+                    displayMode === 'tree'
+                      ? '#7dd3fc'
+                      : 'var(--vscode-button-secondaryForeground, #cccccc)',
+                  fontSize: '0.78rem',
+                  fontWeight: displayMode === 'tree' ? 600 : 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2 3.5h4l1.2 1.5H14v7.5H2V3.5z" />
+                </svg>
+                <span>Tree</span>
+              </button>
+            </div>
+
+            {/* Sort selector */}
+            <select
+              aria-label="Sort modules"
+              title="Sort modules inside each domain"
+              value={sortMode}
+              onChange={(e) => handleSetSortMode(e.target.value as DomainUnitSortMode)}
+              style={{
+                padding: '5px 8px',
+                borderRadius: '4px',
+                backgroundColor: 'var(--vscode-dropdown-background, #2d2d2d)',
+                color: 'var(--vscode-dropdown-foreground, #cccccc)',
+                border: '1px solid var(--vscode-panel-border, #454545)',
+                fontSize: '0.78rem',
+                cursor: 'pointer',
+              }}
+            >
+              <option value="name-asc">Sort: Name (A → Z)</option>
+              <option value="name-desc">Sort: Name (Z → A)</option>
+              <option value="path-asc">Sort: Path</option>
+              <option value="language">Sort: Language</option>
+              <option value="role">Sort: Role</option>
+            </select>
+
             <button type="button" onClick={handleAddDomain} style={secondaryBtnStyle}>
               + Add Domain
             </button>
@@ -1036,49 +1459,173 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
           >
             {workingDomains.map((dom, idx) => {
               const accent = dom.color || DOMAIN_COLORS[idx % DOMAIN_COLORS.length];
-              const units =
+              const rawUnits: DomainUnitItem[] =
                 isMonolith && (dom.paths?.length || 0) > 0
                   ? (dom.paths || []).map((p) => ({ label: p, isPath: true }))
                   : [
                       ...(dom.projects || []).map((p) => ({ label: p, isPath: false })),
                       ...(dom.paths || []).map((p) => ({ label: p, isPath: true })),
                     ];
+              const sortedUnits = sortDomainUnits(rawUnits, sortMode, projectMetaMap);
+              const domScopeKey = `dom:${dom.id || idx}`;
+              const unitTree =
+                displayMode === 'tree'
+                  ? buildDomainUnitTree(rawUnits, sortMode, projectMetaMap)
+                  : null;
+              const units =
+                unitTree !== null
+                  ? flattenVisibleTreeUnits(unitTree, domScopeKey, collapsedFolders)
+                  : sortedUnits;
+              const visibleIdxByKey = new Map<string, number>();
+              units.forEach((u, i) => visibleIdxByKey.set(`${u.isPath ? 'p' : 'm'}:${u.label.toLowerCase()}`, i));
+
+              const movableCount = draggedUnits.filter((d) => d.sourceDomIdx !== idx).length;
+              const isDropActive = dropTarget === idx && movableCount > 0;
 
               return (
                 <div
                   key={dom.id || idx}
+                  onClick={() => {
+                    if (selectedUnits.size > 0) {
+                      setSelectedUnits(new Map());
+                      setSelectionAnchor(null);
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    if (movableCount === 0) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dropTarget !== idx) setDropTarget(idx);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDropTarget((prev) => (prev === idx ? null : prev));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const toMove = draggedUnits.filter((d) => d.sourceDomIdx !== idx);
+                    if (toMove.length > 0) {
+                      assignUnitsToDomain(idx, toMove);
+                    }
+                    setDraggedUnits([]);
+                    setDropTarget(null);
+                    setSelectedUnits(new Map());
+                    setSelectionAnchor(null);
+                  }}
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '8px',
                     padding: '12px 14px',
                     borderRadius: '6px',
-                    backgroundColor: 'var(--vscode-editor-background, #1b1c1f)',
-                    border: '1px solid var(--vscode-panel-border, #333)',
+                    backgroundColor: isDropActive
+                      ? 'rgba(56, 189, 248, 0.11)'
+                      : 'var(--vscode-editor-background, #1b1c1f)',
+                    border: isDropActive
+                      ? `1px dashed ${accent}`
+                      : '1px solid var(--vscode-panel-border, #333)',
                     borderLeft: `4px solid ${accent}`,
+                    boxShadow: isDropActive ? `0 0 0 1px ${accent}55` : undefined,
+                    transition: 'background-color 0.12s ease, border-color 0.12s ease',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <select
-                      value={dom.codicon || 'symbol-namespace'}
-                      onChange={(e) => updateDomainField(idx, { codicon: e.target.value, icon: undefined })}
-                      title="Domain icon"
-                      style={{
-                        width: '44px',
-                        padding: '4px',
-                        backgroundColor: 'var(--vscode-dropdown-background, #2d2d2d)',
-                        color: 'var(--vscode-dropdown-foreground, #fff)',
-                        border: '1px solid var(--vscode-dropdown-border, #444)',
-                        borderRadius: '4px',
-                        fontSize: '0.9rem',
-                      }}
+                    <div
+                      style={{ position: 'relative', flexShrink: 0 }}
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      {CODICON_OPTIONS.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.glyph} {c.label}
-                        </option>
-                      ))}
-                    </select>
+                      <button
+                        type="button"
+                        aria-label="Change domain icon"
+                        title="Change domain icon"
+                        onClick={() => setOpenIconPickerIdx((prev) => (prev === idx ? null : idx))}
+                        style={{
+                          width: '32px',
+                          height: '32px',
+                          padding: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor:
+                            openIconPickerIdx === idx
+                              ? 'rgba(56, 189, 248, 0.16)'
+                              : 'var(--vscode-dropdown-background, #2d2d2d)',
+                          color: accent,
+                          border:
+                            openIconPickerIdx === idx
+                              ? `1px solid ${accent}`
+                              : '1px solid var(--vscode-dropdown-border, #444)',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <DomainIconSvg codicon={dom.codicon} size={16} color="currentColor" />
+                      </button>
+
+                      {openIconPickerIdx === idx && (
+                        <div
+                          role="listbox"
+                          aria-label="Select domain icon"
+                          style={{
+                            position: 'absolute',
+                            top: '36px',
+                            left: 0,
+                            zIndex: 50,
+                            width: '190px',
+                            padding: '4px',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--vscode-menu-background, #252526)',
+                            border: '1px solid var(--vscode-menu-border, #454545)',
+                            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '2px',
+                          }}
+                        >
+                          {CODICON_OPTIONS.map((c) => {
+                            const selected = (dom.codicon || 'symbol-namespace') === c.id;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                onClick={() => {
+                                  updateDomainField(idx, { codicon: c.id, icon: undefined });
+                                  setOpenIconPickerIdx(null);
+                                }}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  width: '100%',
+                                  padding: '5px 8px',
+                                  border: 0,
+                                  borderRadius: '4px',
+                                  backgroundColor: selected
+                                    ? 'var(--vscode-list-activeSelectionBackground, #094771)'
+                                    : 'transparent',
+                                  color: selected
+                                    ? 'var(--vscode-list-activeSelectionForeground, #ffffff)'
+                                    : 'var(--vscode-menu-foreground, #cccccc)',
+                                  fontSize: '0.8rem',
+                                  textAlign: 'left',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <DomainIconSvg
+                                  codicon={c.id}
+                                  size={14}
+                                  color={selected ? '#ffffff' : accent}
+                                />
+                                <span>{c.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
 
                     <input
                       type="text"
@@ -1090,8 +1637,24 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                         fontWeight: 600,
                         fontSize: '0.92rem',
                         flex: '1 1 auto',
+                        minWidth: 0,
                       }}
                     />
+
+                    <span
+                      title={`${units.length} assigned module(s)`}
+                      style={{
+                        fontSize: '0.73rem',
+                        fontWeight: 600,
+                        padding: '2px 6px',
+                        borderRadius: '99px',
+                        backgroundColor: 'rgba(255,255,255,0.07)',
+                        color: 'var(--vscode-descriptionForeground, #9ca3af)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {units.length}
+                    </span>
 
                     <button
                       type="button"
@@ -1100,6 +1663,7 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                       style={{
                         ...tinyBtnStyle,
                         color: '#f48771',
+                        flexShrink: 0,
                       }}
                     >
                       ✕
@@ -1118,59 +1682,212 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                     }}
                   />
 
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', minHeight: '26px' }}>
-                    {units.length === 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '3px',
+                      minHeight: '28px',
+                    }}
+                  >
+                    {rawUnits.length === 0 && !isDropActive && (
                       <span style={{ fontSize: '0.77rem', opacity: 0.6, fontStyle: 'italic' }}>
-                        No modules assigned yet
+                        No modules assigned yet — drag modules here
                       </span>
                     )}
-                    {units.map((u) => {
-                      const meta = !u.isPath ? projectMetaMap.get(u.label.toLowerCase()) : undefined;
-                      const tipParts = [u.label];
-                      if (meta?.language) tipParts.push(`Language: ${meta.language}`);
-                      if (meta?.endpoints?.length) tipParts.push(`Endpoints: ${meta.endpoints.join(', ')}`);
-                      if (meta?.databases?.length) tipParts.push(`Databases: ${meta.databases.join(', ')}`);
+                    {isDropActive && (
+                      <span
+                        style={{
+                          fontSize: '0.75rem',
+                          color: '#7dd3fc',
+                          fontWeight: 600,
+                          width: '100%',
+                          marginBottom: '2px',
+                        }}
+                      >
+                        {movableCount > 1
+                          ? `↓ Drop ${movableCount} modules to move here`
+                          : `↓ Drop “${draggedUnits.find((d) => d.sourceDomIdx !== idx)?.label}” to move here`}
+                      </span>
+                    )}
+                    {(() => {
+                      const renderUnitRow = (u: DomainUnitItem, depth = 0) => {
+                        const meta = !u.isPath ? projectMetaMap.get(u.label.toLowerCase()) : undefined;
+                        const tipParts = [u.label, 'Click to select · Ctrl+Click multi-select · Shift+Click range · Drag to move'];
+                        if (meta?.path) tipParts.push(`Path: ${meta.path}`);
+                        if (meta?.language) tipParts.push(`Language: ${meta.language}`);
+                        if (meta?.role) tipParts.push(`Role: ${meta.role}`);
+                        if (meta?.endpoints?.length) tipParts.push(`Endpoints: ${meta.endpoints.join(', ')}`);
+                        if (meta?.databases?.length) tipParts.push(`Databases: ${meta.databases.join(', ')}`);
+                        const uKey = makeUnitKey(idx, u.isPath, u.label);
+                        const uIdx = visibleIdxByKey.get(`${u.isPath ? 'p' : 'm'}:${u.label.toLowerCase()}`) ?? 0;
+                        const isSelected = selectedUnits.has(uKey);
+                        const isBeingDragged = draggedUnits.some(
+                          (d) => d.sourceDomIdx === idx && d.label.toLowerCase() === u.label.toLowerCase()
+                        );
+                        const secondaryTag =
+                          sortMode === 'role'
+                            ? meta?.role || meta?.language
+                            : meta?.language || meta?.role;
 
-                      return (
-                        <span
-                          key={`${u.isPath ? 'p' : 'm'}:${u.label}`}
-                          title={tipParts.join('\n')}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '2px 7px',
-                            borderRadius: '4px',
-                            fontSize: '0.77rem',
-                            backgroundColor: 'rgba(255,255,255,0.07)',
-                            border: '1px solid rgba(255,255,255,0.12)',
-                          }}
-                        >
-                          <span>
-                            {codiconGlyph(dom.codicon, dom.icon)} {u.label}
-                          </span>
-                          {meta?.language && (
-                            <span style={{ opacity: 0.6, fontSize: '0.7rem' }}>{meta.language}</span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => removeUnitFromDomain(idx, u.label, u.isPath)}
-                            title="Unassign from this domain"
+                        return (
+                          <div
+                            key={`${u.isPath ? 'p' : 'm'}:${u.label}`}
+                            draggable
+                            onClick={(e) => handleUnitClick(e, idx, units, uIdx)}
+                            onDragStart={(e) => startDragForUnit(e, idx, u)}
+                            onDragEnd={() => {
+                              setDraggedUnits([]);
+                              setDropTarget(null);
+                            }}
+                            title={tipParts.join('\n')}
                             style={{
-                              border: 0,
-                              background: 'none',
-                              color: 'inherit',
-                              opacity: 0.7,
-                              cursor: 'pointer',
-                              padding: '0 2px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '3px 7px',
+                              marginLeft: depth > 0 ? `${depth * 14}px` : undefined,
+                              borderRadius: '4px',
                               fontSize: '0.78rem',
+                              backgroundColor: isSelected
+                                ? 'rgba(56, 189, 248, 0.22)'
+                                : 'rgba(255,255,255,0.045)',
+                              border: isSelected
+                                ? '1px solid #38bdf8'
+                                : '1px solid rgba(255,255,255,0.08)',
+                              color: isSelected ? '#e0f2fe' : undefined,
+                              cursor: 'grab',
+                              opacity: isBeingDragged ? 0.45 : 1,
+                              userSelect: 'none',
                             }}
                           >
-                            ×
-                          </button>
-                        </span>
-                      );
-                    })}
+                            <span aria-hidden="true" style={{ opacity: 0.42, fontSize: '0.7rem', letterSpacing: '-1px', flexShrink: 0 }}>
+                              ⋮⋮
+                            </span>
+                            <DomainIconSvg codicon={dom.codicon} size={12} color={isSelected ? '#7dd3fc' : accent} />
+                            <span
+                              style={{
+                                flex: '1 1 auto',
+                                minWidth: 0,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {u.label}
+                            </span>
+                            {secondaryTag && (
+                              <span style={{ opacity: 0.58, fontSize: '0.7rem', flexShrink: 0 }}>
+                                {secondaryTag}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeUnitFromDomain(idx, u.label, u.isPath);
+                              }}
+                              title="Unassign from this domain"
+                              style={{
+                                border: 0,
+                                background: 'none',
+                                color: 'inherit',
+                                opacity: 0.65,
+                                cursor: 'pointer',
+                                padding: '0 2px',
+                                fontSize: '0.8rem',
+                                flexShrink: 0,
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      };
+
+                      const renderFolderNode = (folder: DomainUnitFolderNode, depth: number): React.ReactNode => {
+                        const collapseId = `${domScopeKey}:${folder.key}`;
+                        const isCollapsed = collapsedFolders.has(collapseId);
+                        return (
+                          <React.Fragment key={collapseId}>
+                            <div
+                              draggable
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFolderCollapse(collapseId);
+                              }}
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                const items: DraggableUnit[] = folder.allUnits.map((u) => ({
+                                  label: u.label,
+                                  isPath: u.isPath,
+                                  sourceDomIdx: idx,
+                                }));
+                                setDraggedUnits(items);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', items.map((i) => i.label).join(', '));
+                              }}
+                              onDragEnd={() => {
+                                setDraggedUnits([]);
+                                setDropTarget(null);
+                              }}
+                              title={`${folder.fullPath} (${folder.allUnits.length} modules) — Click to expand/collapse · Drag folder to move all modules`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '2px 6px',
+                                marginLeft: depth > 0 ? `${depth * 14}px` : undefined,
+                                borderRadius: '4px',
+                                fontSize: '0.76rem',
+                                color: 'var(--vscode-descriptionForeground, #9ca3af)',
+                                backgroundColor: 'rgba(255,255,255,0.025)',
+                                cursor: 'pointer',
+                                userSelect: 'none',
+                              }}
+                            >
+                              <span aria-hidden="true" style={{ width: '10px', textAlign: 'center', fontSize: '0.7rem' }}>
+                                {isCollapsed ? '▸' : '▾'}
+                              </span>
+                              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, opacity: 0.85 }}>
+                                <path d="M2 3.5h4l1.2 1.5H14v7.5H2V3.5z" />
+                              </svg>
+                              <span
+                                style={{
+                                  flex: '1 1 auto',
+                                  minWidth: 0,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  fontWeight: 500,
+                                }}
+                              >
+                                {folder.name}
+                              </span>
+                              <span style={{ opacity: 0.65, fontSize: '0.7rem', flexShrink: 0 }}>
+                                {folder.allUnits.length}
+                              </span>
+                            </div>
+                            {!isCollapsed && (
+                              <>
+                                {folder.folders.map((ch) => renderFolderNode(ch, depth + 1))}
+                                {folder.units.map((u) => renderUnitRow(u, depth + 1))}
+                              </>
+                            )}
+                          </React.Fragment>
+                        );
+                      };
+
+                      if (unitTree) {
+                        return (
+                          <>
+                            {unitTree.rootFolders.map((f) => renderFolderNode(f, 0))}
+                            {unitTree.rootUnits.map((u) => renderUnitRow(u, 0))}
+                          </>
+                        );
+                      }
+                      return sortedUnits.map((u) => renderUnitRow(u, 0));
+                    })()}
                   </div>
 
                   {unassignedUnits.length > 0 && (
@@ -1207,69 +1924,256 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
           </div>
         )}
 
-        {/* Unassigned Pool Footer */}
-        {workingDomains.length > 0 && unassignedUnits.length > 0 && (
-          <div
-            style={{
-              marginTop: '16px',
-              padding: '12px 14px',
-              borderRadius: '6px',
-              backgroundColor: 'rgba(210, 153, 34, 0.1)',
-              border: '1px solid rgba(210, 153, 34, 0.35)',
-            }}
-          >
-            <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#cca700', marginBottom: '8px' }}>
-              Unassigned Workspace Modules ({unassignedUnits.length})
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-              {unassignedUnits.map((u) => (
-                <div
-                  key={u}
+        {/* Unassigned Pool Footer (also acts as a drop zone to unassign dragged modules) */}
+        {(() => {
+          const unassignable = draggedUnits.filter((d) => d.sourceDomIdx !== null);
+          const asPath = isMonolith && (skeleton?.sourceFolders.length || 0) > 0;
+          const rawUnassigned: DomainUnitItem[] = unassignedUnits.map((label) => ({ label, isPath: asPath }));
+          const sortedUnassigned = sortDomainUnits(rawUnassigned, sortMode, projectMetaMap);
+          const unassignedScopeKey = 'unassigned';
+          const unassignedTree =
+            displayMode === 'tree'
+              ? buildDomainUnitTree(rawUnassigned, sortMode, projectMetaMap)
+              : null;
+          const unassignedList =
+            unassignedTree !== null
+              ? flattenVisibleTreeUnits(unassignedTree, unassignedScopeKey, collapsedFolders)
+              : sortedUnassigned;
+          const unassignedIdxByKey = new Map<string, number>();
+          unassignedList.forEach((u, i) =>
+            unassignedIdxByKey.set(`${u.isPath ? 'p' : 'm'}:${u.label.toLowerCase()}`, i)
+          );
+          if (workingDomains.length === 0 || (unassignedUnits.length === 0 && unassignable.length === 0)) {
+            return null;
+          }
+
+          const renderUnassignedRow = (u: DomainUnitItem, depth = 0) => {
+            const uKey = makeUnitKey(null, u.isPath, u.label);
+            const uIdx = unassignedIdxByKey.get(`${u.isPath ? 'p' : 'm'}:${u.label.toLowerCase()}`) ?? 0;
+            const isSelected = selectedUnits.has(uKey);
+            const isBeingDragged = draggedUnits.some(
+              (d) => d.sourceDomIdx === null && d.label.toLowerCase() === u.label.toLowerCase()
+            );
+            const meta = !u.isPath ? projectMetaMap.get(u.label.toLowerCase()) : undefined;
+            const secondaryTag =
+              sortMode === 'role' ? meta?.role || meta?.language : meta?.language || meta?.role;
+
+            return (
+              <div
+                key={u.label}
+                draggable
+                onClick={(e) => handleUnitClick(e, null, unassignedList, uIdx)}
+                onDragStart={(e) => startDragForUnit(e, null, u)}
+                onDragEnd={() => {
+                  setDraggedUnits([]);
+                  setDropTarget(null);
+                }}
+                title="Click to select · Ctrl+Click multi-select · Shift+Click range · Drag onto a domain card"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '3px 8px',
+                  marginLeft: depth > 0 ? `${depth * 14}px` : undefined,
+                  borderRadius: '4px',
+                  backgroundColor: isSelected
+                    ? 'rgba(56, 189, 248, 0.22)'
+                    : 'var(--vscode-editor-background, #1e1e1e)',
+                  border: isSelected
+                    ? '1px solid #38bdf8'
+                    : '1px solid var(--vscode-panel-border, #3c3c3c)',
+                  color: isSelected ? '#e0f2fe' : undefined,
+                  fontSize: '0.78rem',
+                  cursor: 'grab',
+                  opacity: isBeingDragged ? 0.45 : 1,
+                  userSelect: 'none',
+                }}
+              >
+                <span aria-hidden="true" style={{ opacity: 0.45, fontSize: '0.7rem', letterSpacing: '-1px', flexShrink: 0 }}>
+                  ⋮⋮
+                </span>
+                <span
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '3px 8px',
-                    borderRadius: '4px',
-                    backgroundColor: 'var(--vscode-editor-background, #1e1e1e)',
-                    border: '1px solid var(--vscode-panel-border, #3c3c3c)',
-                    fontSize: '0.78rem',
+                    flex: '1 1 auto',
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  <span>{u}</span>
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      const targetIdx = Number(e.target.value);
-                      if (!Number.isNaN(targetIdx)) {
-                        assignUnitToDomain(
-                          targetIdx,
-                          u,
-                          isMonolith && (skeleton?.sourceFolders.length || 0) > 0
-                        );
-                      }
-                    }}
-                    style={{
-                      backgroundColor: 'var(--vscode-dropdown-background, #2d2d2d)',
-                      color: 'var(--vscode-dropdown-foreground, #ccc)',
-                      border: '1px solid var(--vscode-dropdown-border, #454545)',
-                      borderRadius: '3px',
-                      fontSize: '0.73rem',
-                      padding: '1px 4px',
-                    }}
-                  >
-                    <option value="">Assign to...</option>
-                    {workingDomains.map((d, dIdx) => (
-                      <option key={d.id || dIdx} value={dIdx}>
-                        {d.displayName}
-                      </option>
-                    ))}
-                  </select>
+                  {u.label}
+                </span>
+                {secondaryTag && (
+                  <span style={{ opacity: 0.58, fontSize: '0.7rem', flexShrink: 0 }}>
+                    {secondaryTag}
+                  </span>
+                )}
+                <select
+                  value=""
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    const targetIdx = Number(e.target.value);
+                    if (!Number.isNaN(targetIdx)) {
+                      assignUnitToDomain(targetIdx, u.label, u.isPath);
+                    }
+                  }}
+                  style={{
+                    backgroundColor: 'var(--vscode-dropdown-background, #2d2d2d)',
+                    color: 'var(--vscode-dropdown-foreground, #ccc)',
+                    border: '1px solid var(--vscode-dropdown-border, #454545)',
+                    borderRadius: '3px',
+                    fontSize: '0.73rem',
+                    padding: '1px 4px',
+                    flexShrink: 0,
+                  }}
+                >
+                  <option value="">Assign to...</option>
+                  {workingDomains.map((d, dIdx) => (
+                    <option key={d.id || dIdx} value={dIdx}>
+                      {d.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          };
+
+          const renderUnassignedFolder = (folder: DomainUnitFolderNode, depth: number): React.ReactNode => {
+            const collapseId = `${unassignedScopeKey}:${folder.key}`;
+            const isCollapsed = collapsedFolders.has(collapseId);
+            return (
+              <React.Fragment key={collapseId}>
+                <div
+                  draggable
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFolderCollapse(collapseId);
+                  }}
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    const items: DraggableUnit[] = folder.allUnits.map((u) => ({
+                      label: u.label,
+                      isPath: u.isPath,
+                      sourceDomIdx: null,
+                    }));
+                    setDraggedUnits(items);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', items.map((i) => i.label).join(', '));
+                  }}
+                  onDragEnd={() => {
+                    setDraggedUnits([]);
+                    setDropTarget(null);
+                  }}
+                  title={`${folder.fullPath} (${folder.allUnits.length} modules) — Click to expand/collapse · Drag folder onto a domain`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '2px 6px',
+                    marginLeft: depth > 0 ? `${depth * 14}px` : undefined,
+                    borderRadius: '4px',
+                    fontSize: '0.76rem',
+                    color: '#e3b341',
+                    backgroundColor: 'rgba(210, 153, 34, 0.08)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  <span aria-hidden="true" style={{ width: '10px', textAlign: 'center', fontSize: '0.7rem' }}>
+                    {isCollapsed ? '▸' : '▾'}
+                  </span>
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+                    <path d="M2 3.5h4l1.2 1.5H14v7.5H2V3.5z" />
+                  </svg>
+                  <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
+                    {folder.name}
+                  </span>
+                  <span style={{ opacity: 0.75, fontSize: '0.7rem', flexShrink: 0 }}>
+                    {folder.allUnits.length}
+                  </span>
                 </div>
-              ))}
+                {!isCollapsed && (
+                  <>
+                    {folder.folders.map((ch) => renderUnassignedFolder(ch, depth + 1))}
+                    {folder.units.map((u) => renderUnassignedRow(u, depth + 1))}
+                  </>
+                )}
+              </React.Fragment>
+            );
+          };
+
+          return (
+            <div
+              onClick={() => {
+                if (selectedUnits.size > 0) {
+                  setSelectedUnits(new Map());
+                  setSelectionAnchor(null);
+                }
+              }}
+              onDragOver={(e) => {
+                if (unassignable.length === 0) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropTarget !== 'unassigned') setDropTarget('unassigned');
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDropTarget((prev) => (prev === 'unassigned' ? null : prev));
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (unassignable.length > 0) {
+                  removeUnitsFromDomains(unassignable);
+                }
+                setDraggedUnits([]);
+                setDropTarget(null);
+                setSelectedUnits(new Map());
+                setSelectionAnchor(null);
+              }}
+              style={{
+                marginTop: '16px',
+                padding: '12px 14px',
+                borderRadius: '6px',
+                backgroundColor:
+                  dropTarget === 'unassigned'
+                    ? 'rgba(210, 153, 34, 0.22)'
+                    : 'rgba(210, 153, 34, 0.1)',
+                border:
+                  dropTarget === 'unassigned'
+                    ? '1px dashed #e3b341'
+                    : '1px solid rgba(210, 153, 34, 0.35)',
+                transition: 'background-color 0.12s ease, border-color 0.12s ease',
+              }}
+            >
+              <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#cca700', marginBottom: '8px' }}>
+                Unassigned Workspace Modules ({unassignedUnits.length})
+                {dropTarget === 'unassigned' && unassignable.length > 0 && (
+                  <span style={{ marginLeft: '8px', fontWeight: 500, color: '#facc15' }}>
+                    {unassignable.length > 1
+                      ? `— Drop ${unassignable.length} modules here to unassign`
+                      : `— Drop “${unassignable[0].label}” here to unassign`}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {unassignedUnits.length === 0 && (
+                  <span style={{ fontSize: '0.77rem', opacity: 0.75, fontStyle: 'italic' }}>
+                    Drop modules here to unassign them from their domains
+                  </span>
+                )}
+                {unassignedTree ? (
+                  <>
+                    {unassignedTree.rootFolders.map((f) => renderUnassignedFolder(f, 0))}
+                    {unassignedTree.rootUnits.map((u) => renderUnassignedRow(u, 0))}
+                  </>
+                ) : (
+                  sortedUnassigned.map((u) => renderUnassignedRow(u, 0))
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </section>
     </div>
   );

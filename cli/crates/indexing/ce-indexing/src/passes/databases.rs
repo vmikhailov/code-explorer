@@ -55,7 +55,7 @@ impl GraphPass for DatabasesPass {
 
         // 3. Consolidate generic ORM database placeholders (e.g. `TypeORM`, `Sequelize`) into
         //    per-project concrete `{Engine}.{project}` `Database` nodes (matching ce1 DatabaseConsolidation).
-        let (_proj_inferred_engines, direct_proj_inferred_engines) =
+        let (_proj_inferred_engines, direct_proj_inferred_engines, file_imported_engines_by_proj) =
             consolidate_generic_orm_databases_inner(ctx, &mut stats);
 
         // Also materialize per-project `{Engine}.{project}` databases for projects that directly
@@ -160,13 +160,36 @@ impl GraphPass for DatabasesPass {
                 continue;
             };
             let proj_name = ctx.graph.node(pidx).name.clone();
+            let has_imported_sql_driver = file_imported_engines_by_proj
+                .get(&pidx)
+                .is_some_and(|v| v.iter().any(|e| e.is_sql_compatible()));
+            let has_non_test_db_dependent = ctx.graph.in_edges(pidx).any(|e| {
+                e.kind == RelationshipKind::DependsOn
+                    && projects_with_non_test_db_code.contains(&e.from)
+            });
             for &eng in engines {
-                if eng == ce_ontology::DatabaseEngineKind::Redis
+                if concrete_db_engines_by_proj.contains(&(pidx, eng)) {
+                    continue;
+                }
+                let is_file_imported = file_imported_engines_by_proj
+                    .get(&pidx)
+                    .is_some_and(|v| v.contains(&eng));
+                // Do not synthesize a phantom database from an unused manifest package when the
+                // project neither imports the driver in any non-test file nor has any non-test
+                // query/table activity (directly or in a dependent project).
+                if !is_file_imported
                     && !projects_with_non_test_db_code.contains(&pidx)
+                    && !has_non_test_db_dependent
                 {
                     continue;
                 }
-                if concrete_db_engines_by_proj.contains(&(pidx, eng)) {
+                // Do not synthesize a phantom SQL database from an unused manifest package when
+                // the project already has a concrete SQL database from ORM config/code or imports
+                // another SQL driver in source files.
+                if eng.is_sql_compatible()
+                    && (projects_with_concrete_sql_db.contains(&pidx) || has_imported_sql_driver)
+                    && !is_file_imported
+                {
                     continue;
                 }
                 let scoped_name = format!("{}.{proj_name}", eng.as_str());
@@ -972,15 +995,15 @@ pub(crate) fn run_incremental_database_links(ctx: &mut PassContext<'_>) -> PassS
     stats
 }
 
+type ProjEnginesMap = FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>>;
+
 fn consolidate_generic_orm_databases_inner(
     ctx: &mut PassContext<'_>,
     stats: &mut PassStats,
-) -> (
-    FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>>,
-    FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>>,
-) {
-    let mut proj_inferred_engines: FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>> =
-        FxHashMap::default();
+) -> (ProjEnginesMap, ProjEnginesMap, ProjEnginesMap) {
+    let (explicit_sql_engines_by_proj, file_imported_engines_by_proj) =
+        collect_project_code_db_signals(ctx);
+    let mut proj_inferred_engines: ProjEnginesMap = FxHashMap::default();
     let non_infra_projects: Vec<NodeIdx> = ctx
         .graph
         .collect_kind(NodeKind::Project)
@@ -1064,23 +1087,14 @@ fn consolidate_generic_orm_databases_inner(
             let Some(pidx) = owner_proj else {
                 continue;
             };
-            let Some(engines) = proj_inferred_engines.get(&pidx) else {
+            let Some(eng) = pick_preferred_orm_engine(
+                pidx,
+                &explicit_sql_engines_by_proj,
+                &file_imported_engines_by_proj,
+                &proj_inferred_engines,
+            ) else {
                 continue;
             };
-            let eng = engines
-                .iter()
-                .copied()
-                .find(|e| {
-                    matches!(
-                        e,
-                        ce_ontology::DatabaseEngineKind::PostgreSql
-                            | ce_ontology::DatabaseEngineKind::MySql
-                            | ce_ontology::DatabaseEngineKind::SqlServer
-                            | ce_ontology::DatabaseEngineKind::Sqlite
-                            | ce_ontology::DatabaseEngineKind::MongoDb
-                    )
-                })
-                .unwrap_or(engines[0]);
             let proj_name = ctx.graph.node(pidx).name.clone();
             let scoped_name = format!("{}.{proj_name}", eng.as_str());
             let (scoped_idx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
@@ -1138,7 +1152,105 @@ fn consolidate_generic_orm_databases_inner(
         }
     }
 
-    (proj_inferred_engines, direct_proj_inferred_engines)
+    (
+        proj_inferred_engines,
+        direct_proj_inferred_engines,
+        file_imported_engines_by_proj,
+    )
+}
+
+fn collect_project_code_db_signals(ctx: &PassContext<'_>) -> (ProjEnginesMap, ProjEnginesMap) {
+    let mut explicit_sql_by_proj: ProjEnginesMap = FxHashMap::default();
+    for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+        let db_name = &ctx.graph.node(db_idx).name;
+        if ce_semantics::typed_bridge::is_generic_orm_database_name(db_name) {
+            continue;
+        }
+        let eng = match ctx.graph.data(db_idx) {
+            NodeData::Database(dp) => dp.engine,
+            _ => None,
+        };
+        let Some(eng) = eng.filter(|e| e.is_sql_compatible()) else {
+            continue;
+        };
+        let mut push_proj = |pidx: NodeIdx| {
+            let entry = explicit_sql_by_proj.entry(pidx).or_default();
+            if !entry.contains(&eng) {
+                entry.push(eng);
+            }
+        };
+        if let Some(p) = ctx.graph.owner_project(db_idx) {
+            push_proj(p);
+        }
+        for e in ctx.graph.in_edges(db_idx) {
+            if let Some(p) = ctx.graph.owner_project(e.from) {
+                push_proj(p);
+            } else if ctx.graph.node(e.from).kind() == NodeKind::Project {
+                push_proj(e.from);
+            }
+        }
+    }
+
+    let mut imported_by_proj: FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>> =
+        FxHashMap::default();
+    for fidx in ctx.graph.collect_kind(NodeKind::File) {
+        if is_test_sql_node(ctx.graph, fidx) {
+            continue;
+        }
+        let Some(pidx) = ctx.graph.owner_project(fidx) else {
+            continue;
+        };
+        for e in ctx.graph.out_edges(fidx) {
+            if e.kind == RelationshipKind::DependsOn
+                && ctx.graph.node(e.to).kind() == NodeKind::Package
+                && let Some(eng) = ce_semantics::typed_bridge::infer_db_engine_from_package(
+                    &ctx.graph.node(e.to).name,
+                )
+            {
+                let entry = imported_by_proj.entry(pidx).or_default();
+                if !entry.contains(&eng) {
+                    entry.push(eng);
+                }
+            }
+        }
+    }
+
+    (explicit_sql_by_proj, imported_by_proj)
+}
+
+fn pick_preferred_orm_engine(
+    pidx: NodeIdx,
+    explicit_sql: &ProjEnginesMap,
+    file_imported: &ProjEnginesMap,
+    manifest_inferred: &ProjEnginesMap,
+) -> Option<ce_ontology::DatabaseEngineKind> {
+    let pick_primary = |engines: &[ce_ontology::DatabaseEngineKind]| {
+        engines
+            .iter()
+            .copied()
+            .find(|e| {
+                matches!(
+                    e,
+                    ce_ontology::DatabaseEngineKind::PostgreSql
+                        | ce_ontology::DatabaseEngineKind::MySql
+                        | ce_ontology::DatabaseEngineKind::SqlServer
+                        | ce_ontology::DatabaseEngineKind::Sqlite
+                        | ce_ontology::DatabaseEngineKind::MongoDb
+                )
+            })
+            .or_else(|| engines.first().copied())
+    };
+    if let Some(engines) = explicit_sql.get(&pidx)
+        && let Some(eng) = pick_primary(engines)
+    {
+        return Some(eng);
+    }
+    if let Some(engines) = file_imported.get(&pidx)
+        && let Some(eng) = pick_primary(engines)
+    {
+        return Some(eng);
+    }
+    manifest_inferred.get(&pidx).and_then(|v| pick_primary(v))
 }
 
 fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
@@ -3094,5 +3206,125 @@ mod tests {
                 g.node(non_db_proj).name
             );
         }
+    }
+
+    #[test]
+    fn explicit_orm_config_postgres_suppresses_unused_mysql_manifest_package() {
+        use ce_ontology::{DependencyEdgeProps, PackageProps, QueryProps};
+
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (svc, _) = g.add_node_or_get(GraphNode::new(
+            "proj:splits",
+            "internal-service-splits",
+            NodeData::Project(ProjectProps {
+                role: "Service".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        // Manifest lists `mysql` BEFORE `pg` alphabetically (template bloat), neither imported directly.
+        let (mysql_pkg, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:mysql",
+            "mysql",
+            NodeData::Package(PackageProps::default()),
+        ));
+        let (pg_pkg, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:pg",
+            "pg",
+            NodeData::Package(PackageProps::default()),
+        ));
+        for pkg in [mysql_pkg, pg_pkg] {
+            g.add_edge(
+                svc,
+                pkg,
+                RelationshipKind::DependsOn,
+                EdgeData::Dependency(DependencyEdgeProps {
+                    scope: Some("runtime".to_owned()),
+                    ..Default::default()
+                }),
+            );
+        }
+
+        // `db.config.ts` declares explicit PostgreSQL via ORM config (`dialect: 'postgres'`).
+        let (cfg_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:splits/src/configs/db.config.ts",
+                "db.config.ts",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("splits/src/configs/db.config.ts"),
+        );
+        g.set_owner(cfg_file, None, Some(svc), 0);
+        let (pg_db, _) = g.add_node_or_get(GraphNode::new(
+            ids::database_id("PostgreSQL"),
+            "PostgreSQL",
+            NodeData::Database(DatabaseProps {
+                engine: Some(DatabaseEngineKind::PostgreSql),
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(
+            cfg_file,
+            pg_db,
+            RelationshipKind::UsesDb,
+            EdgeData::UsesDb(UsesDbEdgeProps {
+                via: Some("orm-config".to_owned()),
+                provider: Some("PostgreSQL".to_owned()),
+                ..Default::default()
+            }),
+        );
+
+        // Generic Sequelize ORM database placeholder linked from a repository query.
+        let (repo_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:splits/src/split.repository.ts",
+                "split.repository.ts",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("splits/src/split.repository.ts"),
+        );
+        g.set_owner(repo_file, None, Some(svc), 0);
+        let (q_idx, _) = g.add_node_or_get(GraphNode::new(
+            "query:splits:unnest",
+            "SELECT Query",
+            NodeData::Query(QueryProps {
+                operation: "SELECT".to_owned(),
+                sql_hash: "splits_unnest".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(q_idx, Some(repo_file), Some(svc), 0);
+        let (seq_db, _) = g.add_node_or_get(GraphNode::new(
+            ids::database_id("Sequelize"),
+            "Sequelize",
+            NodeData::Database(DatabaseProps::default()),
+        ));
+        g.add_edge(q_idx, seq_db, RelationshipKind::UsesDb, EdgeData::None);
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let opts = crate::IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &opts,
+        };
+        DatabasesPass.run(&mut ctx);
+
+        let dbs: Vec<String> = g
+            .collect_kind(NodeKind::Database)
+            .into_iter()
+            .map(|id| g.node(id).name.clone())
+            .collect();
+        assert!(
+            !dbs.iter().any(|n| n.to_ascii_lowercase().contains("mysql")),
+            "unused mysql package must NOT produce any MySQL database when ORM config declares PostgreSQL; got {dbs:?}"
+        );
+        assert!(
+            dbs.iter().any(|n| n.to_ascii_lowercase().contains("postgres")),
+            "expected PostgreSQL database to remain; got {dbs:?}"
+        );
     }
 }

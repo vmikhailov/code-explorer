@@ -1256,6 +1256,7 @@ fn try_load_project_map_data_indexed(
     }
 
     let has_member_r = RelationshipKind::HasMember.id();
+    let depends_on_r = RelationshipKind::DependsOn.id();
     let mut seen_member_edges: HashSet<(String, String, String, String)> = HashSet::new();
     let mut intra_count = 0usize;
     let mut cross_out_count = 0usize;
@@ -1265,8 +1266,10 @@ fn try_load_project_map_data_indexed(
         let in_f = scope_nodes.get(&f);
         let in_t = scope_nodes.get(&t);
 
-        // Intra-project lifted edges
-        if lifted_rel_ids.contains(&rk) {
+        // Intra-project lifted edges (plus File -> File DEPENDS_ON for includes/templates/page links)
+        let is_intra_file_dep = rk == depends_on_r
+            && matches!((in_f, in_t), (Some(a), Some(b)) if a.kind == file_k && b.kind == file_k);
+        if lifted_rel_ids.contains(&rk) || is_intra_file_dep {
             if let (Some(a), Some(b)) = (in_f, in_t) {
                 if intra_count < EDGE_ROW_LIMIT {
                     intra_count += 1;
@@ -1969,6 +1972,8 @@ fn load_symbol_and_type_edges(
     warnings: &mut Vec<String>,
 ) -> (Vec<PmSymbolEdge>, Vec<PmTypeEdge>, Vec<PmResourceLink>) {
     let lifted_sql = rel_kinds_in_sql(LIFTED_REL_KINDS);
+    let depends_on_r = RelationshipKind::DependsOn.id();
+    let file_k = NodeKind::File.id();
     let match_a = sql_node_path_matches_prefix("a");
     let match_b = sql_node_path_matches_prefix("b");
     let sql_edges = format!(
@@ -1978,7 +1983,8 @@ fn load_symbol_and_type_edges(
          FROM edges r \
          JOIN nodes a ON a.nid = r.from_id \
          JOIN nodes b ON b.nid = r.to_id \
-         WHERE r.kind IN ({lifted_sql}) AND {match_a} AND {match_b} \
+         WHERE (r.kind IN ({lifted_sql}) OR (r.kind = {depends_on_r} AND a.kind = {file_k} AND b.kind = {file_k})) \
+           AND {match_a} AND {match_b} \
          LIMIT {EDGE_ROW_LIMIT};"
     );
     let rows = query_pm_sql_rows(store, &sql_edges, prefix, &[], "symbol edges", warnings);

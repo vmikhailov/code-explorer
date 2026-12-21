@@ -73,6 +73,7 @@ export interface InspectorSyncedState {
   spacingFactor: number;
   orbitDistance: number;
   minOrbitNodeDistance: number;
+  autoSizing?: boolean;
   autoRelayoutOnFilter: boolean;
   orbitConfig: OrbitConfig;
   hiddenOrbitTiers: number[];

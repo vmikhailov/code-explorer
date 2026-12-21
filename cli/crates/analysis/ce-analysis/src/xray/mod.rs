@@ -202,7 +202,7 @@ impl AnalysisService<'_> {
     }
 }
 
-/// Formats an [`XrayReport`] as a concise, high-signal terminal / Markdown diagnostic report.
+/// Formats an [`XrayReport`] as a clear, human-readable engineering report.
 pub fn format_xray_markdown(rep: &XrayReport) -> String {
     let mut out = String::with_capacity(8192);
     let s = &rep.summary;
@@ -212,36 +212,31 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
         s.workspace_name.as_str()
     };
 
-    let _ = writeln!(out, "# CodeExplorer Architecture X-Ray: {ws}");
+    let _ = writeln!(out, "# Architecture X-Ray: {ws}");
     let _ = writeln!(
         out,
-        "Graph: {} nodes · {} edges | Files: {} ({} prod, {} prod LOC) | Imports: {} | Calls: {} | Tables: {} | Time: {}ms (load {}ms + analyze {}ms)\n",
-        s.total_nodes,
-        s.total_edges,
-        s.total_files,
+        "{} prod files ({} LOC) | {} nodes, {} edges | {} tables | {}ms\n",
         s.prod_files,
         s.prod_loc,
-        s.resolved_file_imports,
-        s.resolved_fn_calls,
+        s.total_nodes,
+        s.total_edges,
         s.sql_tables,
         rep.timings.total_ms,
-        rep.timings.snapshot_load_ms,
-        rep.timings.analysis_ms,
     );
 
-    // 1. Near-pure layer laws
+    // 1. Layer boundary violations
     let _ = writeln!(
         out,
-        "## 1. Inferred Layer Laws With Rare Breaches ({})",
+        "## 1. Layer Boundary Violations ({})",
         rep.layer_laws.len()
     );
     if rep.layer_laws.is_empty() {
-        let _ = writeln!(out, "No near-pure layer breaches detected.\n");
+        let _ = writeln!(out, "None detected.\n");
     } else {
         for law in &rep.layer_laws {
             let _ = writeln!(
                 out,
-                "- {} -> {} ({:.2}% pure: {} forward vs {} reverse) [gate: {}]",
+                "- {} -> {} ({:.1}% one-way: {} normal vs {} reverse) [gate: {}]",
                 law.upper_module,
                 law.lower_module,
                 law.purity * 100.0,
@@ -250,27 +245,27 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
                 law.suggested_gate.id,
             );
             for (src, dst) in law.violations.iter().take(4) {
-                let _ = writeln!(out, "    breach: {src} -> {dst}");
+                let _ = writeln!(out, "    reverse import: {src} -> {dst}");
             }
         }
         out.push('\n');
     }
 
-    // 2. Cyclic tangles & surgical cut edges
+    // 2. Circular dependencies & best imports to cut
     let _ = writeln!(
         out,
-        "## 2. Cyclic Tangles & Surgical Cut Edges ({} cyclic prod files, {} mutual 2-file pairs, {} multi-file SCCs)",
+        "## 2. Circular Dependencies ({} cyclic files, {} mutual pairs, {} multi-file cycles)",
         rep.tangles.total_cyclic_files,
         rep.tangles.two_file_mutual_pairs,
         rep.tangles.multi_file_scc_count,
     );
     if rep.tangles.tangles.is_empty() {
-        let _ = writeln!(out, "No multi-file cyclic tangles (size >= 3) detected.\n");
+        let _ = writeln!(out, "No multi-file dependency cycles detected.\n");
     } else {
         for (i, t) in rep.tangles.tangles.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "- Tangle #{}: {} files ({} LOC, {} internal edges, spans {} modules, greedy FAS = {} edges)",
+                "- Cycle #{}: {} files ({} LOC, {} internal imports, {} module(s); breakable with {} cut(s))",
                 i + 1,
                 t.file_count,
                 t.total_loc,
@@ -281,11 +276,10 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
             for cut in t.surgical_cuts.iter().take(3) {
                 let _ = writeln!(
                     out,
-                    "    cut: {} -> {} (frees {} files, largest remaining SCC = {}{})",
+                    "    suggested cut: {} -> {} (untangles {} file(s){})",
                     cut.from_file,
                     cut.to_file,
                     cut.files_freed,
-                    cut.largest_scc_after_cut,
                     if cut.crosses_modules { ", cross-module" } else { "" },
                 );
             }
@@ -293,20 +287,20 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
         out.push('\n');
     }
 
-    // 3. Shadow table writers/readers & co-mutation anomalies
+    // 3. Database ownership & paired-write anomalies
     let _ = writeln!(
         out,
-        "## 3. Data Ownership & Co-Mutation Anomalies ({} shadow table accesses, {} split-brain co-mutations)",
+        "## 3. Database Ownership & Paired Writes ({} direct-access outliers, {} missing paired writes)",
         rep.shadow_table_accesses.len(),
         rep.co_mutation_anomalies.len(),
     );
     if rep.shadow_table_accesses.is_empty() && rep.co_mutation_anomalies.is_empty() {
-        let _ = writeln!(out, "No SQL ownership or co-mutation anomalies detected.\n");
+        let _ = writeln!(out, "No database ownership or paired-write anomalies detected.\n");
     } else {
         for st in &rep.shadow_table_accesses {
             let _ = writeln!(
                 out,
-                "- Table '{}' owned by {} ({}/{} {} fns, {:.1}% pure) [gate: {}]",
+                "- Table '{}' is owned by {} ({}/{} {} functions, {:.0}%) [gate: {}]",
                 st.table_name,
                 st.owner_module,
                 st.owner_fn_count,
@@ -318,8 +312,8 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
             for o in &st.outliers {
                 let _ = writeln!(
                     out,
-                    "    outlier {}: {} ({}:{}) [{}]",
-                    if o.is_write { "WRITER" } else { "READER" },
+                    "    direct {}: {} ({}:{}) in {}",
+                    if o.is_write { "writer" } else { "reader" },
                     o.function_name,
                     o.file_path,
                     o.line,
@@ -330,7 +324,7 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
         for cm in &rep.co_mutation_anomalies {
             let _ = writeln!(
                 out,
-                "- Co-mutation split: '{}' writes '{}' in {}/{} cones ({:.1}%), missing in:",
+                "- Writing '{}' usually also updates '{}' ({}/{} call paths, {:.0}%), skipped in:",
                 cm.primary_table,
                 cm.companion_table,
                 cm.shared_writers,
@@ -338,70 +332,77 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
                 cm.co_write_ratio * 100.0,
             );
             for o in &cm.missing_companion_writers {
-                let _ = writeln!(out, "    missing '{}': {} ({}:{})", cm.companion_table, o.function_name, o.file_path, o.line);
+                let _ = writeln!(
+                    out,
+                    "    {} ({}:{})",
+                    o.function_name, o.file_path, o.line
+                );
             }
         }
         out.push('\n');
     }
 
-    // 4. Multi-hop loop/lock -> DB/External hazards & deviant error swallowing
+    // 4. Database / network calls inside loops or locks & swallowed errors
     let _ = writeln!(
         out,
-        "## 4. Inter-Procedural Loop/Lock I/O Hazards ({}) & Deviant Swallowed Calls ({})",
+        "## 4. I/O Inside Loops or Locks ({}) & Swallowed Errors ({})",
         rep.loop_lock_hazards.len(),
         rep.deviant_calls.len(),
     );
     if rep.loop_lock_hazards.is_empty() && rep.deviant_calls.is_empty() {
-        let _ = writeln!(out, "No multi-hop loop/lock I/O hazards or deviant swallowed calls detected.\n");
+        let _ = writeln!(out, "None detected.\n");
     } else {
         for h in &rep.loop_lock_hazards {
             let _ = writeln!(
                 out,
-                "- [{} depth {}] {} ({}:{}) -> {} hops ({} cross-module) -> {} ({})",
+                "- [{}, depth {}] {} ({}:{}) reaches {} ({}) in {} hop(s)",
                 h.trigger_kind,
                 h.loop_depth,
                 h.caller_function,
                 h.caller_file,
                 h.call_line,
-                h.hop_count,
-                h.cross_module_hops,
                 h.sink_kind,
                 h.sink_target,
+                h.hop_count,
             );
-            let _ = writeln!(out, "    chain: {}", h.call_chain.join(" -> "));
+            let _ = writeln!(out, "    path: {}", h.call_chain.join(" -> "));
         }
         for dc in &rep.deviant_calls {
             let _ = writeln!(
                 out,
-                "- Deviant empty-catch caller on '{}' ({}): {}/{} callers propagate errors ({:.1}%){}",
+                "- Ignored error on '{}' ({}): {}/{} callers handle errors ({:.0}%){}",
                 dc.target_function,
                 dc.target_file,
                 dc.total_prod_callers - dc.swallowing_callers,
                 dc.total_prod_callers,
                 dc.conformity_ratio * 100.0,
-                if dc.touches_persistence_or_external { " [DB/External path]" } else { "" },
+                if dc.touches_persistence_or_external { " [DB/external]" } else { "" },
             );
             for c in &dc.deviant_callers {
-                let _ = writeln!(out, "    swallowed at: {} ({}:{})", c.caller_function, c.caller_file, c.call_line);
+                let _ = writeln!(
+                    out,
+                    "    swallowed in: {} ({}:{})",
+                    c.caller_function, c.caller_file, c.call_line
+                );
             }
         }
         out.push('\n');
     }
 
-    // 5. Architectural impostors & wormhole facades
+    // 5. Misplaced files & pass-through wrappers
     let _ = writeln!(
         out,
-        "## 5. Topological Impostors ({}) & Pass-Through Facade Tunnels ({})",
+        "## 5. Misplaced Files ({}) & Pass-Through Wrappers ({})",
         rep.impostors.len(),
         rep.facade_tunnels.len(),
     );
     if rep.impostors.is_empty() && rep.facade_tunnels.is_empty() {
-        let _ = writeln!(out, "No misplaced files or pass-through facade tunnels detected.\n");
+        let _ = writeln!(out, "None detected.\n");
     } else {
         for imp in &rep.impostors {
             let _ = writeln!(
                 out,
-                "- Impostor: {} lives in '{}', but {}/{} edges ({:.0}%) + Leiden cluster belong to '{}' (own-module edges: {})",
+                "- {} lives in '{}', but {}/{} dependencies ({:.0}%) point to '{}' (own-module links: {})",
                 imp.file_path,
                 imp.physical_module,
                 imp.topological_module_edges,
@@ -414,41 +415,35 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
         for ft in &rep.facade_tunnels {
             let _ = writeln!(
                 out,
-                "- Facade tunnel: {} ({} LOC, max cog {}) relays {} inbound files [{}] -> {} outbound files [{}] (direct bypass edges: {})",
+                "- Pass-through wrapper: {} ({} LOC) forwards {} caller file(s) [{}] -> {} target file(s) [{}]",
                 ft.file_path,
                 ft.loc,
-                ft.max_cognitive_complexity,
                 ft.inbound_files,
                 ft.caller_modules.join(", "),
                 ft.outbound_files,
                 ft.target_modules.join(", "),
-                ft.direct_bypass_edges,
             );
         }
         out.push('\n');
     }
 
-    // 6. Weisfeiler-Leman structural clones & missing peer checks
+    // 6. Duplicate logic & possibly missing calls
     let _ = writeln!(
         out,
-        "## 6. Weisfeiler-Leman Renamed Structural Clones ({}) & Missing Peer Checks ({})",
+        "## 6. Duplicate Logic ({}) & Possibly Missing Calls ({})",
         rep.structural_clones.len(),
         rep.missing_peer_checks.len(),
     );
     if rep.structural_clones.is_empty() && rep.missing_peer_checks.is_empty() {
-        let _ = writeln!(out, "No cross-module renamed WL clones or missing peer checks detected.\n");
+        let _ = writeln!(out, "None detected.\n");
     } else {
         for cg in &rep.structural_clones {
             let _ = writeln!(
                 out,
-                "- WL Clone [{}] ({} scopes, {} params, cyc {}, cog {}) across {} modules / {} distinct names:",
-                cg.wl_hash_hex,
-                cg.scope_count,
-                cg.param_count,
-                cg.cyclomatic,
-                cg.cognitive,
+                "- Similar logic ({} copies across {} modules, complexity {}):",
+                cg.instances.len(),
                 cg.distinct_modules,
-                cg.distinct_names,
+                cg.cyclomatic,
             );
             for inst in cg.instances.iter().take(4) {
                 let _ = writeln!(
@@ -464,7 +459,7 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
         for mp in &rep.missing_peer_checks {
             let _ = writeln!(
                 out,
-                "- Missing peer call '{}': {}/{} structural WL twins invoke it ({:.0}%), omitted by {} ({}:{})",
+                "- Possibly missing call '{}': {}/{} similar functions call it ({:.0}%), omitted in {} ({}:{})",
                 mp.expected_callee,
                 mp.conforming_peers,
                 mp.cohort_size,

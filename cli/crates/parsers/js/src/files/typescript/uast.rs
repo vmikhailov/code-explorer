@@ -23,20 +23,31 @@ fn is_kind(nid: u16, target: u16) -> bool {
     target != 0 && nid == target
 }
 
-fn select_grammar(file_path: &str) -> (&'static Language, &'static TsKinds, &'static str) {
+fn select_grammar(
+    file_path: &str,
+    source: &str,
+) -> (&'static Language, &'static TsKinds, &'static str) {
     let lower = file_path.to_ascii_lowercase();
     if lower.ends_with(".tsx") {
         (&TSX_LANGUAGE, &TSX_KINDS, "tsx")
     } else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") {
         (&TS_LANGUAGE, &TS_KINDS, "typescript")
+    } else if has_flow_pragma(source) {
+        (&TSX_LANGUAGE, &TSX_KINDS, "tsx")
     } else {
         (&JS_LANGUAGE, &JS_KINDS, "javascript")
     }
 }
 
+/// Detects Facebook Flow typed JavaScript headers (`// @flow` or `* @flow`) in the leading 1 KiB.
+fn has_flow_pragma(source: &str) -> bool {
+    let end = source.floor_char_boundary(source.len().min(1024));
+    source[..end].contains("@flow")
+}
+
 /// Parses a TypeScript, TSX, JavaScript, or JSX source buffer into a canonical [`UastArena`].
 pub(crate) fn parse_ts_to_uast(file_path: &str, source: &str) -> ParseResult<(UastArena, NodeId)> {
-    let (language, k, label) = select_grammar(file_path);
+    let (language, k, label) = select_grammar(file_path, source);
     let tree = parse_tree(language, source, label)?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
     let raw_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
@@ -115,23 +126,192 @@ fn filter_false_positive_ts_syntax_errors(
     if errors.is_empty() {
         return errors;
     }
-    let Some((patched, patched_lines)) = patch_untyped_destructured_arrow_types(source, &errors)
-    else {
+    let mut cur_source = std::borrow::Cow::Borrowed(source);
+    let mut patched_lines: Vec<u32> = Vec::new();
+    let mut whole_file_patched = false;
+
+    if let Some((patched, lines)) = patch_untyped_destructured_arrow_types(&cur_source, &errors) {
+        cur_source = std::borrow::Cow::Owned(patched);
+        patched_lines.extend(lines);
+    }
+    if let Some(patched) = patch_ts_upstream_grammar_quirks(&cur_source, &errors, &mut patched_lines) {
+        cur_source = std::borrow::Cow::Owned(patched);
+        whole_file_patched = true;
+    }
+    if patched_lines.is_empty() && !whole_file_patched {
         return errors;
-    };
-    let Ok(reparse) = parse_tree(language, &patched, label) else {
+    }
+    let Ok(reparse) = parse_tree(language, &cur_source, label) else {
         return errors;
     };
     if !reparse.root_node().has_error() {
         return Vec::new();
     }
-    let reparsed_errors = ce_parser_sdk::collect_tree_syntax_errors(&reparse, &patched);
+    let reparsed_errors = ce_parser_sdk::collect_tree_syntax_errors(&reparse, &cur_source);
+    if whole_file_patched && reparsed_errors.len() < errors.len() {
+        return reparsed_errors;
+    }
     errors
         .into_iter()
         .filter(|(line, _, _)| {
             !patched_lines.contains(line) || reparsed_errors.iter().any(|(rl, _, _)| rl == line)
         })
         .collect()
+}
+
+/// Patches known upstream `tree-sitter-typescript` grammar quirks strictly for error verification:
+/// 1. Annex-B `<!--` mis-lexed as a line comment inside backtick template literals (e.g. HTML email templates).
+/// 2. ES2018+ `String.raw` tagged templates containing non-hex `\u`/`\x` escapes (e.g. Windows paths, regex classes).
+/// 3. Literal NUL (`\x00`) bytes inside string literals.
+/// 4. ES2025 import attributes (`with { type: ... }` -> `assert { type: ... }`) and contextual `accessor(` methods.
+fn patch_ts_upstream_grammar_quirks(
+    source: &str,
+    errors: &[(u32, u32, String)],
+    patched_lines: &mut Vec<u32>,
+) -> Option<String> {
+    let has_html_comment_in_tpl = source.contains("<!--");
+    let has_raw_tpl = source.contains("String.raw`");
+    let has_nul = source.as_bytes().contains(&0);
+    let err_lines: Vec<u32> = errors.iter().map(|(l, _, _)| *l).collect();
+    let has_import_with = source.contains(" with {") || source.contains(" with{");
+    let has_accessor_call = source.contains("accessor(");
+
+    if !has_html_comment_in_tpl && !has_raw_tpl && !has_nul && !has_import_with && !has_accessor_call {
+        return None;
+    }
+
+    let mut modified = false;
+    let mut buf = source.to_owned();
+
+    if has_nul {
+        buf = buf.replace('\0', " ");
+        modified = true;
+    }
+    if has_html_comment_in_tpl
+        && let Some(patched) = neutralize_html_comments_in_templates(&buf)
+    {
+        buf = patched;
+        modified = true;
+    }
+    if has_raw_tpl
+        && let Some(patched) = escape_string_raw_backslashes(&buf)
+    {
+        buf = patched;
+        modified = true;
+    }
+    if has_import_with || has_accessor_call {
+        let mut out = String::with_capacity(buf.len() + 32);
+        let mut line_changed = false;
+        for (idx, line_str) in buf.split_inclusive('\n').enumerate() {
+            let line_no = idx as u32 + 1;
+            let trimmed = line_str.trim_start();
+            let is_import_with_line = has_import_with
+                && (trimmed.starts_with("import ") || trimmed.starts_with("export "))
+                && (line_str.contains(" with {") || line_str.contains(" with{"));
+            let is_accessor_line = has_accessor_call && line_str.contains("accessor(");
+            if is_import_with_line || is_accessor_line || err_lines.contains(&line_no) {
+                let mut cur = line_str.to_owned();
+                if is_import_with_line
+                    && let Some(stripped) = strip_import_with_clause(&cur)
+                {
+                    cur = stripped;
+                }
+                if is_accessor_line {
+                    cur = cur.replace("accessor(", "accessor_(");
+                }
+                if cur != line_str {
+                    patched_lines.push(line_no);
+                    line_changed = true;
+                }
+                out.push_str(&cur);
+            } else {
+                out.push_str(line_str);
+            }
+        }
+        if line_changed {
+            buf = out;
+            modified = true;
+        }
+    }
+
+    modified.then_some(buf)
+}
+
+fn strip_import_with_clause(line: &str) -> Option<String> {
+    let idx = line.find(" with {").or_else(|| line.find(" with{"))?;
+    let brace_rel = line[idx..].find('{')?;
+    let close_rel = line[idx + brace_rel..].find('}')?;
+    let end = idx + brace_rel + close_rel + 1;
+    Some(format!("{}{}", &line[..idx], &line[end..]))
+}
+
+fn neutralize_html_comments_in_templates(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            None => {
+                if matches!(b, b'`' | b'"' | b'\'') {
+                    quote = Some(b);
+                }
+                i += 1;
+            }
+            Some(q) => {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if b == q {
+                    quote = None;
+                    i += 1;
+                } else if b == b'<' && bytes[i..].starts_with(b"<!--") {
+                    let buf = out.get_or_insert_with(|| bytes.to_vec());
+                    buf[i..i + 4].copy_from_slice(b"    ");
+                    i += 4;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out.and_then(|b| String::from_utf8(b).ok())
+}
+
+fn escape_string_raw_backslashes(source: &str) -> Option<String> {
+    const MARKER: &str = "String.raw`";
+    let mut out = String::with_capacity(source.len() + 32);
+    let mut cursor = 0usize;
+    let mut changed = false;
+    while let Some(rel) = source[cursor..].find(MARKER) {
+        let tpl_start = cursor + rel + MARKER.len();
+        out.push_str(&source[cursor..tpl_start]);
+        let rest = &source[tpl_start..];
+        let bytes = rest.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                out.push('`');
+                i += 1;
+                break;
+            }
+            if bytes[i] == b'\\' {
+                out.push_str("\\\\");
+                changed = true;
+                i += 1;
+            } else {
+                let ch = rest[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        cursor = tpl_start + i;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&source[cursor..]);
+    Some(out)
 }
 
 fn convert_program(
@@ -2459,5 +2639,26 @@ export const DataTable = (_props: DatatableProps) => <div />;
             )
         });
         assert!(has_render_member, "expected renderTopToolbar MemberDeclaration");
+
+        let flow_js = "/* @flow strict */\nexport async function fetchItem(url: string): Promise<string> { return url; }\n";
+        let (flow_arena, _) = parse_ts_to_uast("src/local.js", flow_js).expect("parse Flow JS");
+        assert!(
+            flow_arena.syntax_errors.is_empty(),
+            "Flow-annotated .js must parse cleanly, got {:?}",
+            flow_arena.syntax_errors
+        );
+
+        let ts_quirks = concat!(
+            "import data from './contract.json' with { type: 'json' };\n",
+            "export const path = String.raw`C:\\path\\to\\unzipped\\users\\x{9}`;\n",
+            "export const Email = () => (<><div data-a={`<!--[if mso]>ok<![endif]-->`} /><div data-b=\"<!--[if mso]>end<![endif]-->\" /></>);\n",
+            "export class B { accessor(v: boolean) { return v; } }\n",
+        );
+        let (quirk_arena, _) = parse_ts_to_uast("src/Email.tsx", ts_quirks).expect("parse TS quirks");
+        assert!(
+            quirk_arena.syntax_errors.is_empty(),
+            "upstream TS/TSX quirks must not emit false syntax errors, got {:?}",
+            quirk_arena.syntax_errors
+        );
     }
 }

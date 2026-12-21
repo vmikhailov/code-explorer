@@ -541,6 +541,10 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let clustered = payload.get("clustered").and_then(Value::as_bool);
+            let cluster_mode = payload
+                .get("clusterMode")
+                .and_then(Value::as_str)
+                .and_then(crate::cluster_projector::ClusterMode::parse);
             let expanded_clusters: Vec<String> = payload
                 .get("expandedClusters")
                 .and_then(Value::as_array)
@@ -562,16 +566,37 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 .get("force")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let hidden_types: Vec<String> = payload
+                .get("hiddenTypes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let grouped_types: Vec<String> = payload
+                .get("groupedTypes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
             let opts = ViewQueryOptions {
                 view,
                 scope,
                 include_libs,
                 shared_databases_only,
                 clustered,
+                cluster_mode,
                 expanded_clusters,
                 max_nodes,
                 max_edges,
                 force,
+                hidden_types,
+                grouped_types,
             };
             match build_view_graph_with_opts(ctx, &opts) {
                 Ok(graph) => envelope(

@@ -186,9 +186,9 @@ export const App: React.FC = () => {
   const [c1Graph, setC1Graph] = useState<GraphData | null>(null);
   const [layersGraph, setLayersGraph] = useState<GraphData | null>(null);
   const [domainGraph, setDomainGraph] = useState<GraphData | null>(null);
-  const [clusterModeOverride, setClusterModeOverride] = useState<boolean | null>(null);
+  const [clusterModeOverride, setClusterModeOverride] = useState<'off' | 'role' | 'domain' | null>(null);
   const [expandedClusters, setExpandedClusters] = useState<string[]>([]);
-  const clusterModeOverrideRef = useRef<boolean | null>(null);
+  const clusterModeOverrideRef = useRef<'off' | 'role' | 'domain' | null>(null);
   clusterModeOverrideRef.current = clusterModeOverride;
   const expandedClustersRef = useRef<string[]>([]);
   expandedClustersRef.current = expandedClusters;
@@ -399,31 +399,59 @@ export const App: React.FC = () => {
     sendWsMessage(req);
   }, [sendWsMessage]);
 
+  const domainTypeFiltersRef = useRef<{ hiddenTypes: string[]; groupedTypes: string[] }>({
+    hiddenTypes: [],
+    groupedTypes: [],
+  });
+
   const requestDomain = useCallback(
-    (opts?: { clustered?: boolean | null; expandedClusters?: string[]; force?: boolean }) => {
+    (opts?: {
+      clusterMode?: 'off' | 'role' | 'domain' | null;
+      clustered?: boolean | null;
+      expandedClusters?: string[];
+      force?: boolean;
+      hiddenTypes?: string[];
+      groupedTypes?: string[];
+    }) => {
       const lim = graphLimitsRef.current;
-      const effClustered = opts && 'clustered' in opts ? opts.clustered : clusterModeOverrideRef.current;
+      const effMode: 'off' | 'role' | 'domain' | null =
+        opts && 'clusterMode' in opts
+          ? (opts.clusterMode ?? null)
+          : opts && 'clustered' in opts
+            ? opts.clustered === true
+              ? 'role'
+              : opts.clustered === false
+                ? 'off'
+                : null
+            : clusterModeOverrideRef.current;
       const effExpanded = opts?.expandedClusters ?? expandedClustersRef.current;
-      const isExplicitClustered = effClustered === true;
+      const effHiddenTypes = opts?.hiddenTypes ?? domainTypeFiltersRef.current.hiddenTypes;
+      const effGroupedTypes = opts?.groupedTypes ?? domainTypeFiltersRef.current.groupedTypes;
       const payload: Record<string, unknown> = {
-        view: isExplicitClustered ? 'clusters' : 'domain',
+        view: 'domain',
         includeLibraries: true,
         maxNodes: lim.maxNodes,
         maxEdges: lim.maxEdges,
       };
-      if (effClustered === false) {
-        payload.clustered = false;
-      } else if (isExplicitClustered && effExpanded && effExpanded.length > 0) {
+      if (effMode !== null) {
+        payload.clusterMode = effMode;
+        payload.clustered = effMode !== 'off';
+      }
+      if (effMode !== 'off' && effExpanded && effExpanded.length > 0) {
         payload.expandedClusters = effExpanded;
-      } else if (effClustered === null && effExpanded && effExpanded.length > 0) {
-        payload.expandedClusters = effExpanded;
+      }
+      if (effHiddenTypes.length > 0) {
+        payload.hiddenTypes = effHiddenTypes;
+      }
+      if (effGroupedTypes.length > 0) {
+        payload.groupedTypes = effGroupedTypes;
       }
       if (opts?.force) {
         payload.force = true;
       }
       const req: WebSocketMessage = {
         type: 'GET_VIEW_REQUEST',
-        requestId: `${isExplicitClustered ? 'req_view_clusters' : effClustered === false ? 'req_view_domain_flat' : 'req_view_domain'}_${Date.now()}`,
+        requestId: `req_view_domain_${effMode ?? 'auto'}_${Date.now()}`,
         payload,
       };
       sendWsMessage(req);
@@ -458,55 +486,73 @@ export const App: React.FC = () => {
     [requestLayers, requestDomain, requestC1, requestContexts, requestDependencies, requestArchitecture, fetchLightweightProjects]
   );
 
-  const handleToggleClusterMode = useCallback(() => {
-    const currentlyClustered = domainGraph?.metadata?.isClustered === 'true';
-    const nextClustered = !currentlyClustered;
-    setClusterModeOverride(nextClustered);
-    clusterModeOverrideRef.current = nextClustered;
-    if (!nextClustered) {
+  const handleSetClusterMode = useCallback(
+    (mode: 'off' | 'role' | 'domain') => {
+      setClusterModeOverride(mode);
+      clusterModeOverrideRef.current = mode;
       setExpandedClusters([]);
       expandedClustersRef.current = [];
-    }
-    requestDomain({ clustered: nextClustered, expandedClusters: nextClustered ? expandedClustersRef.current : [] });
-  }, [domainGraph, requestDomain]);
+      requestDomain({ clusterMode: mode, expandedClusters: [] });
+    },
+    [requestDomain]
+  );
+
+  const handleToggleClusterMode = useCallback(() => {
+    const activeMode =
+      (domainGraph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+      (domainGraph?.metadata?.isClustered === 'true' || domainGraph?.metadata?.clustered === 'true'
+        ? 'role'
+        : 'off');
+    handleSetClusterMode(activeMode === 'off' ? 'role' : 'off');
+  }, [domainGraph, handleSetClusterMode]);
 
   const handleExpandCluster = useCallback(
     (clusterId: string) => {
       const cleanId = clusterId.replace(/^cluster:/i, '').replace(/^subcluster:/i, '').trim();
       if (!cleanId) return;
-      setExpandedClusters((prev) => {
-        if (prev.some((x) => x.toLowerCase() === cleanId.toLowerCase())) return prev;
-        const next = [...prev, cleanId];
-        expandedClustersRef.current = next;
-        requestDomain({ clustered: true, expandedClusters: next });
-        return next;
-      });
+      const activeMode =
+        clusterModeOverrideRef.current ||
+        (domainGraph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+        'role';
+      const prev = expandedClustersRef.current;
+      if (prev.some((x) => x.toLowerCase() === cleanId.toLowerCase())) return;
+      const next = [...prev, cleanId];
+      expandedClustersRef.current = next;
+      setExpandedClusters(next);
+      requestDomain({ clusterMode: activeMode === 'off' ? 'role' : activeMode, expandedClusters: next });
     },
-    [requestDomain]
+    [domainGraph, requestDomain]
   );
 
   const handleCollapseCluster = useCallback(
     (clusterId: string) => {
       const cleanId = clusterId.replace(/^cluster:/i, '').replace(/^subcluster:/i, '').trim().toLowerCase();
       if (!cleanId) return;
-      setExpandedClusters((prev) => {
-        const next = prev.filter((x) => {
-          const lx = x.toLowerCase();
-          return lx !== cleanId && !lx.startsWith(`${cleanId}-`);
-        });
-        expandedClustersRef.current = next;
-        requestDomain({ clustered: true, expandedClusters: next });
-        return next;
+      const activeMode =
+        clusterModeOverrideRef.current ||
+        (domainGraph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+        'role';
+      const prev = expandedClustersRef.current;
+      const next = prev.filter((x) => {
+        const lx = x.toLowerCase();
+        return lx !== cleanId && !lx.startsWith(`${cleanId}-`);
       });
+      expandedClustersRef.current = next;
+      setExpandedClusters(next);
+      requestDomain({ clusterMode: activeMode === 'off' ? 'role' : activeMode, expandedClusters: next });
     },
-    [requestDomain]
+    [domainGraph, requestDomain]
   );
 
   const handleCollapseAllClusters = useCallback(() => {
+    const activeMode =
+      clusterModeOverrideRef.current ||
+      (domainGraph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+      'role';
     setExpandedClusters([]);
     expandedClustersRef.current = [];
-    requestDomain({ clustered: true, expandedClusters: [] });
-  }, [requestDomain]);
+    requestDomain({ clusterMode: activeMode === 'off' ? 'role' : activeMode, expandedClusters: [] });
+  }, [domainGraph, requestDomain]);
 
   const handleSaveAiSettings = useCallback((settings: AiSettings) => {
     setAiSettings(settings);
@@ -1833,9 +1879,11 @@ export const App: React.FC = () => {
                 onSwitchToContexts={() => handleViewModeChange('contexts')}
                 onSetDomainOverride={handleSetDomainOverride}
                 availableDomains={availableDomains}
-                isClustered={domainGraph?.metadata?.isClustered === 'true'}
+                isClustered={domainGraph?.metadata?.isClustered === 'true' || domainGraph?.metadata?.clustered === 'true'}
+                clusterMode={(domainGraph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ?? undefined}
                 expandedClusters={expandedClusters}
                 onToggleClusterMode={handleToggleClusterMode}
+                onSetClusterMode={handleSetClusterMode}
                 onExpandCluster={handleExpandCluster}
                 onCollapseCluster={handleCollapseCluster}
                 onCollapseAllClusters={handleCollapseAllClusters}
@@ -1843,6 +1891,10 @@ export const App: React.FC = () => {
                   requestDomain();
                 }}
                 onForceLoad={() => requestDomain({ force: true })}
+                onTypeFiltersChange={(filters) => {
+                  domainTypeFiltersRef.current = filters;
+                  requestDomain({ hiddenTypes: filters.hiddenTypes, groupedTypes: filters.groupedTypes });
+                }}
                 onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}

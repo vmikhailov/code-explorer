@@ -137,10 +137,79 @@ pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, Node
         tree = better_tree;
         errors = better_errors;
     }
+    if !errors.is_empty() {
+        errors = filter_csharp_pointer_deref_inc_errors(&sanitized, errors);
+    }
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
     arena.syntax_errors = errors;
     let root = convert_csharp_file_to_uast(&mut arena, tree.root_node(), source);
     Ok((arena, root))
+}
+
+/// Suppresses upstream `tree-sitter-c-sharp` false syntax errors on valid `unsafe` pointer
+/// dereference-increment assignments (`*p++ = expr;` / `*p-- = expr;`) strictly when re-parsing
+/// the semantically identical parenthesized form `*(p++) = expr;` clears the error on those lines.
+fn filter_csharp_pointer_deref_inc_errors(
+    sanitized: &str,
+    errors: Vec<(u32, u32, String)>,
+) -> Vec<(u32, u32, String)> {
+    if !sanitized.contains("++ =") && !sanitized.contains("-- =") {
+        return errors;
+    }
+    let err_lines: Vec<u32> = errors.iter().map(|(l, _, _)| *l).collect();
+    let mut out = String::with_capacity(sanitized.len() + 32);
+    let mut patched_lines: Vec<u32> = Vec::new();
+    for (idx, line_str) in sanitized.split_inclusive('\n').enumerate() {
+        let line_no = idx as u32 + 1;
+        if err_lines.contains(&line_no)
+            && let Some(patched) = parenthesize_ptr_deref_inc_line(line_str)
+        {
+            patched_lines.push(line_no);
+            out.push_str(&patched);
+        } else {
+            out.push_str(line_str);
+        }
+    }
+    if patched_lines.is_empty() {
+        return errors;
+    }
+    let Ok(reparse) = parse_tree(&CSHARP_LANGUAGE, &out, "csharp") else {
+        return errors;
+    };
+    if !reparse.root_node().has_error() {
+        return Vec::new();
+    }
+    let reparsed = ce_parser_sdk::collect_tree_syntax_errors(&reparse, &out);
+    errors
+        .into_iter()
+        .filter(|(line, _, _)| {
+            !patched_lines.contains(line) || reparsed.iter().any(|(rl, _, _)| rl == line)
+        })
+        .collect()
+}
+
+fn parenthesize_ptr_deref_inc_line(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix('*')?;
+    let ident_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if ident_len == 0 {
+        return None;
+    }
+    let after_ident = &rest[ident_len..];
+    let op = if after_ident.starts_with("++ =") {
+        "++"
+    } else if after_ident.starts_with("-- =") {
+        "--"
+    } else {
+        return None;
+    };
+    let indent_len = line.len() - trimmed.len();
+    let ident = &rest[..ident_len];
+    let tail = &after_ident[2..];
+    Some(format!("{}*({ident}{op}){tail}", &line[..indent_len]))
 }
 
 /// Blank-fills Roslyn-legal trailing free-text comments on `#pragma warning disable|restore` lines
@@ -2308,6 +2377,26 @@ class OrderProcessor {
             if_arena.syntax_errors.is_empty(),
             "mid-header #if/#else/#endif must recover with zero syntax errors, got {:?}",
             if_arena.syntax_errors
+        );
+
+        let unsafe_ptr = concat!(
+            "class Deser {\n",
+            "    float Read(byte[] data) {\n",
+            "        unsafe {\n",
+            "            float result = default;\n",
+            "            byte* p = (byte*)(&result);\n",
+            "            *p++ = data[3];\n",
+            "            *p++ = data[2];\n",
+            "            return result;\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        let (ptr_arena, _) = parse_csharp_to_uast(unsafe_ptr).expect("parse unsafe ptr C#");
+        assert!(
+            ptr_arena.syntax_errors.is_empty(),
+            "valid unsafe *p++ = data[i] must not emit syntax errors, got {:?}",
+            ptr_arena.syntax_errors
         );
     }
 }

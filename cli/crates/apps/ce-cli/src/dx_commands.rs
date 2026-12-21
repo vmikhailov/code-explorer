@@ -25,6 +25,7 @@ use crate::cli::{DetectorAction, ModelAction};
 pub fn cmd_doctor(
     issues_only: bool,
     gaps_only: bool,
+    format: crate::cli::OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -91,8 +92,7 @@ pub fn cmd_doctor(
         report.insert("unindexed_extensions".into(), json!(unindexed_exts));
     }
 
-    let yaml = serde_yaml::to_string(&Value::Object(report)).map_err(|e| e.to_string())?;
-    print!("{yaml}");
+    crate::human_fmt::print_output(&Value::Object(report), format, Some("doctor"))?;
     Ok(ExitCode::SUCCESS)
 }
 

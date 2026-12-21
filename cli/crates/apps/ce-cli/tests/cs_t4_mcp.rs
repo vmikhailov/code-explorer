@@ -473,6 +473,8 @@ fn test_tools_list_omits_domain_and_bounded_context_tools_and_satisfies_tdqs() {
         "get_workspace_clusters",
         "manage_service_blueprint",
         "get_evidence",
+        "run_architecture_xray",
+        "diagnose_workspace",
     ];
     assert_eq!(tool_names.len(), expected.len(), "tool_names={tool_names:?}");
     for exp in expected {
@@ -532,7 +534,9 @@ fn test_tools_list_omits_domain_and_bounded_context_tools_and_satisfies_tdqs() {
         assert!(title.len() > name.len(), "tool {name} title too short");
 
         let ann = &tool["annotations"];
-        let is_write = name == "scan_workspace" || name == "manage_service_blueprint";
+        let is_write = name == "scan_workspace"
+            || name == "manage_service_blueprint"
+            || name == "run_architecture_xray";
         assert_eq!(
             ann["readOnlyHint"].as_bool(),
             Some(!is_write),

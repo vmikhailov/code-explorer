@@ -110,7 +110,7 @@ test('computeEchelonTierReasons: produces human-readable explainability strings 
   assert.match(reasons.get('svc:orders') || '', /Web Portal/);
   assert.match(reasons.get('svc:Fulfillment') || '', /Orders Service/);
   assert.match(reasons.get('top:orders') || '', /Orbit 2/i);
-  assert.match(reasons.get('db:pg') || '', /Orbit 3/i);
-  assert.match(reasons.get('ext:stripe') || '', /Orbit 4/i);
-  assert.match(reasons.get('lib:common') || '', /Orbit 4/i);
+  assert.match(reasons.get('ext:stripe') || '', /Orbit 3/i);
+  assert.match(reasons.get('lib:common') || '', /Orbit 3/i);
+  assert.match(reasons.get('db:pg') || '', /Orbit 4/i);
 });

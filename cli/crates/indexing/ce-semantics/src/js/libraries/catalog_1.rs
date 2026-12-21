@@ -83,7 +83,12 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
         DeclarativeExtension {
             id: "sequelize",
             name: "Sequelize",
-            supported_patterns: &["sequelize", "sequelize-typescript", "@types/sequelize"],
+            supported_patterns: &[
+                "sequelize",
+                "sequelize-typescript",
+                "@nestjs/sequelize",
+                "@types/sequelize",
+            ],
             is_built_in: false,
             data_store_rules: &[DataStoreRule {
                 methods: &[

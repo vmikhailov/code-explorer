@@ -73,6 +73,10 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [forceLoad, setForceLoad] = useState(false);
+  const [serverTypeFilters, setServerTypeFilters] = useState<{ hiddenTypes: string[]; groupedTypes: string[] }>({
+    hiddenTypes: [],
+    groupedTypes: [],
+  });
 
   useEffect(() => {
     setForceLoad(false);
@@ -121,7 +125,7 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
       const baseQuery = `${currentBase}/api/view?view=project-dependencies&scope=${encodeURIComponent(scope)}&includeLibraries=${includeExternalPackages}`;
-      const url = appendGraphLimitParams(baseQuery, graphLimits, forceLoad);
+      const url = appendGraphLimitParams(baseQuery, graphLimits, forceLoad, serverTypeFilters);
       fetch(url)
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
@@ -159,6 +163,7 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
     graphLimits.maxNodes,
     graphLimits.maxEdges,
     forceLoad,
+    serverTypeFilters,
   ]);
 
   const allProjectOptions = useMemo(() => {
@@ -502,6 +507,7 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       onSelectScope={onScopeChange}
       onOpenNodeGrid={onOpenNodeGrid}
       onForceLoad={() => setForceLoad(true)}
+      onTypeFiltersChange={setServerTypeFilters}
     />
   );
 };

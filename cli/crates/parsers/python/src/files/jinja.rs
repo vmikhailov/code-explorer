@@ -17,7 +17,7 @@ impl FileParser for JinjaParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["j2", "jinja", "jinja2"]
+        &["j2", "jinja", "jinja2", "liquid", "tera", "mako"]
     }
 
     fn matches_path(&self, rel_path: &str) -> bool {

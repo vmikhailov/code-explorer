@@ -36,10 +36,12 @@ fn tools_list_exposes_all_thirteen_tools() {
         "get_workspace_clusters",
         "manage_service_blueprint",
         "get_evidence",
+        "run_architecture_xray",
+        "diagnose_workspace",
     ] {
         assert!(names.contains(&expected), "missing tool: {expected}");
     }
-    assert_eq!(defs.len(), 19);
+    assert_eq!(defs.len(), 21);
 }
 
 #[test]
@@ -81,7 +83,7 @@ fn jsonrpc_initialize_ping_tools_list_and_call() {
             .expect("tools/list response"),
     )
     .unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 21);
 
     // tools/call
     let call: Value = serde_json::from_str(

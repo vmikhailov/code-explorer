@@ -430,10 +430,39 @@ pub fn is_unexpanded_template_source(source: &str) -> bool {
         if trimmed.contains("{{") && trimmed.contains("cookiecutter.") {
             return true;
         }
+        if trimmed.starts_with("package {{")
+            || (trimmed.starts_with("{{#") && trimmed.ends_with("}}"))
+            || (trimmed.contains("%%") && has_double_percent_placeholder(trimmed))
+        {
+            return true;
+        }
         non_empty_checked += 1;
         if non_empty_checked >= 80 {
             break;
         }
+    }
+    false
+}
+
+/// Detects `%%PLACEHOLDER%%` template tokens (e.g. Swagger/http4k `%%URL%%` placeholders).
+fn has_double_percent_placeholder(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(open) = rest.find("%%") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("%%") else {
+            return false;
+        };
+        let inner = &after[..close];
+        if !inner.is_empty()
+            && inner.len() <= 48
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && inner.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            return true;
+        }
+        rest = &after[close + 2..];
     }
     false
 }

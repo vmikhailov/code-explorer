@@ -43,6 +43,10 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [forceLoad, setForceLoad] = useState(false);
+  const [serverTypeFilters, setServerTypeFilters] = useState<{ hiddenTypes: string[]; groupedTypes: string[] }>({
+    hiddenTypes: [],
+    groupedTypes: [],
+  });
 
   useEffect(() => {
     setForceLoad(false);
@@ -69,7 +73,7 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
       const baseQuery = `${currentBase}/api/view?view=project-map&scope=${encodeURIComponent(project ?? '')}`;
-      fetch(appendGraphLimitParams(baseQuery, graphLimits, forceLoad))
+      fetch(appendGraphLimitParams(baseQuery, graphLimits, forceLoad, serverTypeFilters))
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
           return (await res.json()) as GraphData;
@@ -105,6 +109,7 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
     graphLimits.maxNodes,
     graphLimits.maxEdges,
     forceLoad,
+    serverTypeFilters,
   ]);
 
   const model: ProjectMapModel = useMemo(() => parseProjectMapGraph(graph), [graph]);
@@ -246,6 +251,7 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
       onSelectScope={onProjectChange}
       onOpenNodeGrid={onOpenNodeGrid}
       onForceLoad={() => setForceLoad(true)}
+      onTypeFiltersChange={setServerTypeFilters}
     />
   );
 };

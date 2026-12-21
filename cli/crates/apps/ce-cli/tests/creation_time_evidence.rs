@@ -228,7 +228,7 @@ app.post("/api/charge", (req, res) => res.json({ ok: true }));
             "sourceId": "billing",
             "targetId": ext_name,
             "edgeKind": "SERVICE_CALL",
-            "format": "json"
+            "format": "yaml"
         }),
     );
     assert!(
@@ -237,7 +237,7 @@ app.post("/api/charge", (req, res) => res.json({ ok: true }));
         mcp_edge
     );
     let ce_server::ContentBlock::Text { text } = &mcp_edge.content[0];
-    let parsed_mcp: Value = serde_json::from_str(text).expect("valid MCP JSON");
+    let parsed_mcp: Value = serde_yaml::from_str(text).expect("valid MCP YAML");
     assert_eq!(parsed_mcp["confidence"], "recorded");
     assert!(parsed_mcp["evidenceCount"].as_u64().unwrap_or(0) >= 2);
 

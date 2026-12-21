@@ -294,7 +294,7 @@ impl CodeExplorerDispatcher {
             };
         }
 
-        let fmt = parse_format(raw_format);
+        let fmt = OutputFormat::Yaml;
         if is_class_map {
             return match svc.build_class_map_view(project_filter) {
                 Ok(val) => format_analysis(&val, fmt),
@@ -1059,7 +1059,8 @@ impl CodeExplorerDispatcher {
         };
         let (_, store) = require_store!(self, args);
         let limit = usize_arg(args, "limit", 50, 1, 200);
-        let as_json = str_arg(args, "format").is_some_and(|f| f.eq_ignore_ascii_case("json"));
+        let as_yaml = str_arg(args, "format")
+            .is_some_and(|f| f.eq_ignore_ascii_case("yaml") || f.eq_ignore_ascii_case("yml"));
 
         match mode.to_ascii_lowercase().as_str() {
             "edge" => {
@@ -1082,11 +1083,8 @@ impl CodeExplorerDispatcher {
                     limit,
                 ) {
                     Ok(report) => {
-                        if as_json {
-                            match serde_json::to_string_pretty(&report) {
-                                Ok(s) => CallToolResult::text(s),
-                                Err(e) => CallToolResult::error(e.to_string()),
-                            }
+                        if as_yaml {
+                            format_yaml(&report)
                         } else {
                             CallToolResult::text(ce_analysis::format_edge_evidence_text(&report))
                         }
@@ -1108,11 +1106,8 @@ impl CodeExplorerDispatcher {
                     limit,
                 ) {
                     Ok(report) => {
-                        if as_json {
-                            match serde_json::to_string_pretty(&report) {
-                                Ok(s) => CallToolResult::text(s),
-                                Err(e) => CallToolResult::error(e.to_string()),
-                            }
+                        if as_yaml {
+                            format_yaml(&report)
                         } else {
                             CallToolResult::text(ce_analysis::format_node_evidence_text(&report))
                         }
@@ -1130,11 +1125,8 @@ impl CodeExplorerDispatcher {
                 let service = str_arg(args, "service").or_else(|| str_arg(args, "sourceId"));
                 match ce_analysis::get_database_evidence(&store, db_id, service, limit) {
                     Ok(report) => {
-                        if as_json {
-                            match serde_json::to_string_pretty(&report) {
-                                Ok(s) => CallToolResult::text(s),
-                                Err(e) => CallToolResult::error(e.to_string()),
-                            }
+                        if as_yaml {
+                            format_yaml(&report)
                         } else {
                             CallToolResult::text(ce_analysis::format_database_evidence_text(&report))
                         }
@@ -1148,6 +1140,132 @@ impl CodeExplorerDispatcher {
                 "Unsupported mode '{other}'. Expected: 'edge', 'node', or 'database'."
             )),
         }
+    }
+
+    fn handle_run_architecture_xray(&self, args: &Value) -> CallToolResult {
+        let (paths, store) = require_store!(self, args);
+        let limit = usize_arg(args, "limit", 10, 1, 50);
+        let emit_gates = bool_arg(args, "emitGates", false);
+
+        let svc = AnalysisService::new(&store);
+        let opts = ce_analysis::xray::XrayOptions {
+            limit_per_section: limit,
+        };
+        let report = match svc.run_xray(&opts) {
+            Ok(r) => r,
+            Err(e) => return CallToolResult::error(format!("X-Ray analysis failed: {e}")),
+        };
+
+        if emit_gates {
+            let gates = report.discovered_gates();
+            let ce_dir = ce_storage::resolve_ce_data_dir(&paths.root);
+            let out_dir = ce_dir.join("gates").join("discovered");
+            if let Err(e) = std::fs::create_dir_all(&out_dir) {
+                return CallToolResult::error(format!(
+                    "Failed to create {}: {e}",
+                    out_dir.display()
+                ));
+            }
+            for spec in &gates {
+                let fname = format!("{}.yaml", spec.id.to_ascii_lowercase());
+                let dest = out_dir.join(fname);
+                let baseline_file = format!("baselines/{}.json", spec.id);
+                let indented_query = spec
+                    .query
+                    .lines()
+                    .map(|l| format!("  {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let yaml = format!(
+                    "id: {id}\ncategory: Architectural\nplatform: agnostic\nscope: Module\ndimension: {dim}\nname: {name:?}\nseverity: Error\ndescription: {desc:?}\nremediation: {rem:?}\ntarget: {target:?}\nmessage: {msg:?}\nthresholds:\n  warning: 1\n  error: 1\nquery: |\n{indented_query}\nratchet:\n  enabled: true\n  baseline: {baseline_file}\n",
+                    id = spec.id,
+                    dim = spec.dimension,
+                    name = spec.name,
+                    desc = spec.description,
+                    rem = spec.remediation,
+                    target = spec.target,
+                    msg = spec.message,
+                );
+                if let Err(e) = std::fs::write(&dest, yaml) {
+                    return CallToolResult::error(format!(
+                        "Failed to write {}: {e}",
+                        dest.display()
+                    ));
+                }
+            }
+        }
+
+        format_yaml(&report)
+    }
+
+    fn handle_diagnose_workspace(&self, args: &Value) -> CallToolResult {
+        let (paths, store) = require_store!(self, args);
+        let issues_only = bool_arg(args, "issuesOnly", false);
+        let gaps_only = bool_arg(args, "gapsOnly", false);
+
+        let mut report = Map::new();
+        report.insert("workspace".into(), json!(paths.root.display().to_string()));
+        report.insert("db_path".into(), json!(paths.db_path.display().to_string()));
+
+        if !issues_only && !gaps_only {
+            match store.get_graph_counts() {
+                Ok((total_nodes, total_edges)) => {
+                    report.insert("total_nodes".into(), json!(total_nodes));
+                    report.insert("total_edges".into(), json!(total_edges));
+                }
+                Err(e) => return CallToolResult::error(e.to_string()),
+            }
+        }
+
+        if !gaps_only {
+            let empty_params = BTreeMap::new();
+            let total_issues_count = store
+                .execute_cypher("MATCH (i:ScanIssue) RETURN count(i)", &empty_params)
+                .ok()
+                .and_then(|r| {
+                    r.rows
+                        .first()
+                        .and_then(|row| row.first())
+                        .and_then(Value::as_u64)
+                })
+                .unwrap_or(0) as usize;
+
+            let scan_issues: Vec<Value> = if total_issues_count > 0 {
+                store
+                    .execute_cypher(
+                        "MATCH (i:ScanIssue) OPTIONAL MATCH (f:File)-[:CONTAINS]->(i) RETURN coalesce(i.path, i.file_path, ''), coalesce(i.severity, 'warning'), coalesce(f.language, ''), coalesce(i.message, ''), coalesce(i.line, 0) ORDER BY coalesce(i.path, i.file_path, ''), coalesce(i.line, 0) LIMIT 100",
+                        &empty_params,
+                    )
+                    .map(|r| r.rows)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| {
+                        json!({
+                            "path": r.first().and_then(Value::as_str).unwrap_or(""),
+                            "severity": r.get(1).and_then(Value::as_str).unwrap_or("warning"),
+                            "language": r.get(2).and_then(Value::as_str).unwrap_or(""),
+                            "message": r.get(3).and_then(Value::as_str).unwrap_or(""),
+                            "line": r.get(4).and_then(Value::as_i64).unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            report.insert(
+                "scan_issues_count".into(),
+                json!(total_issues_count.max(scan_issues.len())),
+            );
+            report.insert("scan_issues".into(), json!(scan_issues));
+        }
+
+        if !issues_only {
+            let unindexed_exts = ce_indexing::scan_unindexed_extensions(&paths.root, &self.registry);
+            report.insert("unindexed_extensions".into(), json!(unindexed_exts));
+        }
+
+        format_yaml(&Value::Object(report))
     }
 }
 
@@ -1177,6 +1295,8 @@ impl ToolDispatcher for CodeExplorerDispatcher {
             "get_workspace_clusters" => self.handle_get_workspace_clusters(args),
             "manage_service_blueprint" => self.handle_manage_service_blueprint(args),
             "get_evidence" => self.handle_get_evidence(args),
+            "run_architecture_xray" => self.handle_run_architecture_xray(args),
+            "diagnose_workspace" => self.handle_diagnose_workspace(args),
             _ => CallToolResult::error(format!("Unknown tool: {name}")),
         }
     }
@@ -1198,13 +1318,6 @@ fn usize_arg(args: &Value, key: &str, default: usize, min: usize, max: usize) ->
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(min, max))
         .unwrap_or(default)
-}
-
-fn parse_format(s: Option<&str>) -> OutputFormat {
-    match s {
-        Some(v) => OutputFormat::parse(v),
-        None => OutputFormat::Yaml,
-    }
 }
 
 fn format_analysis<T: Serialize>(value: &T, format: OutputFormat) -> CallToolResult {

@@ -219,7 +219,22 @@ fn ce_query_outputs_yaml_by_default() {
     );
     assert_eq!(code, 0, "stderr: {err}");
     assert!(out.contains("YamlFormatTest"), "{out}");
-    assert!(out.contains("name:"), "{out}");
+    assert!(out.contains("NAME"), "{out}");
+
+    let (y_code, y_out, y_err) = run_ce(
+        &[
+            "query",
+            "MATCH (w:Workspace) RETURN w.name AS name",
+            "--format",
+            "yaml",
+            "-d",
+            &dir,
+        ],
+        None,
+    );
+    assert_eq!(y_code, 0, "stderr: {y_err}");
+    assert!(y_out.contains("YamlFormatTest"), "{y_out}");
+    assert!(y_out.contains("name:"), "{y_out}");
 }
 
 #[test]

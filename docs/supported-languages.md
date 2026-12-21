@@ -1,8 +1,8 @@
 # Supported Languages & Formats Registry
 
-CodeExplorer v2 (`ce`) ships **90 registered file parsers** and **46 project/manifest parsers** organized across **26 modular `ce-parser-*` platform crates** (`ce-parser-dotnet`, `ce-parser-jvm`, `ce-parser-js`, `ce-parser-python`, `ce-parser-go`, `ce-parser-rust`, `ce-parser-cpp`, `ce-parser-apple`, `ce-parser-beam`, `ce-parser-php`, `ce-parser-ruby`, `ce-parser-dart`, `ce-parser-lua`, `ce-parser-perl`, `ce-parser-haskell`, `ce-parser-ocaml`, `ce-parser-zig`, `ce-parser-abap`, `ce-parser-cobol`, `ce-parser-coldfusion`, `ce-parser-scientific`, `ce-parser-enterprise`, `ce-parser-web3`, `ce-parser-hdl`, `ce-parser-common`, `ce-parser-infra`), backed by pre-resolved `u16` Tree-sitter CST kind tables and pure-Rust UAST/YAML/DSL extractors.
+CodeExplorer v2 (`ce`) ships **91 registered file parsers** and **46 project/manifest parsers** organized across **26 modular `ce-parser-*` platform crates** (`ce-parser-dotnet`, `ce-parser-jvm`, `ce-parser-js`, `ce-parser-python`, `ce-parser-go`, `ce-parser-rust`, `ce-parser-cpp`, `ce-parser-apple`, `ce-parser-beam`, `ce-parser-php`, `ce-parser-ruby`, `ce-parser-dart`, `ce-parser-lua`, `ce-parser-perl`, `ce-parser-haskell`, `ce-parser-ocaml`, `ce-parser-zig`, `ce-parser-abap`, `ce-parser-cobol`, `ce-parser-coldfusion`, `ce-parser-scientific`, `ce-parser-enterprise`, `ce-parser-web3`, `ce-parser-hdl`, `ce-parser-common`, `ce-parser-infra`), backed by pre-resolved `u16` Tree-sitter CST kind tables and pure-Rust UAST/YAML/DSL extractors.
 
-Verified against a **912-repository** real-world open-source benchmark suite (`912 / 912` passing, `0` crashes, `0` timeouts).
+Verified against a **955-repository** real-world open-source benchmark suite across 57 categories (`0` reproducible crashes).
 
 ---
 
@@ -12,7 +12,7 @@ Verified against a **912-repository** real-world open-source benchmark suite (`9
 |---:|---|---|---|---|---|
 | 1 | **ABAP / ABAP Objects** | `.abap` (`.clas.abap`, `.intf.abap`, `.prog.abap`, `.fugr.abap`) | Pure Rust | `.abapgit.xml` | `Type`, `Function`, `EntryPoint`, `Table` (OpenSQL), `ExternalService`, `InheritsFrom`, `Calls` |
 | 2 | **Salesforce Apex** | `.cls`, `.trigger` | Pure Rust | `sfdx-project.json` | `Type`, `Function`, `Endpoint` (`@RestResource`/`@Http*`), `EntryPoint` (triggers), `Table` (SOQL/DML), `ExternalService`, `Topic` (`EventBus`) |
-| 3 | **C#** | `.cs` | `tree-sitter-c-sharp` | `.csproj`, `.dcproj`, `.shproj`, `.projitems`, `.njsproj`, `.sln`, `.slnx` | `Type`, `Function`, `Member`, `Endpoint`, `Table`, `Query`, `Topic`, `ExternalService`, `Job`, `EntryPoint` |
+| 3 | **C#** | `.cs` | `tree-sitter-c-sharp` | `.csproj`, `.sqlproj`, `.proj`, `.dcproj`, `.shproj`, `.projitems`, `.njsproj`, `.sln`, `.slnx` | `Type`, `Function`, `Member`, `Endpoint`, `Table`, `Query`, `Topic`, `ExternalService`, `Job`, `EntryPoint` |
 | 4 | **Razor / Blazor / ASP.NET & Classic ASP** | `.razor`, `.cshtml`, `.aspx`, `.ascx`, `.asmx`, `.asax`, `.ashx`, `.svc`, `.asp` | Razor/ASP + `tree-sitter-c-sharp` (`@code`) | `.csproj` | `Type`, `Endpoint` (`@page`, SOAP `.asmx`/`.svc`, `.ashx`), `EntryPoint` (`Global.asax`), `Function`, `Renders`, `DependsOn` (`@inject`/`CodeBehind`/`#include`), `InheritsFrom` |
 | 5 | **XAML / Avalonia AXAML** | `.xaml`, `.axaml` | Pure Rust | `.csproj` | `Type` (`x:Class`), `Renders`, `Calls` (events/`Command`), `DependsOn` (`x:DataType`, `clr-namespace`) |
 | 6 | **T4 Text Templates** | `.tt`, `.t4`, `.ttinclude` | Pure Rust + `tree-sitter-c-sharp` (`<#+ ... #>`) | `.csproj` | `Function`, `Member` (template parameters), `DependsOn` (`assembly`/`import`/`include`) |
@@ -67,7 +67,7 @@ Verified against a **912-repository** real-world open-source benchmark suite (`9
 | 41 | **F#** | `.fs`, `.fsi`, `.fsx` | `arborium-fsharp` | `.fsproj`, `.sln`, `.slnx` | `Type`, `Function`, `EntryPoint`, `Endpoint` (Giraffe/Saturn), `ExternalService`, `InheritsFrom` |
 | 42 | **Haskell** | `.hs` | `arborium-haskell` | `*.cabal`, `package.yaml` | `Type`, `Function`, `EntryPoint`, `ExternalService`, `DependsOn` |
 | 43 | **OCaml** | `.ml`, `.mli` | `arborium-ocaml` | `dune-project`, `dune` | `Type`, `Function`, `ExternalService`, `DependsOn` |
-| 44 | **Scala** | `.scala`, `.sc` | `tree-sitter-scala` | `build.sbt` | `Type`, `Function`, `Endpoint`, `InheritsFrom`, `Calls` |
+| 44 | **Scala** | `.scala`, `.sc` | `tree-sitter-scala` | `*.sbt` (`build.sbt`, `plugins.sbt`, `version.sbt`) | `Type`, `Function`, `Endpoint`, `InheritsFrom`, `Calls` |
 
 ---
 
@@ -77,16 +77,16 @@ All 6 template parsers extract template inheritance/includes (`DependsOn`), macr
 
 | # | Template Engine | Extensions / Path Matchers | Parser Engine | Key Graph Entities |
 |---:|---|---|---|---|
-| 45 | **Jinja2 / Django Templates** | `.j2`, `.jinja`, `.jinja2`, `templates/**/*.html` | Pure Rust + TS splice | `Function` (`macro`), `ExternalService` (forms/HTMX/`url_for`), `DependsOn` (`extends`/`include`) |
+| 45 | **Jinja2 / Django / Liquid / Tera / Mako** | `.j2`, `.jinja`, `.jinja2`, `.liquid`, `.tera`, `.mako`, `templates/**/*.html` | Pure Rust + TS splice | `Function` (`macro`), `ExternalService` (forms/HTMX/`url_for`), `DependsOn` (`extends`/`include`) |
 | 46 | **Laravel Blade** | `*.blade.php` | Pure Rust + PHP/TS splice | `Function` (`@section`), `ExternalService` (forms/HTMX/`route`), `DependsOn` (`@extends`/`@include`) |
 | 47 | **Symfony Twig** | `.twig` | Pure Rust + TS splice | `Function` (`macro`), `ExternalService` (forms/HTMX/`path`), `DependsOn` (`extends`/`include`) |
-| 48 | **Ruby ERB** | `.erb`, `.rhtml` | Pure Rust + Ruby/TS splice | `ExternalService` (forms/HTMX), `DependsOn` (`render partial`), inline Ruby calls |
+| 48 | **Ruby ERB / Elixir EEx & HEEx** | `.erb`, `.rhtml`, `.eex`, `.heex`, `.leex` | Pure Rust + Ruby/TS splice | `ExternalService` (forms/HTMX), `DependsOn` (`render partial`), inline host calls |
 | 49 | **Go HTML Templates** | `.tmpl`, `.gohtml`, `.gotmpl` | Pure Rust + TS splice | `Function` (`define`), `ExternalService` (forms/HTMX), `DependsOn` (`template`) |
-| 50 | **Handlebars / Mustache / EJS / Nunjucks** | `.hbs`, `.handlebars`, `.mustache`, `.ejs`, `.njk` | Pure Rust + TS splice | `Function` (macros/blocks), `ExternalService` (forms/HTMX), `DependsOn` (partials/includes) |
+| 50 | **Handlebars / Mustache / EJS / Nunjucks / Eta** | `.hbs`, `.handlebars`, `.mustache`, `.ejs`, `.njk`, `.eta` | Pure Rust + TS splice | `Function` (macros/blocks), `ExternalService` (forms/HTMX), `DependsOn` (partials/includes) |
 
 ---
 
-## 5. Infrastructure, Proxies, CI/CD, Contracts, Query Languages, Notebooks & Config (40 file parsers)
+## 5. Infrastructure, Proxies, CI/CD, Contracts, Query Languages, Notebooks & Config (41 file parsers)
 
 | # | Format / Language | Extensions / Path Matchers | Parser Engine | Key Graph Entities |
 |---:|---|---|---|---|
@@ -110,7 +110,7 @@ All 6 template parsers extract template inheritance/includes (`DependsOn`), macr
 | 68 | **GraphQL SDL** | `.graphql`, `.gql`, `.graphqls` | `tree-sitter-graphql` | `Type`, `ContractDeclaration` (`graphql`) |
 | 69 | **OpenAPI / Swagger / AsyncAPI** | `openapi.*`, `swagger.*`, `asyncapi.*` | `serde_yaml` | `ContractDeclaration`, `Topic`, `Type` |
 | 70 | **Prisma Schema** | `.prisma` | Pure Rust | `Database`, `Table` (`@@map`), `Member`, `Type`, `DependsOn` |
-| 71 | **SQL & Procedural SQL (PL/SQL, T-SQL, PL/pgSQL)** | `.sql`, `.ddl`, `.dml`, `.pks`, `.pkb`, `.pls`, `.plsql`, `.prc`, `.fnc`, `.trg`, `.vw` | Pure Rust SQL/PL-SQL | `Type` (packages), `Function` (procedures/functions/triggers), `Table`, `Query`, `ReadsFrom`/`WritesTo` |
+| 71 | **SQL, Procedural SQL, SQLDelight & SurrealQL** | `.sql`, `.ddl`, `.dml`, `.sq`, `.pgsql`, `.psql`, `.mysql`, `.pks`, `.pkb`, `.pls`, `.plsql`, `.prc`, `.fnc`, `.trg`, `.vw`, `.tps`, `.tpb`, `.sqm`, `.surql` | Pure Rust SQL/PL-SQL | `Type` (packages), `Function` (procedures/functions/triggers), `Table`, `Query`, `ReadsFrom`/`WritesTo` |
 | 72 | **OpenCypher** | `.cypher` | Native `cypher-sql` AST | `Query` (`cypher` — operations, node labels, relationship types, `$parameters`) |
 | 73 | **KQL (Kusto Query Language)** | `.kql` | Pure Rust | `Query` (`kql`), `Table`, `ReadsFrom` |
 | 74 | **Gherkin / BDD** | `.feature` | Pure Rust | `Type` (`Feature`), `Function` (`Scenario`/`Scenario Outline`/`Background`), tags (`is_test`) |
@@ -119,17 +119,18 @@ All 6 template parsers extract template inheritance/includes (`DependsOn`), macr
 | 77 | **Nix** | `.nix` | `tree-sitter-nix` | `Function`, `Type`, `DependsOn` |
 | 78 | **CMake** | `CMakeLists.txt`, `.cmake` | `tree-sitter-cmake` | `Function`, `DependsOn` |
 | 79 | **Make** | `Makefile`, `.mk`, `.mak` | `tree-sitter-make` | `Function` (targets), `DependsOn` |
-| 80 | **Bazel / Starlark** | `BUILD`, `BUILD.bazel`, `WORKSPACE`, `MODULE.bazel`, `BUCK`, `.bzl`, `.bazel`, `.star` | `tree-sitter-starlark` | `Project`, `Package`, `Function`, `DependsOn` |
+| 80 | **Bazel / Starlark** | `BUILD`, `BUILD.bazel`, `WORKSPACE`, `MODULE.bazel`, `BUCK`, `.bzl`, `.bazel`, `.bzlmod`, `.star` | `tree-sitter-starlark` | `Project`, `Package`, `Function`, `DependsOn` |
 | 81 | **OPA Rego** | `.rego` | `arborium-rego` | `Policy`, `Function` (rules), `DependsOn` |
-| 82 | **Shell / Scripts** | `.sh`, `.bash`, `.zsh`, `.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd` | `tree-sitter-bash` / `powershell` | `Function`, `Calls` |
+| 82 | **Shell / Scripts** | `.sh`, `.bash`, `.zsh`, `.fish`, `.bats`, `.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd` | `tree-sitter-bash` / `powershell` + Pure Rust (Fish/Batch) | `Function`, `Calls`, `DependsOn` |
 | 83 | **Android Manifest / XML** | `AndroidManifest.xml`, Android XML | Pure Rust | `EntryPoint`, `Endpoint`, `Type` |
-| 84 | **Markdown** | `.md`, `.mdx` | Pure Rust | `File`, headings & links |
-| 85 | **DotEnv** | `.env`, `.env.*` | Pure Rust | `Member` (env keys & service URL bindings) |
-| 86 | **Properties / INI / Conf** | `.properties`, `.ini`, `.cfg`, `.cnf`, `.conf` | Pure Rust | Structured config keys, `Database`/`Cache`/service URL bindings |
-| 87 | **JSON / JSONC / Web Manifest** | `.json`, `.jsonc`, `.webmanifest` | Pure Rust | Structured config keys, service/endpoint bindings |
-| 88 | **TOML** | `.toml` | Pure Rust | Structured config keys & manifest tables |
-| 89 | **YAML** | `.yaml`, `.yml` | `serde_yaml` | Structured config keys & deployment manifests |
-| 90 | **XML** | `.xml`, `.config`, `.resx` | Pure Rust | Structural XML nodes, `.config`/Spring/web descriptors |
+| 84 | **Android AIDL (IPC Contracts)** | `.aidl` | Pure Rust | `Type` (interfaces/parcelables/enums/unions), `Function` (IPC methods), `DependsOn` |
+| 85 | **Markdown** | `.md`, `.mdx` | Pure Rust | `File`, headings & links |
+| 86 | **DotEnv** | `.env`, `.env.*` | Pure Rust | `Member` (env keys & service URL bindings) |
+| 87 | **Properties / INI / Conf** | `.properties`, `.ini`, `.cfg`, `.cnf`, `.conf` | Pure Rust | Structured config keys, `Database`/`Cache`/service URL bindings |
+| 88 | **JSON / JSONC / Web Manifest** | `.json`, `.jsonc`, `.webmanifest` | Pure Rust | Structured config keys, service/endpoint bindings |
+| 89 | **TOML** | `.toml` | Pure Rust | Structured config keys & manifest tables |
+| 90 | **YAML** | `.yaml`, `.yml` | `serde_yaml` | Structured config keys & deployment manifests |
+| 91 | **XML** | `.xml`, `.config`, `.resx` | Pure Rust | Structural XML nodes, `.config`/Spring/web descriptors |
 
 ---
 
@@ -149,9 +150,9 @@ All 6 template parsers extract template inheritance/includes (`DependsOn`), macr
 
 In addition to Layer 3 source parsers, `ce-indexing` discovers workspace projects, workloads, and package dependencies from **46 project parsers**:
 
-- **.NET (2)**: `.csproj`, `.fsproj`, `.vbproj`, `.dcproj`, `.shproj`, `.projitems`, `.njsproj`, `Directory.Build.props`, `Directory.Packages.props`, `packages.config`, `.sln`, `.slnx` (`dotnet.csproj`, `dotnet.sln`)
+- **.NET (2)**: `.csproj`, `.fsproj`, `.vbproj`, `.sqlproj`, `.proj` (MSBuild Traversal aggregator), `.dcproj`, `.shproj`, `.projitems`, `.njsproj`, `Directory.Build.props`, `Directory.Packages.props`, `packages.config`, `.sln`, `.slnx` (`dotnet.csproj`, `dotnet.sln`)
 - **JavaScript / TypeScript / Cloudflare (6)**: `package.json` / `pnpm-workspace.yaml`, `tsconfig.json`, `project.json` (Nx), `wrangler.toml` / `wrangler.jsonc` / `wrangler.json`, `deno.json` / `deno.jsonc`, `rush.json`
-- **JVM (4)**: `pom.xml`, `build.gradle`, `build.gradle.kts`, `build.sbt`, `deps.edn` / `project.clj`
+- **JVM (4)**: `pom.xml`, `build.gradle`, `build.gradle.kts`, `*.sbt` (`build.sbt`, `plugins.sbt`, `version.sbt`), `deps.edn` / `project.clj`
 - **C / C++ (5)**: `CMakeLists.txt`, `*.vcxproj`, `meson.build`, `vcpkg.json`, `conanfile.txt` / `conanfile.py`
 - **Python (2)**: `pyproject.toml` / `requirements.txt` / `setup.py`, `environment.yml` / `environment.yaml` (Conda)
 - **Rust / Go / Zig (3)**: `Cargo.toml`, `go.mod` / `go.work`, `build.zig.zon`

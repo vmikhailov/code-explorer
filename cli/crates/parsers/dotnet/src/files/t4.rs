@@ -70,63 +70,46 @@ impl FileParser for T4Parser {
             search = abs_end;
         }
 
-        // 2. Splice `<#+ ... #>` C# class-feature blocks into the parent arena.
-        const PREFIX: &str = "class __T4Host__ {\n";
-        let mut blk_search = 0usize;
-        while let Some(rel_start) = source[blk_search..].find("<#+") {
-            let block_start = blk_search + rel_start + 3;
-            let Some(rel_end) = source[block_start..].find("#>") else {
-                break;
-            };
-            let block_end = block_start + rel_end;
-            blk_search = block_end + 2;
-
-            let Some(block_src) = source.get(block_start..block_end) else {
-                continue;
-            };
-            if block_src.trim().is_empty() {
-                continue;
-            }
-            let mut wrapped = String::with_capacity(PREFIX.len() + block_src.len() + 3);
+        // 2. Splice all `<#+ ... #>` C# class-feature blocks into a single byte-preserving
+        //    buffer so multi-block methods (`<#+ void F() { #> text <#+ if (x) { #> ... <#+ } #>`)
+        //    parse as cohesive C# with exact 1:1 byte/line offsets.
+        if let Some(combined_body) = build_combined_t4_class_feature_buffer(source) {
+            const PREFIX: &str = "class __T4Host__ {\n";
+            let mut wrapped = String::with_capacity(PREFIX.len() + combined_body.len() + 3);
             wrapped.push_str(PREFIX);
-            wrapped.push_str(block_src);
+            wrapped.push_str(&combined_body);
             wrapped.push_str("\n}\n");
 
-            let Some(child_ctx) = ctx.child_embedded(&wrapped) else {
-                continue;
-            };
-            let parsed = if let Some(reg) = ctx.registry
-                && let Some(cs_parser) = reg.get_file_parser(csharp::ID)
-            {
-                cs_parser.parse_to_uast(&child_ctx)
-            } else {
-                csharp::CSharpParser.parse_to_uast(&child_ctx)
-            };
-
-            if let Ok((child_arena, child_root)) = parsed {
-                let line_base = source.as_bytes()[..block_start]
-                    .iter()
-                    .filter(|&&b| b == b'\n')
-                    .count() as u32;
-                let max_wrapped = PREFIX.len() + block_src.len();
-                if let Some(doc) = child_arena.get(child_root)
-                    && let NodePayload::Document { children } = &doc.payload
+            if let Some(child_ctx) = ctx.child_embedded(&wrapped) {
+                let parsed = if let Some(reg) = ctx.registry
+                    && let Some(cs_parser) = reg.get_file_parser(csharp::ID)
                 {
-                    for &cid in child_arena.children_of(*children) {
-                        if let Some(tn) = child_arena.get(cid)
-                            && let NodePayload::TypeDeclaration { members, .. } = &tn.payload
-                        {
-                            for &m in child_arena.children_of(*members) {
-                                let spliced = arena.splice_from_window(
-                                    &child_arena,
-                                    m,
-                                    PREFIX.len(),
-                                    max_wrapped,
-                                    block_start,
-                                    1,
-                                    line_base,
-                                );
-                                top_kids.push(spliced);
+                    cs_parser.parse_to_uast(&child_ctx)
+                } else {
+                    csharp::CSharpParser.parse_to_uast(&child_ctx)
+                };
+
+                if let Ok((child_arena, child_root)) = parsed {
+                    let max_wrapped = PREFIX.len() + combined_body.len();
+                    if let Some(doc) = child_arena.get(child_root)
+                        && let NodePayload::Document { children } = &doc.payload
+                    {
+                        for &cid in child_arena.children_of(*children) {
+                            if let Some(tn) = child_arena.get(cid)
+                                && let NodePayload::TypeDeclaration { members, .. } = &tn.payload
+                            {
+                                for &m in child_arena.children_of(*members) {
+                                    let spliced = arena.splice_from_window(
+                                        &child_arena,
+                                        m,
+                                        PREFIX.len(),
+                                        max_wrapped,
+                                        0,
+                                        1,
+                                        0,
+                                    );
+                                    top_kids.push(spliced);
+                                }
                             }
                         }
                     }
@@ -148,6 +131,37 @@ impl FileParser for T4Parser {
         arena.root = Some(root);
         Ok((arena, root))
     }
+}
+
+fn build_combined_t4_class_feature_buffer(source: &str) -> Option<String> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut search = 0usize;
+    while let Some(rel_start) = source[search..].find("<#+") {
+        let block_start = search + rel_start + 3;
+        let Some(rel_end) = source[block_start..].find("#>") else {
+            break;
+        };
+        let block_end = block_start + rel_end;
+        if source
+            .get(block_start..block_end)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            ranges.push((block_start, block_end));
+        }
+        search = block_end + 2;
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    let last_end = ranges.last().map(|&(_, e)| e)?;
+    let mut buf: Vec<u8> = source.as_bytes()[..last_end]
+        .iter()
+        .map(|&b| if b == b'\n' || b == b'\r' { b } else { b' ' })
+        .collect();
+    for (s, e) in ranges {
+        buf[s..e].copy_from_slice(&source.as_bytes()[s..e]);
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn lower_t4_directive(
@@ -330,5 +344,32 @@ mod tests {
         assert_eq!(members, vec!["NamespaceName"]);
         assert_eq!(funcs, vec!["FormatName"]);
         assert_eq!(props, vec![("t4:output_extension".to_owned(), ".cs".to_owned())]);
+    }
+
+    #[test]
+    fn splices_multi_block_t4_class_feature_method_without_syntax_errors() {
+        let src = r#"
+<#+
+void GenerateHint(string hint, string useInstead = null)
+{
+#>
+    /// <summary>
+<#+ if (useInstead != null) { #>
+    /// Deprecated: <#= useInstead #>
+<#+ } else { #>
+    /// Active: <#= hint #>
+<#+ } #>
+    /// </summary>
+<#+
+}
+#>
+"#;
+        let ctx = ParseContext::new("Hints.tt", src);
+        let (arena, _root) = T4Parser.parse_to_uast(&ctx).expect("parse multi-block t4");
+        assert!(
+            arena.syntax_errors.is_empty(),
+            "multi-block T4 class-feature method must not emit syntax errors, got {:?}",
+            arena.syntax_errors
+        );
     }
 }

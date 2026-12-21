@@ -90,7 +90,7 @@ pub fn cmd_xray(
     }
 
     match format {
-        XrayOutputFormat::Markdown => {
+        XrayOutputFormat::Text | XrayOutputFormat::Markdown => {
             print!("{}", format_xray_markdown(&report));
         }
         XrayOutputFormat::Json => {

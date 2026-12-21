@@ -157,6 +157,7 @@ export interface UniversalGraphMapProps {
   onSelectScope?: (scopeName: string) => void;
   onOpenNodeGrid?: () => void;
   onForceLoad?: () => void;
+  onTypeFiltersChange?: (filters: { hiddenTypes: string[]; groupedTypes: string[] }) => void;
 }
 
 const DEFAULT_ALLOWED_LAYOUTS: Array<{ id: DomainLayoutName; label: string }> = [
@@ -495,11 +496,15 @@ export function parseUniversalGraph(
       n.filePath || p.file_path || p.path || (filesList.length > 0 ? filesList[0].filePath : undefined);
     const primaryLineStart = n.lineStart || (p.start_line ? parseInt(p.start_line, 10) : undefined);
 
+    const isServerGroup = p.is_group === 'true';
     const detail: SelectedNodeDetail = {
       id: n.id,
       name: n.name || n.id,
       displayName: n.displayName || n.name || n.id,
       kind,
+      isGroup: isServerGroup ? true : undefined,
+      groupType: isServerGroup ? 'category' : undefined,
+      groupKind: isServerGroup ? kind : undefined,
       displayTag: p.sub_kind || badgeMeta.code,
       bgColor: p.color || p.bgColor || badgeMeta.bgColor,
       borderColor: p.borderColor || badgeMeta.borderColor,
@@ -725,6 +730,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     for (const id of candidateNodeIds) {
       if (nodeToGroupId.has(id)) continue;
       const d = parsedGraph.detailMap.get(id);
+      if (d?.isGroup) continue;
       if (d?.kind === kind) {
         memberIds.push(id);
       }
@@ -827,24 +833,29 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
       );
     }
 
+    const isServerGroup = Boolean(detail.isGroup);
+    const serverMemberCount = Number(detail.properties?.member_count || 0) || 0;
     const metricText = detail.fileCount && detail.fileCount > 1 ? `${detail.fileCount}f` : `${totalConnections}`;
     const badgeSvg = getNodeBadgeSvgDataUri(detail.kind, {
-      isGroup: false,
-      count: 0,
+      isGroup: isServerGroup,
+      count: serverMemberCount,
       contentMode: nodeContentMode,
       metricText,
     });
 
     vNodes.push({
       group: 'nodes',
+      classes: isServerGroup ? 'group-node' : undefined,
       data: {
         id,
         displayLabel: detail.displayName,
         name: detail.name,
         kind: detail.kind,
+        isGroup: isServerGroup ? 'true' : undefined,
+        groupType: isServerGroup ? 'category' : undefined,
         echelonTier: effTier,
-        shape: badgeMeta.shape,
-        size: computedSize,
+        shape: isServerGroup ? 'round-hexagon' : badgeMeta.shape,
+        size: isServerGroup ? GROUP_NODE_SIZE : computedSize,
         bgColor: detail.bgColor,
         borderColor: detail.borderColor,
         badgeSvg,
@@ -1473,6 +1484,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   onSelectScope,
   onOpenNodeGrid,
   onForceLoad,
+  onTypeFiltersChange,
 }) => {
   const graphLimits = useGraphLimits();
   const [localForceRender, setLocalForceRender] = useState(false);
@@ -1630,6 +1642,28 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   useEffect(() => {
     writeStored(KEY_GROUPED_TYPES, JSON.stringify(Array.from(groupedTypes)));
   }, [groupedTypes, writeStored]);
+
+  // Propagate type hiding/grouping to server query when the graph is server-guarded or server-pre-grouped
+  const prevServerTypeFiltersKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!onTypeFiltersChange) return;
+    const isServerManaged =
+      graph?.metadata?.graphTooLarge === 'true' ||
+      Boolean(graph?.metadata?.serverGroupedTypes) ||
+      Boolean(graph?.metadata?.serverHiddenTypes);
+    const hiddenArr = Array.from(hiddenTypes).sort();
+    const groupedArr = Array.from(groupedTypes).sort();
+    const key = `${hiddenArr.join(',')}|${groupedArr.join(',')}`;
+    if (prevServerTypeFiltersKeyRef.current === '') {
+      prevServerTypeFiltersKeyRef.current = key;
+      return;
+    }
+    if (key === prevServerTypeFiltersKeyRef.current) return;
+    prevServerTypeFiltersKeyRef.current = key;
+    if (isServerManaged) {
+      onTypeFiltersChange({ hiddenTypes: hiddenArr, groupedTypes: groupedArr });
+    }
+  }, [hiddenTypes, groupedTypes, graph?.metadata?.graphTooLarge, graph?.metadata?.serverGroupedTypes, graph?.metadata?.serverHiddenTypes, onTypeFiltersChange]);
 
   useEffect(() => {
     writeStored(KEY_CUSTOM_GROUPS, JSON.stringify(customGroups));
@@ -2738,9 +2772,18 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
       setConcentricGuides(layoutResult.guides);
       setConcentricPositions(new Map(layoutResult.positions));
+      const legendNodes: GraphCyNodeDefinition[] = [
+        ...visibleNodes,
+        ...parsedGraph.allCyNodes.filter((n) => {
+          const nid = n.data.id as string;
+          const kind = String(n.data.kind ?? '');
+          const ech = effectiveOrbitTier(orbitConfig, kind, n.data.echelonTier ?? parsedGraph.echelonMap.get(nid) ?? 2);
+          return hiddenOrbitTiers.has(ech);
+        }),
+      ];
       setOrbitLegendItems(
         buildAllOrbitLegendItems(
-          parsedGraph.allCyNodes,
+          legendNodes,
           parsedGraph.echelonMap,
           layoutResult.populatedOrbits,
           orbitConfig,
@@ -2770,10 +2813,33 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         effectiveOrder,
         baseIconSize
       );
+      const orbitByFirstLevel = new Map(orbitConfig.orbits.map((o) => [o[0], o]));
+      for (const lane of res.populatedLanes) {
+        const entry = orbitByFirstLevel.get(lane.levelIndex);
+        if (entry && entry.length > 1) {
+          lane.title = orbitTitle(entry, customTitlesByTier);
+        }
+      }
+      for (const guide of res.lanes) {
+        const tierNum = Number(guide.id.replace('swimlane:', ''));
+        const entry = orbitByFirstLevel.get(tierNum);
+        if (entry && entry.length > 1) {
+          guide.title = orbitTitle(entry, customTitlesByTier);
+        }
+      }
       setSwimlaneGuides(res.lanes);
+      const swimlaneLegendNodes: GraphCyNodeDefinition[] = [
+        ...visibleNodes,
+        ...parsedGraph.allCyNodes.filter((n) => {
+          const nid = n.data.id as string;
+          const kind = String(n.data.kind ?? '');
+          const ech = effectiveOrbitTier(orbitConfig, kind, n.data.echelonTier ?? parsedGraph.echelonMap.get(nid) ?? 2);
+          return hiddenOrbitTiers.has(ech);
+        }),
+      ];
       setOrbitLegendItems(
         buildAllOrbitLegendItems(
-          parsedGraph.allCyNodes,
+          swimlaneLegendNodes,
           parsedGraph.echelonMap,
           res.populatedLanes.map((l) => ({
             levelIndex: l.levelIndex,

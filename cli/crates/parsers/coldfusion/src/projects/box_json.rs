@@ -199,7 +199,7 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     let source = ctx.source;
     let mut arena = UastArena::with_capacity(24);
     let mut props = Vec::new();
-    let mut app_name: Option<&str> = None;
+    let mut app_names: Vec<&str> = Vec::new();
 
     let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
     for (idx, raw_line) in body.split_inclusive('\n').enumerate() {
@@ -227,8 +227,10 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
                                 .trim()
                                 .trim_matches(['"', '\'']),
                         );
-                        if !clean.is_empty() {
-                            app_name = Some(clean);
+                        if !clean.is_empty()
+                            && !app_names.iter().any(|n| n.eq_ignore_ascii_case(clean))
+                        {
+                            app_names.push(clean);
                         }
                     }
                     let k = arena.intern_str(key);
@@ -245,13 +247,14 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
         }
     }
 
+    let resolved_name = resolve_application_name(&app_names, ctx.file_path);
     let is_test = cfc_extends_testbox(source);
     let role_hint = if is_test {
         ProjectRoleHint::TestSuite
     } else {
         ProjectRoleHint::Application
     };
-    let name_slice = arena.intern_str(app_name.unwrap_or("coldfusion-app"));
+    let name_slice = arena.intern_str(&resolved_name);
     let eco = arena.intern_str("coldfusion");
     let ptype = arena.intern_str("coldfusion");
     let doc_span = doc_span_for(source);
@@ -277,6 +280,51 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     arena.set_parents(children, doc);
     arena.root = Some(doc);
     Ok((arena, doc))
+}
+
+/// Resolves the canonical ColdFusion application name from collected `this.name` literals.
+///
+/// - Single `this.name` literal -> use it directly.
+/// - Multiple conditional `this.name` literals (e.g. `NSAProd` / `NSATest` / `NSAEnt`) ->
+///   extract their shared prefix when >= 3 chars (`NSA`), else prefer the parent folder name,
+///   else fall back to the first declared name.
+fn resolve_application_name(app_names: &[&str], manifest_path: &str) -> String {
+    if app_names.len() == 1 {
+        return app_names[0].to_owned();
+    }
+    if app_names.len() > 1 {
+        let first = app_names[0];
+        let mut prefix_bytes = first.len();
+        for other in &app_names[1..] {
+            let common = first
+                .bytes()
+                .zip(other.bytes())
+                .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+                .count();
+            prefix_bytes = prefix_bytes.min(common);
+        }
+        // Keep UTF-8 boundary and trim trailing separators.
+        while prefix_bytes > 0 && !first.is_char_boundary(prefix_bytes) {
+            prefix_bytes -= 1;
+        }
+        let shared = first[..prefix_bytes].trim_end_matches(['_', '-', ' ', '.']);
+        if shared.len() >= 3 {
+            return shared.to_owned();
+        }
+    }
+    if let Some(parent) = manifest_path
+        .replace('\\', "/")
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(""))
+        .filter(|s| !s.is_empty() && *s != ".")
+    {
+        return parent.to_owned();
+    }
+    app_names
+        .first()
+        .copied()
+        .unwrap_or("coldfusion-app")
+        .to_owned()
 }
 
 fn strip_app_version_suffix(raw: &str) -> &str {
@@ -516,5 +564,39 @@ mod tests {
             ),
             (ProjectRoleHint::Service, false)
         );
+    }
+
+    #[test]
+    fn conditional_application_cfc_names_resolve_shared_prefix_not_last_branch() {
+        let src = r#"
+<cfcomponent>
+  <cfscript>
+    if (findNoCase('prod', machineName)) {
+      this.name = "NSAProd v2.0";
+    } else if (findNoCase('test', machineName)) {
+      this.name = "NSATest v2.0";
+    } else {
+      this.name = "NSAEnt v2.0";
+    }
+    if (findNoCase('devprod', cgi.server_name)) {
+      this.name = "NSATest v2.0";
+    }
+  </cfscript>
+</cfcomponent>
+"#;
+        let (arena, _) = BoxJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("CF_apps_NSA/Application.cfc", src))
+            .expect("parse Application.cfc");
+        let proj_name = arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration { name, .. } => {
+                    Some(arena.slice_str(*name, src))
+                }
+                _ => None,
+            })
+            .expect("ProjectDeclaration");
+        assert_eq!(proj_name, "NSA");
     }
 }

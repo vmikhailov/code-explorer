@@ -3,6 +3,7 @@
 
 use crate::routes::ServerContext;
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
 
 /// Default visual node limit for graph-canvas projections (`0` = unlimited).
 pub const DEFAULT_MAX_RENDER_NODES: usize = 300;
@@ -154,6 +155,365 @@ pub fn apply_graph_size_guard(graph: Value, limits: Option<GraphSizeLimits>) -> 
     })
 }
 
+fn pluralize_category_kind(kind: &str) -> String {
+    match ce_ontology::NodeKind::from_label(kind) {
+        Some(ce_ontology::NodeKind::TestSuite) => "Tests".into(),
+        Some(ce_ontology::NodeKind::ExternalService) => "External".into(),
+        Some(ce_ontology::NodeKind::CliTool) => "CLI Tools".into(),
+        Some(ce_ontology::NodeKind::Library) => "Libraries".into(),
+        Some(ce_ontology::NodeKind::Type) => "Classes".into(),
+        _ if kind.eq_ignore_ascii_case("CloudService") => "Cloud Services".into(),
+        _ if kind.ends_with('s') => kind.to_string(),
+        _ => format!("{kind}s"),
+    }
+}
+
+/// Applies requested type hiding (`hidden_types`) and category grouping (`grouped_types`)
+/// directly to a `GraphDataDto` JSON BEFORE `apply_graph_size_guard`, so grouping and type
+/// filters actively reduce the graph size during server-side selection.
+pub fn apply_type_visibility_and_grouping(
+    mut graph: Value,
+    hidden_types: &[String],
+    grouped_types: &[String],
+) -> Value {
+    if hidden_types.is_empty() && grouped_types.is_empty() {
+        return graph;
+    }
+    let already_guarded = graph
+        .get("metadata")
+        .and_then(|m| m.get("graphTooLarge"))
+        .and_then(Value::as_str)
+        == Some("true");
+    if already_guarded {
+        return graph;
+    }
+
+    let Some(nodes_arr) = graph.get("nodes").and_then(Value::as_array).cloned() else {
+        return graph;
+    };
+    let edges_arr = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let raw_node_count = nodes_arr.len();
+    let raw_edge_count = edges_arr.len();
+
+    let hidden_set: HashSet<String> = hidden_types
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let grouped_set: HashSet<String> = grouped_types
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !hidden_set.contains(s))
+        .collect();
+
+    // Step 1: Filter hidden types (preserving explicit server cluster nodes),
+    // and track hidden Topic nodes so Publisher -> HiddenTopic -> Subscriber can be contracted
+    // into transitive messaging edges between visible services/domains/clusters.
+    let mut surviving_nodes: Vec<Value> = Vec::with_capacity(nodes_arr.len());
+    let mut surviving_ids: HashSet<String> = HashSet::with_capacity(nodes_arr.len());
+    let mut hidden_topic_names: HashMap<String, String> = HashMap::new();
+    for node in nodes_arr {
+        let id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
+        let is_cluster = node
+            .get("properties")
+            .and_then(|p| p.get("is_cluster"))
+            .and_then(Value::as_str)
+            == Some("true");
+        if !is_cluster && hidden_set.contains(&kind.to_ascii_lowercase()) {
+            if kind.eq_ignore_ascii_case("topic") && !id.is_empty() {
+                let tname = node
+                    .get("displayName")
+                    .or_else(|| node.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                hidden_topic_names.insert(id, tname);
+            }
+            continue;
+        }
+        if !id.is_empty() {
+            surviving_ids.insert(id);
+        }
+        surviving_nodes.push(node);
+    }
+
+    // Step 2: Collapse >= 2 visible nodes of any kind in `grouped_set` into 1 category group node.
+    let mut by_kind: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, node) in surviving_nodes.iter().enumerate() {
+        let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
+        let low = kind.to_ascii_lowercase();
+        if !grouped_set.contains(&low) {
+            continue;
+        }
+        let is_already_group = node
+            .get("properties")
+            .and_then(|p| p.get("is_cluster").or_else(|| p.get("is_group")))
+            .and_then(Value::as_str)
+            == Some("true");
+        if is_already_group {
+            continue;
+        }
+        by_kind.entry(low).or_default().push(idx);
+    }
+
+    let mut node_to_group: HashMap<String, String> = HashMap::new();
+    let mut collapsed_indices: HashSet<usize> = HashSet::new();
+    let mut synthesized_groups: Vec<Value> = Vec::new();
+
+    for indices in by_kind.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let first = &surviving_nodes[indices[0]];
+        let canonical_kind = first
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("Group")
+            .to_string();
+        let group_id = format!("group:kind:{canonical_kind}");
+        let plural = pluralize_category_kind(&canonical_kind);
+        let count = indices.len();
+        let display_name = format!("{plural} ({count})");
+
+        let mut min_tier: Option<i64> = None;
+        for &idx in indices {
+            collapsed_indices.insert(idx);
+            let n = &surviving_nodes[idx];
+            if let Some(id) = n.get("id").and_then(Value::as_str) {
+                node_to_group.insert(id.to_string(), group_id.clone());
+            }
+            if let Some(t) = n
+                .get("properties")
+                .and_then(|p| p.get("tier").or_else(|| p.get("echelon_tier")))
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+            {
+                min_tier = Some(min_tier.map_or(t, |cur| cur.min(t)));
+            }
+        }
+
+        let mut props = Map::new();
+        props.insert("is_group".into(), json!("true"));
+        props.insert("group_type".into(), json!("category"));
+        props.insert("group_kind".into(), json!(canonical_kind));
+        props.insert("member_count".into(), json!(count.to_string()));
+        props.insert("server_grouped".into(), json!("true"));
+        if let Some(t) = min_tier {
+            props.insert("tier".into(), json!(t.to_string()));
+        }
+
+        synthesized_groups.push(json!({
+            "id": group_id,
+            "name": plural,
+            "displayName": display_name,
+            "kind": canonical_kind,
+            "properties": Value::Object(props),
+        }));
+    }
+
+    let mut final_nodes: Vec<Value> = surviving_nodes
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| !collapsed_indices.contains(idx))
+        .map(|(_, n)| n)
+        .collect();
+    final_nodes.extend(synthesized_groups);
+
+    let final_node_ids: HashSet<String> = final_nodes
+        .iter()
+        .filter_map(|n| n.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+
+    // Step 3: Rewrite edges through `node_to_group`, contract hidden Topic nodes into
+    // transitive messaging edges, drop self-loops & other hidden endpoints, merge duplicates.
+    let mut merged_edges: Vec<Value> = Vec::new();
+    let mut edge_index: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut hidden_topic_pubs: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut hidden_topic_subs: HashMap<String, HashSet<String>> = HashMap::new();
+
+    for mut edge in edges_arr {
+        let Some(src_raw) = edge.get("source").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let Some(tgt_raw) = edge.get("target").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if !surviving_ids.contains(&src_raw) || !surviving_ids.contains(&tgt_raw) {
+            if !hidden_topic_names.is_empty() {
+                let kind_raw = edge.get("kind").and_then(Value::as_str).unwrap_or("");
+                let rel_kind = ce_ontology::RelationshipKind::from_label(kind_raw);
+                let is_pub_kind = matches!(
+                    rel_kind,
+                    Some(
+                        ce_ontology::RelationshipKind::PublishesTo
+                            | ce_ontology::RelationshipKind::Produces
+                    )
+                ) || kind_raw.to_ascii_uppercase().starts_with("PUBLISH");
+                let is_sub_kind = matches!(
+                    rel_kind,
+                    Some(
+                        ce_ontology::RelationshipKind::SubscribesTo
+                            | ce_ontology::RelationshipKind::SubscribedBy
+                            | ce_ontology::RelationshipKind::Consumes
+                    )
+                ) || kind_raw.to_ascii_uppercase().starts_with("SUBSCRIB");
+                if hidden_topic_names.contains_key(&tgt_raw) && surviving_ids.contains(&src_raw) {
+                    let eff_s = node_to_group.get(&src_raw).cloned().unwrap_or(src_raw);
+                    if final_node_ids.contains(&eff_s) {
+                        if is_sub_kind && !is_pub_kind {
+                            hidden_topic_subs.entry(tgt_raw).or_default().insert(eff_s);
+                        } else {
+                            hidden_topic_pubs.entry(tgt_raw).or_default().insert(eff_s);
+                        }
+                    }
+                } else if hidden_topic_names.contains_key(&src_raw) && surviving_ids.contains(&tgt_raw) {
+                    let eff_t = node_to_group.get(&tgt_raw).cloned().unwrap_or(tgt_raw);
+                    if final_node_ids.contains(&eff_t) {
+                        if is_pub_kind && !is_sub_kind {
+                            hidden_topic_pubs.entry(src_raw).or_default().insert(eff_t);
+                        } else {
+                            hidden_topic_subs.entry(src_raw).or_default().insert(eff_t);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let eff_src = node_to_group
+            .get(&src_raw)
+            .cloned()
+            .unwrap_or(src_raw);
+        let eff_tgt = node_to_group
+            .get(&tgt_raw)
+            .cloned()
+            .unwrap_or(tgt_raw);
+        if eff_src == eff_tgt
+            || !final_node_ids.contains(&eff_src)
+            || !final_node_ids.contains(&eff_tgt)
+        {
+            continue;
+        }
+        let kind = edge
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("CALLS")
+            .to_string();
+        let weight = edge
+            .get("weight")
+            .and_then(Value::as_u64)
+            .or_else(|| edge.get("count").and_then(Value::as_u64))
+            .unwrap_or(1);
+
+        let key = (eff_src.clone(), eff_tgt.clone(), kind);
+        if let Some(&pos) = edge_index.get(&key) {
+            if let Some(obj) = merged_edges[pos].as_object_mut() {
+                let prev = obj
+                    .get("weight")
+                    .and_then(Value::as_u64)
+                    .or_else(|| obj.get("count").and_then(Value::as_u64))
+                    .unwrap_or(1);
+                let next = prev.saturating_add(weight);
+                obj.insert("weight".into(), json!(next));
+                if obj.contains_key("count") {
+                    obj.insert("count".into(), json!(next));
+                }
+            }
+        } else {
+            if let Some(obj) = edge.as_object_mut() {
+                obj.insert("source".into(), json!(eff_src));
+                obj.insert("target".into(), json!(eff_tgt));
+                obj.insert("weight".into(), json!(weight));
+            }
+            edge_index.insert(key, merged_edges.len());
+            merged_edges.push(edge);
+        }
+    }
+
+    // Step 3b: Contract hidden Topic nodes into transitive messaging edges (`Publisher -> Subscriber`)
+    // so hiding Topics in Domain / Role / Flat views still surfaces cross-domain messaging links.
+    if !hidden_topic_names.is_empty() {
+        let mut transitive_msg: std::collections::BTreeMap<(String, String), Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (topic_id, topic_name) in &hidden_topic_names {
+            let (Some(pubs), Some(subs)) = (
+                hidden_topic_pubs.get(topic_id),
+                hidden_topic_subs.get(topic_id),
+            ) else {
+                continue;
+            };
+            for p in pubs {
+                for s in subs {
+                    if p == s || !final_node_ids.contains(p) || !final_node_ids.contains(s) {
+                        continue;
+                    }
+                    let via_list = transitive_msg
+                        .entry((p.clone(), s.clone()))
+                        .or_default();
+                    if !via_list.contains(topic_name) {
+                        via_list.push(topic_name.clone());
+                    }
+                }
+            }
+        }
+        for ((pub_id, sub_id), mut via_names) in transitive_msg {
+            via_names.sort();
+            let count = via_names.len() as u64;
+            let label = if via_names.len() == 1 {
+                format!("Topic: {}", via_names[0])
+            } else {
+                format!("Topics ({}): {}", via_names.len(), via_names.join(", "))
+            };
+            merged_edges.push(json!({
+                "id": format!("transitive:msg:{pub_id}->{sub_id}"),
+                "source": pub_id,
+                "target": sub_id,
+                "kind": "PUBLISHES_TO",
+                "category": "messaging",
+                "isTransitive": true,
+                "isInferred": true,
+                "weight": count,
+                "properties": {
+                    "label": label,
+                    "callCount": count.to_string(),
+                    "via": via_names.join(", "),
+                }
+            }));
+        }
+    }
+
+    if let Some(obj) = graph.as_object_mut() {
+        obj.insert("nodes".into(), Value::Array(final_nodes));
+        obj.insert("edges".into(), Value::Array(merged_edges));
+        let meta = obj
+            .entry("metadata")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(meta_obj) = meta.as_object_mut() {
+            meta_obj.insert("rawTotalNodes".into(), json!(raw_node_count.to_string()));
+            meta_obj.insert("rawTotalEdges".into(), json!(raw_edge_count.to_string()));
+            if !hidden_types.is_empty() {
+                meta_obj.insert("serverHiddenTypes".into(), json!(hidden_types.join(",")));
+            }
+            if !grouped_types.is_empty() {
+                meta_obj.insert("serverGroupedTypes".into(), json!(grouped_types.join(",")));
+            }
+        }
+    }
+
+    graph
+}
+
 /// Options for `/api/view` and WS `GET_VIEW_REQUEST`.
 #[derive(Debug, Clone, Default)]
 pub struct ViewQueryOptions<'a> {
@@ -162,10 +522,13 @@ pub struct ViewQueryOptions<'a> {
     pub include_libs: bool,
     pub shared_databases_only: bool,
     pub clustered: Option<bool>,
+    pub cluster_mode: Option<crate::cluster_projector::ClusterMode>,
     pub expanded_clusters: Vec<String>,
     pub max_nodes: Option<usize>,
     pub max_edges: Option<usize>,
     pub force: bool,
+    pub hidden_types: Vec<String>,
+    pub grouped_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -251,10 +614,13 @@ pub fn build_view_graph_dto(
             include_libs,
             shared_databases_only: false,
             clustered: None,
+            cluster_mode: None,
             expanded_clusters: Vec::new(),
             max_nodes: None,
             max_edges: None,
             force: false,
+            hidden_types: Vec::new(),
+            grouped_types: Vec::new(),
         },
     )
 }
@@ -277,39 +643,65 @@ pub fn build_view_graph_with_opts(
         limits
     };
 
+    let has_server_type_transforms =
+        !opts.hidden_types.is_empty() || !opts.grouped_types.is_empty();
+    let inner_limits = if has_server_type_transforms {
+        None
+    } else {
+        effective_limits
+    };
+
     let raw = match view_kind {
         ViewKind::ServiceFlow => crate::views_project::build_service_flow_dto(ctx, opts.scope)?,
         ViewKind::CallFlow => crate::views_project::build_call_flow_dto(ctx, opts.scope)?,
         ViewKind::Components => crate::views_project::build_component_view_dto(ctx, opts.scope)?,
         ViewKind::ProjectMap => crate::views_project::build_project_map_dto(ctx, opts.scope)?,
         ViewKind::ProjectDependencies => {
-            return crate::views_project::build_project_dependencies_dto_with_limits(
+            let g = crate::views_project::build_project_dependencies_dto_with_limits(
                 ctx,
                 opts.scope,
                 opts.include_libs,
-                effective_limits,
-            );
+                inner_limits,
+            )?;
+            let g = apply_type_visibility_and_grouping(g, &opts.hidden_types, &opts.grouped_types);
+            return Ok(apply_graph_size_guard(g, effective_limits));
         }
         ViewKind::Contexts => build_contexts_view_dto(ctx)?,
         ViewKind::Clusters => {
-            return build_domain_map_dto_with_limits(
+            let mode = opts
+                .cluster_mode
+                .or(Some(crate::cluster_projector::ClusterMode::Role));
+            let g = build_domain_map_dto_with_mode(
                 ctx,
                 opts.include_libs,
                 opts.shared_databases_only,
-                Some(true),
+                mode,
                 &opts.expanded_clusters,
-                effective_limits,
-            );
+                inner_limits,
+            )?;
+            let g = apply_type_visibility_and_grouping(g, &opts.hidden_types, &opts.grouped_types);
+            return Ok(apply_graph_size_guard(g, effective_limits));
         }
         ViewKind::Domain => {
-            return build_domain_map_dto_with_limits(
+            let mode = opts.cluster_mode.or_else(|| {
+                opts.clustered.map(|c| {
+                    if c {
+                        crate::cluster_projector::ClusterMode::Role
+                    } else {
+                        crate::cluster_projector::ClusterMode::Off
+                    }
+                })
+            });
+            let g = build_domain_map_dto_with_mode(
                 ctx,
                 opts.include_libs,
                 opts.shared_databases_only,
-                opts.clustered,
+                mode,
                 &opts.expanded_clusters,
-                effective_limits,
-            );
+                inner_limits,
+            )?;
+            let g = apply_type_visibility_and_grouping(g, &opts.hidden_types, &opts.grouped_types);
+            return Ok(apply_graph_size_guard(g, effective_limits));
         }
         ViewKind::Tiers => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
@@ -335,7 +727,9 @@ pub fn build_view_graph_with_opts(
         )?,
     };
 
-    Ok(apply_graph_size_guard(raw, effective_limits))
+    let transformed =
+        apply_type_visibility_and_grouping(raw, &opts.hidden_types, &opts.grouped_types);
+    Ok(apply_graph_size_guard(transformed, effective_limits))
 }
 
 /// Builds `DomainMap` (both flat and `clustered=true` with optional `expanded_clusters`,
@@ -364,6 +758,28 @@ pub fn build_domain_map_dto_with_opts(
         clustered,
         expanded_clusters,
         None,
+    )
+}
+
+/// Builds `DomainMap` / `Clusters` using explicit 3-way `ClusterMode` (`off | role | domain`).
+pub fn build_domain_map_dto_with_mode(
+    ctx: &ServerContext,
+    include_libs: bool,
+    shared_databases_only: bool,
+    cluster_mode: Option<crate::cluster_projector::ClusterMode>,
+    expanded_clusters: &[String],
+    limits: Option<GraphSizeLimits>,
+) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    crate::cluster_projector::build_domain_or_clustered_json_with_mode(
+        &store,
+        &ctx.workspace_root,
+        include_libs,
+        shared_databases_only,
+        cluster_mode,
+        expanded_clusters,
+        &ctx.parsers,
+        limits,
     )
 }
 

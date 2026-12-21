@@ -19,6 +19,7 @@ site/                                         # Interactive Web Documentation Po
 docs/                                         # Technical Architecture & Reference Specifications
 ├── README.md                                 # This Documentation Portal & Index
 ├── ontology.md                               # Live Auto-Generated Ontology Reference (50 Nodes, 64 Edges)
+├── supported-languages.md                    # Complete Registry of 91 File & 46 Project Parsers (26 Crates)
 │
 ├── architecture/                             # Core Technical Architecture & Foundations
 │   ├── ontology-model.md                     # 5-Layer Decoupled Graph Ontology Specification
@@ -71,6 +72,7 @@ docs/                                         # Technical Architecture & Referen
 | Document | Category | Status | Summary |
 | :--- | :--- | :--- | :--- |
 | [**`ontology.md`**](ontology.md) | Reference | **Live (Generated)** | Auto-generated dictionary of all 50 node types, 64 relationships, properties, and URN schemes. |
+| [**`supported-languages.md`**](supported-languages.md) | Reference | **Live Registry** | Complete catalog of all 91 registered file parsers, 46 project/manifest parsers, cloud SDKs, and extensions across 26 Rust crates. |
 | [**`roadmap/README.md`**](roadmap/README.md) | Roadmap | **Active Master** | Master priority-ordered roadmap (`P1` Visualizations -> `P2` Subgraph Cut -> `P3` Web/CI -> `P4` Enterprise). |
 | [**`architecture/ontology-model.md`**](architecture/ontology-model.md) | Architecture | **Active Standard** | 5-layer decoupled graph ontology (Physical, Project, Syntactic, Semantic, Logical). |
 | [**`architecture/parser-architecture.md`**](architecture/parser-architecture.md) | Architecture | **Active Standard** | UAST-only parser output contract (`Any Frontend Inside -> Only UAST Outside`), trait boundary, and migration playbook. |

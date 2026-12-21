@@ -65,13 +65,100 @@ export interface ConcentricLayoutResult {
   sectors?: DomainSectorGuide[];
 }
 
+export interface AutoLayoutSizing {
+  spacingFactor: number;
+  orbitDistance: number;
+  minOrbitNodeDistance: number;
+  baseIconSize: number;
+  fontSize: number;
+}
+
+/**
+ * Computes a cohesive, viewport-aware set of all 5 concentric layout & typography parameters:
+ * `spacingFactor` (Node Air), `orbitDistance`, `minOrbitNodeDistance`, `baseIconSize`, and `fontSize`.
+ *
+ * Guarantees:
+ * - At least 1 full rendered node width of clear breathing room between adjacent nodes on an orbit.
+ * - Compact radial orbit gaps proportional to rendered node size so outer rings do not waste viewport space.
+ * - Crisp, legible on-screen labels (~12px after fit-to-viewport) scaled to the simulated outer radius.
+ */
+export function computeAutoLayoutSizing(
+  visibleNodeCount: number,
+  orbitCount: number,
+  maxNodesPerOrbit: number,
+  hasGroups = false,
+  orbitCounts?: number[],
+  viewportSize?: { width: number; height: number }
+): AutoLayoutSizing {
+  const n = Math.max(1, visibleNodeCount);
+  const orbits = Math.max(1, orbitCount);
+  const maxPerOrbit = Math.max(1, maxNodesPerOrbit);
+
+  // Node Air is pinned to 1.0x in Auto mode so orbitDistance & minOrbitNodeDistance are exact.
+  const spacingFactor = 1.0;
+
+  // Smooth log interpolation for baseIconSize: 70px (<=6 nodes) -> 36px (>=180 nodes)
+  const logMin = Math.log(6);
+  const logMax = Math.log(180);
+  const t = Math.max(0, Math.min(1, (Math.log(Math.max(6, n)) - logMin) / (logMax - logMin)));
+  const baseIconSize = Math.round((70 - t * 34) / 2) * 2; // even px in [36, 70]
+
+  // Account for hexagonal group/cluster frames (~1.31x baseIconSize)
+  const renderedNodeSize = hasGroups ? Math.round(baseIconSize * (68 / 52)) : baseIconSize;
+
+  // Center-to-center arc distance >= 2.25x renderedNodeSize -> edge-to-edge gap >= 1.25x node width
+  // (at least 1 full node diameter of clear space even with 2-line labels underneath)
+  const rawMinArc = Math.max(renderedNodeSize * 2.25, hasGroups ? 175 : 115);
+  const minOrbitNodeDistance = Math.max(105, Math.min(320, Math.round(rawMinArc / 5) * 5));
+
+  // Compact radial step between orbits: outer dense rings expand automatically via circumference,
+  // so radial step only needs ~1.95x-2.35x renderedNodeSize to keep sparse outer orbits close & crisp.
+  const outerMax =
+    orbitCounts && orbitCounts.length > 1
+      ? Math.max(...orbitCounts.slice(1))
+      : maxPerOrbit;
+  const radialMultiplier = orbits <= 3 && outerMax <= 8 ? 2.0 : orbits <= 4 ? 2.2 : 2.4;
+  const rawOrbitDist = renderedNodeSize * radialMultiplier;
+  const orbitDistance = Math.max(140, Math.min(360, Math.round(rawOrbitDist / 10) * 10));
+
+  // Simulate outer radius R_max exactly as computeConcentricLayout does, then size fontSize
+  // so rendered on-screen labels after cy.fit() stay right around ~12px (crisp and readable).
+  const counts =
+    orbitCounts && orbitCounts.length > 0
+      ? orbitCounts
+      : Array.from({ length: orbits }, (_, idx) => (idx === 0 ? maxPerOrbit : Math.max(1, Math.round(n / orbits))));
+  let prevR = 0;
+  counts.forEach((cnt, idx) => {
+    const minCircR = (cnt * minOrbitNodeDistance) / (2 * Math.PI);
+    const r =
+      idx === 0
+        ? cnt <= 1
+          ? 0
+          : Math.max(100, minCircR)
+        : Math.max(prevR + orbitDistance, minCircR);
+    prevR = r;
+  });
+
+  const vpW = viewportSize && viewportSize.width > 200 ? viewportSize.width : 960;
+  const vpH = viewportSize && viewportSize.height > 200 ? viewportSize.height : 820;
+  const totalDiameter = Math.max(360, 2 * prevR + renderedNodeSize * 2 + 120);
+  const estimatedFitZoom = Math.max(0.25, Math.min(1.15, Math.min(vpW, vpH) / totalDiameter));
+
+  // Target ~12px on screen, capped proportionally to icon size so labels never overpower dense nodes
+  const maxFontForIcon = Math.min(24, Math.max(10, Math.round(baseIconSize * 0.34)));
+  const rawFont = Math.round(12.2 / estimatedFitZoom);
+  const fontSize = Math.max(10, Math.min(maxFontForIcon, rawFont));
+
+  return { spacingFactor, orbitDistance, minOrbitNodeDistance, baseIconSize, fontSize };
+}
+
 export const ORBIT_TITLES: Record<number, string> = {
   0: 'Applications & Clients',
   1: 'First Echelon (Gateway Facing Services)',
   2: 'Message Topics & Queues (Pub/Sub & RabbitMQ)',
   3: 'Second Echelon (Internal Domain Services & Workers)',
-  4: 'Databases & Storage',
-  5: 'External Services & Libraries',
+  4: 'External Services & Libraries',
+  5: 'Databases & Storage',
   6: 'Databases & Storage',
 };
 
@@ -80,8 +167,8 @@ export const ORBIT_NAMES: Record<number, string> = {
   1: 'Orbit 1: First Echelon (Gateway Facing Services)',
   2: 'Orbit 2: Message Topics & Queues (Pub/Sub & RabbitMQ)',
   3: 'Orbit 3: Second Echelon (Internal Domain Services & Workers)',
-  4: 'Orbit 4: Databases & Storage',
-  5: 'Orbit 5: External Services & Libraries',
+  4: 'Orbit 4: External Services & Libraries',
+  5: 'Orbit 5: Databases & Storage',
   6: 'Orbit 6: Databases & Storage',
 };
 
@@ -210,7 +297,11 @@ function computeTopologicalEchelonsInternal(
       e.source !== e.target &&
       coreIds.has(e.source) &&
       coreIds.has(e.target) &&
-      (!e.category || e.category === 'service_call' || e.category === 'messaging')
+      (!e.category ||
+        e.category === 'service_call' ||
+        e.category === 'messaging' ||
+        e.category === 'dependency' ||
+        e.category === 'library')
     ) {
       coreEdges.push({ source: e.source, target: e.target });
     }
@@ -301,27 +392,38 @@ function computeTopologicalEchelonsInternal(
       }
     }
   } else {
+    const hasNonTopicCore = coreNodes.some((n) => n.kind !== 'Topic');
+    const topicMinDepth = new Map<string, number>();
+    if (hasNonTopicCore && maxCoreOrbits > 1) {
+      for (const n of coreNodes) {
+        if (n.kind === 'Topic') {
+          topicMinDepth.set(n.id, 1);
+        }
+      }
+    }
     const res = computeTopologicalOrbitLayers(
       coreNodes.map((n) => n.id),
       coreEdges,
-      maxCoreOrbits
+      maxCoreOrbits,
+      topicMinDepth.size > 0 ? { minDepthById: topicMinDepth } : undefined
     );
     orbitById = res.orbitById;
     rawDepthById = res.rawDepthById;
     maxOrbit = res.maxOrbit;
   }
 
-  const tableTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
-  const dbTier =
-    coreNodes.length === 0 && !hasTable
+  // Tail order from inner to outer: External Services & Libraries (penultimate) -> Tables -> Databases & Storage (outermost)
+  const extTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
+  const tableTier =
+    coreNodes.length === 0 && !hasExt
       ? 0
-      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasTable ? tableTier + 1 : tableTier);
-  const extTier =
-    coreNodes.length === 0 && !hasTable && !hasDb
+      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasExt ? extTier + 1 : maxOrbit + 1);
+  const dbTier =
+    coreNodes.length === 0 && !hasExt && !hasTable
       ? 0
       : Math.min(
           MAX_DYNAMIC_ORBITS - 1,
-          hasDb ? dbTier + 1 : hasTable ? tableTier + 1 : maxOrbit + 1
+          hasTable ? tableTier + 1 : hasExt ? extTier + 1 : maxOrbit + 1
         );
 
   const echelonMap = new Map<string, number>();
@@ -1067,6 +1169,114 @@ export function computeConcentricLayout(
         );
         const slotAngles = sortedIds.map((id) => relaxed.get(id) ?? 0);
         optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
+      }
+    }
+    // Sparse-orbit collinearity & transit-edge staggering pass:
+    // When consecutive single-node orbits share the same radial ray (e.g. all at 6 o'clock),
+    // edges spanning >= 2 orbits stack directly on top of intermediate nodes and other edges.
+    // Deflect sparse-ring nodes slightly along their orbit arc to separate transit edges cleanly.
+    const pointToSegmentDist = (
+      px: number,
+      py: number,
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number
+    ): number => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    };
+
+    const getPos = (id: string): { x: number; y: number } => {
+      const r = nodeRadii.get(id) ?? 0;
+      if (r === 0) return { x: 0, y: 0 };
+      const a = nodeAngles.get(id) ?? 0;
+      return { x: r * Math.cos(a), y: r * Math.sin(a) };
+    };
+
+    const singleNodeRingIndices = populatedOrbits
+      .map((o, i) => (o.radius > 0 && o.nodeIds.length === 1 ? i : -1))
+      .filter((i) => i >= 0);
+
+    if (singleNodeRingIndices.length >= 2) {
+      for (let sIdx = 1; sIdx < singleNodeRingIndices.length; sIdx++) {
+        const ringIdx = singleNodeRingIndices[sIdx];
+        const orbit = populatedOrbits[ringIdx];
+        const nodeId = orbit.nodeIds[0];
+        const baseAngle = nodeAngles.get(nodeId) ?? Math.PI / 2;
+        const R = orbit.radius;
+        const badgeHalf = Math.max(Math.PI / 15, 70 / Math.max(1, R));
+        const badgeMin = -Math.PI / 2 - badgeHalf;
+        const badgeMax = -Math.PI / 2 + badgeHalf;
+
+        // Alternate preferred side per sparse ring so staggered nodes form a balanced fan
+        const prefSign = sIdx % 2 === 1 ? -1 : 1;
+        const rawOffsets = [0, 0.28, -0.28, 0.44, -0.44, 0.6, -0.6];
+        const candidates = rawOffsets.map((o) => normalizeAngle(baseAngle + o * prefSign));
+
+        let bestAngle = baseAngle;
+        let bestCost = Infinity;
+
+        for (let c = 0; c < candidates.length; c++) {
+          const cand = candidates[c];
+          if (cand >= badgeMin && cand <= badgeMax) continue;
+          const cx = R * Math.cos(cand);
+          const cy = R * Math.sin(cand);
+          let cost = 0;
+
+          // 1. Penalize any unrelated edge segment passing right through this node
+          for (const e of visibleEdges) {
+            if (e.source === nodeId || e.target === nodeId) continue;
+            const p1 = getPos(e.source);
+            const p2 = getPos(e.target);
+            const d = pointToSegmentDist(cx, cy, p1.x, p1.y, p2.x, p2.y);
+            if (d < 56) {
+              cost += 120 + (56 - d);
+            }
+          }
+
+          // 2. Penalize edges incident to this node passing right through other single-node rings
+          for (const e of visibleEdges) {
+            if (e.source !== nodeId && e.target !== nodeId) continue;
+            const peerId = e.source === nodeId ? e.target : e.source;
+            const peerPos = getPos(peerId);
+            for (const otherRingIdx of singleNodeRingIndices) {
+              if (otherRingIdx === ringIdx) continue;
+              const otherId = populatedOrbits[otherRingIdx].nodeIds[0];
+              if (otherId === peerId) continue;
+              const otherPos = getPos(otherId);
+              const d = pointToSegmentDist(otherPos.x, otherPos.y, cx, cy, peerPos.x, peerPos.y);
+              if (d < 56) {
+                cost += 100 + (56 - d);
+              }
+            }
+          }
+
+          // 3. Mildly penalize exact radial collinearity with earlier single-node rings
+          for (let prev = 0; prev < sIdx; prev++) {
+            const prevId = populatedOrbits[singleNodeRingIndices[prev]].nodeIds[0];
+            const prevAng = nodeAngles.get(prevId) ?? Math.PI / 2;
+            const angDiff = Math.abs(normalizeAngle(cand - prevAng));
+            if (angDiff < 0.16) {
+              cost += 20 * (1 - angDiff / 0.16);
+            }
+          }
+
+          // 4. Prefer smaller deflection when collision costs tie
+          const delta = Math.abs(normalizeAngle(cand - baseAngle));
+          cost += delta * delta * 8;
+
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestAngle = cand;
+          }
+        }
+
+        nodeAngles.set(nodeId, bestAngle);
       }
     }
   }

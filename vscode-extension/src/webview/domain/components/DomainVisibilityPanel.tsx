@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { SelectedNodeDetail, EntityKind, CustomNodeGroup } from '../types';
 import { FloatingPanel } from '../../components/FloatingPanel';
-import { EyeIcon, EyeOffIcon, RotateCcwIcon, XIcon, SettingsIcon } from '../../components/Icons';
+import { EyeIcon, GroupGridIcon, RotateCcwIcon, XIcon, SettingsIcon } from '../../components/Icons';
 import { EntityNodeBadge, getEntityBadgeMeta } from '../entityBadges';
 import { matchesSearchPattern } from '../searchUtils';
 
@@ -303,7 +303,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                 key={item.kind}
                 role="button"
                 tabIndex={0}
-                className={`visibility-type-card ${isHidden ? 'is-hidden' : 'is-visible'}`}
+                className={`visibility-type-card ${isHidden ? 'is-hidden' : 'is-visible'}${isGrouped && !isHidden ? ' is-grouped' : ''}`}
                 onClick={() => handleToggleKind(item.kind)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -313,13 +313,20 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                 title={isHidden ? `Show ${item.label}` : `Hide ${item.label}`}
               >
                 <div className="visibility-type-left">
-                  <EntityNodeBadge kind={item.kind} size={24} />
+                  <EntityNodeBadge kind={item.kind} size={24} isGroup={isGrouped} />
                   <span className="visibility-type-name">{item.label}</span>
                 </div>
                 <div className="visibility-type-right">
                   <span
                     className="visibility-type-count"
-                    style={{ backgroundColor: isHidden ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255, 255, 255, 0.08)' }}
+                    style={{
+                      backgroundColor: isHidden
+                        ? 'rgba(239, 68, 68, 0.2)'
+                        : isGrouped
+                          ? 'rgba(56, 189, 248, 0.25)'
+                          : 'rgba(255, 255, 255, 0.08)',
+                      color: isGrouped && !isHidden ? '#bae6fd' : undefined,
+                    }}
                   >
                     {item.count}
                   </span>
@@ -327,6 +334,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                     <span
                       role="button"
                       tabIndex={0}
+                      aria-pressed={isGrouped}
                       className={`visibility-type-group-btn ${isGrouped ? 'is-active' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -340,15 +348,15 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                       }}
                       title={
                         isGrouped
-                          ? `Ungroup ${item.label} (Show individual nodes on canvas)`
-                          : `Group all ${item.label} into 1 summary node on canvas`
+                          ? `Grouped — click to ungroup ${item.label} (show individual nodes)`
+                          : `Not grouped — click to group all ${item.label} into 1 summary node`
                       }
                     >
-                      ⊞
+                      <GroupGridIcon size={13} />
                     </span>
                   )}
                   <span className="visibility-type-eye">
-                    {isHidden ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
+                    <EyeIcon size={13} />
                   </span>
                 </div>
               </div>

@@ -48,6 +48,8 @@ impl ProjectParser for CsprojParser {
             "*.csproj",
             "*.fsproj",
             "*.vbproj",
+            "*.sqlproj",
+            "*.proj",
             "*.dcproj",
             "*.shproj",
             "*.projitems",
@@ -64,6 +66,7 @@ impl ProjectParser for CsprojParser {
             || low == "directory.packages.props"
             || low == "packages.config"
             || low.ends_with(".projitems")
+            || low.ends_with(".proj")
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
@@ -87,10 +90,13 @@ impl ProjectParser for CsprojParser {
         let source = ctx.source;
         let fname = ctx.file_name();
         let fname_low = fname.to_ascii_lowercase();
-        let is_build_props = fname_low == "directory.build.props" || fname_low.ends_with(".projitems");
+        let is_build_props = fname_low == "directory.build.props"
+            || fname_low.ends_with(".projitems")
+            || fname_low.ends_with(".proj");
         let is_pkg_props = fname_low == "directory.packages.props" || fname_low == "packages.config";
         let is_dcproj = fname_low.ends_with(".dcproj");
         let is_njsproj = fname_low.ends_with(".njsproj");
+        let is_sqlproj = fname_low.ends_with(".sqlproj");
 
         let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
         let mut deps = Vec::new();
@@ -234,6 +240,8 @@ impl ProjectParser for CsprojParser {
                 "docker-compose"
             } else if is_njsproj {
                 "nodejs"
+            } else if is_sqlproj {
+                "sqlproj"
             } else if is_aspire_apphost {
                 "aspire"
             } else if sdk_is_web {
@@ -1057,5 +1065,37 @@ mod tests {
             ),
             (ProjectRoleHint::Library, false)
         );
+        assert_eq!(
+            role_of(
+                "util/Sql/Sql.sqlproj",
+                "<Project Sdk=\"Microsoft.Build.Sql/0.2.0-preview\"><PropertyGroup><DSP>Microsoft.Data.Tools.Schema.Sql.Sql160DatabaseSchemaProvider</DSP></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::Library, false)
+        );
+    }
+
+    #[test]
+    fn traversal_proj_emits_property_sheet_and_is_aggregator() {
+        assert!(CsprojParser.is_aggregator_manifest("Bitwarden.Tests.proj"));
+        assert!(!CsprojParser.is_aggregator_manifest("Sql.sqlproj"));
+
+        let xml = r#"<Project Sdk="Microsoft.Build.Traversal/4.1.82">
+  <ItemGroup>
+    <ProjectReference Include="test/Core.Test/Core.Test.csproj" />
+  </ItemGroup>
+</Project>"#;
+        let ctx = ParseContext::new("Bitwarden.Tests.proj", xml);
+        let (arena, doc) = CsprojParser.parse_manifest_to_uast(&ctx).expect("parses");
+        let NodePayload::Document { children } = arena.get(doc).expect("doc").payload else {
+            panic!("expected Document");
+        };
+        let root_child = arena.children_of(children)[0];
+        assert!(matches!(
+            arena.get(root_child).expect("child").payload,
+            NodePayload::PropertySheetDeclaration {
+                kind: PropertySheetKind::BuildProps,
+                ..
+            }
+        ));
     }
 }

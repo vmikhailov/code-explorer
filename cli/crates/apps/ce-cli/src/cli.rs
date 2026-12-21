@@ -185,12 +185,14 @@ fn write_group_section(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
+    Text,
     Yaml,
     Json,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum QueryOutputFormat {
+    Text,
     Yaml,
     Json,
     Csv,
@@ -199,6 +201,7 @@ pub enum QueryOutputFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum MapOutputFormat {
+    Text,
     Yaml,
     Json,
     Mermaid,
@@ -275,9 +278,10 @@ pub enum GateOutputFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum XrayOutputFormat {
+    Text,
     Markdown,
-    Json,
     Yaml,
+    Json,
 }
 
 #[derive(Debug, clap::Args)]
@@ -287,8 +291,8 @@ pub struct XrayArgs {
     /// Maximum findings per detector section
     #[arg(short = 'l', long, default_value_t = 10, help_heading = "Output Options")]
     pub limit: usize,
-    /// Output format (markdown, json, yaml)
-    #[arg(short = 'f', long, value_enum, default_value_t = XrayOutputFormat::Markdown, help_heading = "Output Options")]
+    /// Output format (text, markdown, yaml, json)
+    #[arg(short = 'f', long, value_enum, default_value_t = XrayOutputFormat::Text, help_heading = "Output Options")]
     pub format: XrayOutputFormat,
     /// Write discovered 99%-pure layer & data-ownership laws as SIG YAML gates under .ce/gates/discovered/
     #[arg(long = "emit-gates", default_value_t = false, help_heading = "Gate Discovery")]
@@ -314,8 +318,8 @@ pub struct MapArgs {
     /// Include shared libraries alongside deployable services
     #[arg(long = "include-libs", default_value_t = false, help_heading = "View Options")]
     pub include_libs: bool,
-    /// Output format (yaml, json, mermaid, c4)
-    #[arg(long, value_enum, default_value_t = MapOutputFormat::Yaml, help_heading = "Output Options")]
+    /// Output format (text, yaml, json, mermaid, c4)
+    #[arg(short = 'f', long, value_enum, default_value_t = MapOutputFormat::Text, help_heading = "Output Options")]
     pub format: MapOutputFormat,
     /// Path to workspace directory (auto-discovered if omitted)
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -338,8 +342,8 @@ pub struct DepsArgs {
     /// Maximum number of edges to return
     #[arg(long, default_value_t = 50, help_heading = "Output Options")]
     pub limit: usize,
-    /// Output format
-    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    /// Output format (text, yaml, json)
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text, help_heading = "Output Options")]
     pub format: OutputFormat,
     /// Path to workspace directory (auto-discovered if omitted)
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -365,8 +369,8 @@ pub struct FindArgs {
     /// Maximum number of matches to return
     #[arg(long, default_value_t = 50, help_heading = "Output Options")]
     pub limit: usize,
-    /// Output format
-    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    /// Output format (text, yaml, json)
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text, help_heading = "Output Options")]
     pub format: OutputFormat,
     /// Path to workspace directory (auto-discovered if omitted)
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -420,6 +424,9 @@ pub struct CallersArgs {
     /// Include callers from test projects
     #[arg(long = "include-tests", default_value_t = false)]
     pub include_tests: bool,
+    /// Output format (text, yaml, json)
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
     /// Path to workspace directory
     #[arg(long, short = 'd')]
     pub dir: Option<PathBuf>,
@@ -451,8 +458,8 @@ pub struct CoverageArgs {
     /// Maximum number of symbol coverage entries to return (1 to 500)
     #[arg(short = 'l', long, default_value_t = 100, help_heading = "Output Options")]
     pub limit: usize,
-    /// Output format: yaml or json
-    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    /// Output format: text, yaml, or json
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text, help_heading = "Output Options")]
     pub format: OutputFormat,
     /// Path to workspace directory
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -490,6 +497,9 @@ pub struct DomainArgs {
     /// Hex color code for visualization
     #[arg(long, help_heading = "Metadata Options")]
     pub color: Option<String>,
+    /// Output format (text, yaml, json)
+    #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text, help_heading = "Output Options")]
+    pub format: OutputFormat,
     /// Workspace root directory
     #[arg(short = 'r', long, alias = "dir", help_heading = "Workspace & Configuration")]
     pub root: Option<PathBuf>,
@@ -624,8 +634,8 @@ pub struct QueryArgs {
     /// Maximum number of rows to return
     #[arg(long, help_heading = "Output Options")]
     pub limit: Option<usize>,
-    /// Output format (yaml, json, csv, tsv)
-    #[arg(long, value_enum, default_value_t = QueryOutputFormat::Yaml, help_heading = "Output Options")]
+    /// Output format (text, yaml, json, csv, tsv)
+    #[arg(long, value_enum, default_value_t = QueryOutputFormat::Text, help_heading = "Output Options")]
     pub format: QueryOutputFormat,
     /// Path to workspace directory (auto-discovered if omitted)
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -676,8 +686,8 @@ pub struct TestArgs {
     /// Maximum entries to return
     #[arg(short = 'l', long, help_heading = "Output Options")]
     pub limit: Option<usize>,
-    /// Output format ('yaml', 'json', 'list', 'commands')
-    #[arg(short = 'f', long, default_value = "yaml", help_heading = "Output Options")]
+    /// Output format ('text', 'yaml', 'json', 'list', 'commands')
+    #[arg(short = 'f', long, default_value = "text", help_heading = "Output Options")]
     pub format: String,
     /// Path to workspace directory
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
@@ -791,8 +801,8 @@ pub enum Command {
         /// Report workspace initialization health and counts only
         #[arg(long, default_value_t = false)]
         status: bool,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -825,8 +835,8 @@ pub enum Command {
         /// Maximum number of matches to return
         #[arg(long, default_value_t = 50)]
         limit: usize,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -839,6 +849,9 @@ pub enum Command {
         /// Inbound dependent-unit ratio threshold for shared libraries
         #[arg(long = "hub-threshold", default_value_t = 0.15)]
         hub_threshold: f64,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -847,7 +860,7 @@ pub enum Command {
         db: Option<PathBuf>,
     },
 
-    /// Extract a Personalized PageRank neighborhood slice around seed entities
+    /// Extract a ranked architectural neighborhood slice around seed entities
     #[command(display_order = HelpGroup::Navigation.order(9))]
     Slice {
         /// Seed unit names, routes, or table names
@@ -856,6 +869,9 @@ pub enum Command {
         /// Maximum number of selected units
         #[arg(long = "max-units", alias = "max-repos", default_value_t = 10)]
         max_units: usize,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -882,6 +898,9 @@ pub enum Command {
         /// Maximum hop depth for flow mode
         #[arg(long = "max-depth", default_value_t = 3)]
         max_depth: usize,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -896,6 +915,9 @@ pub enum Command {
         /// File or directory path (defaults to '.')
         #[arg(default_value = ".")]
         path: String,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -931,6 +953,9 @@ pub enum Command {
         /// Maximum hop depth
         #[arg(long = "max-depth", default_value_t = 5)]
         max_depth: usize,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -953,6 +978,9 @@ pub enum Command {
         /// Merge blast radius across all matching projects when a bare symbol name is ambiguous
         #[arg(long, default_value_t = false)]
         all: bool,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -966,6 +994,9 @@ pub enum Command {
     Lineage {
         /// Database table name
         table: String,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -989,6 +1020,9 @@ pub enum Command {
     /// Show workspace summary and index health
     #[command(visible_alias = "info", display_order = HelpGroup::Workspace.order(3))]
     Status {
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -1028,6 +1062,9 @@ pub enum Command {
         /// Show only unindexed extension gaps
         #[arg(long, default_value_t = false)]
         gaps: bool,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
@@ -1079,8 +1116,8 @@ pub enum Command {
         /// Optional project name filter
         #[arg(long)]
         project: Option<String>,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1141,7 +1178,7 @@ pub enum Command {
         action: Option<Box<EvidenceCommand>>,
     },
 
-    /// Run zero-config graph Architecture X-Ray (99%-pure laws, SCC surgical cuts, loop/lock I/O bombs, WL clones)
+    /// Run zero-config Architecture X-Ray (layer violations, dependency cycles, DB ownership, loop I/O, duplicates)
     #[command(visible_alias = "discover", display_order = HelpGroup::Architecture.order(10))]
     Xray(Box<XrayArgs>),
 }
@@ -1264,6 +1301,9 @@ pub enum GateCommand {
         /// Optional platform filter
         #[arg(short = 'p', long)]
         platform: Option<String>,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
 
     /// Run structural anomaly detection (dead_code, god_objects, empty_catches, all)
@@ -1277,6 +1317,9 @@ pub enum GateCommand {
         /// Maximum entries to return
         #[arg(short = 'l', long, default_value_t = 50)]
         limit: usize,
+        /// Output format (text, yaml, json)
+        #[arg(short = 'f', long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
         /// Path to workspace root
         #[arg(short = 'd', long, alias = "dir")]
         workspace: Option<PathBuf>,
@@ -1329,8 +1372,8 @@ pub enum BlueprintCommand {
         /// Output blueprint YAML path (defaults to <workspace>/.ce/blueprint.yaml)
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
-        /// Output summary format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output summary format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1347,8 +1390,8 @@ pub enum BlueprintCommand {
         /// Output blueprint YAML path (overwrites input blueprint in-place if omitted)
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
-        /// Output summary format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output summary format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1362,8 +1405,8 @@ pub enum BlueprintCommand {
         /// Overwrite existing scaffolded manifest/stub files
         #[arg(short = 'f', long, default_value_t = false)]
         overwrite: bool,
-        /// Output summary format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output summary format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1371,8 +1414,8 @@ pub enum BlueprintCommand {
     Status {
         /// Path to blueprint.yaml or target workspace directory
         blueprint: Option<PathBuf>,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1380,8 +1423,8 @@ pub enum BlueprintCommand {
     Next {
         /// Path to blueprint.yaml or target workspace directory
         blueprint: Option<PathBuf>,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 
@@ -1404,8 +1447,8 @@ pub enum BlueprintCommand {
         /// Do not persist updated Verified/Drifted statuses back to blueprint.yaml
         #[arg(long = "no-save", default_value_t = false)]
         no_save: bool,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        /// Output format (text, yaml, json)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 }

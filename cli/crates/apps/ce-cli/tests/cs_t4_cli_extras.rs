@@ -371,7 +371,7 @@ fn status_outputs_schema_version_in_yaml() {
     let (init_c, _, init_e) = run_ce(&["init", "StatusTestApp", "-d", &dir]);
     assert_eq!(init_c, 0, "init err: {init_e}");
 
-    let (st_c, st_out, st_err) = run_ce(&["status", "-d", &dir]);
+    let (st_c, st_out, st_err) = run_ce(&["status", "--format", "yaml", "-d", &dir]);
     assert_eq!(st_c, 0, "status err: {st_err}");
     let val: serde_yaml::Value = serde_yaml::from_str(&st_out).expect("parse status yaml");
     assert_eq!(
@@ -380,6 +380,11 @@ fn status_outputs_schema_version_in_yaml() {
         "status output:\n{st_out}"
     );
     assert_eq!(val["status"].as_str(), Some("ready"));
+
+    let (txt_c, txt_out, txt_err) = run_ce(&["status", "-d", &dir]);
+    assert_eq!(txt_c, 0, "status text err: {txt_err}");
+    assert!(txt_out.contains("Workspace:"), "{txt_out}");
+    assert!(txt_out.contains("schema v"), "{txt_out}");
 }
 
 #[test]
@@ -479,7 +484,7 @@ public class BrokenBean {
     let (scan_c, _, scan_e) = run_ce(&["scan", &dir, "--init"]);
     assert_eq!(scan_c, 0, "scan err: {scan_e}");
 
-    let (doc_c, doc_out, doc_e) = run_ce(&["doctor", "-d", &dir]);
+    let (doc_c, doc_out, doc_e) = run_ce(&["doctor", "--format", "yaml", "-d", &dir]);
     assert_eq!(doc_c, 0, "doctor err: {doc_e}");
     let doc_yaml: serde_yaml::Value = serde_yaml::from_str(&doc_out).expect("parse doctor yaml");
 

@@ -8,6 +8,7 @@ import {
   computeEchelonTiers,
   computeEchelonTierReasons,
   computeConcentricLayout,
+  computeAutoLayoutSizing,
   ConcentricNodeInput,
   ConcentricEdgeInput,
   ConcentricOrbitGuide,
@@ -153,13 +154,16 @@ export interface DomainArchitectureViewProps {
   onSetDomainOverride?: (serviceName: string, domain: string, context?: string, reset?: boolean) => void;
   availableDomains?: string[];
   isClustered?: boolean;
+  clusterMode?: 'off' | 'role' | 'domain';
   expandedClusters?: string[];
   onToggleClusterMode?: () => void;
+  onSetClusterMode?: (mode: 'off' | 'role' | 'domain') => void;
   onExpandCluster?: (clusterId: string) => void;
   onCollapseCluster?: (clusterId: string) => void;
   onCollapseAllClusters?: () => void;
   onRefresh?: () => void;
   onForceLoad?: () => void;
+  onTypeFiltersChange?: (filters: { hiddenTypes: string[]; groupedTypes: string[] }) => void;
   onOpenNodeGrid?: () => void;
   gateEditorRequest?: { gateId?: string; timestamp: number } | null;
   /** Allowed layout options. */
@@ -988,13 +992,16 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   onSetDomainOverride,
   availableDomains = [],
   isClustered = false,
+  clusterMode,
   expandedClusters = [],
   onToggleClusterMode,
+  onSetClusterMode,
   onExpandCluster,
   onCollapseCluster,
   onCollapseAllClusters,
   onRefresh,
   onForceLoad,
+  onTypeFiltersChange,
   onOpenNodeGrid,
   hudLabel,
   hudTitle,
@@ -1236,7 +1243,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, []);
 
   const openClusterDrillDown = useCallback((node: SelectedNodeDetail) => {
-    const cid = node.properties?.cluster_id || node.name || node.id.replace(/^(cluster|subcluster):/, '');
+    const cid =
+      node.properties?.cluster_id ||
+      node.properties?.clusterId ||
+      node.id.replace(/^(cluster|subcluster):/i, '') ||
+      node.name;
     const rawLabel = (node.displayName || node.name || cid).replace(/\s*\(\d+\)\s*$/, '');
     const wasAlreadyExpanded = expandedClustersRef.current.some(
       (x) => x.toLowerCase() === cid.toLowerCase()
@@ -1514,6 +1525,28 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     writeDomainSessionValue(`${storagePrefix}grouped_types`, JSON.stringify([...groupedTypes]));
   }, [groupedTypes, storagePrefix]);
 
+  // Propagate type hiding/grouping to server query when the graph is server-guarded or server-pre-grouped
+  const prevServerTypeFiltersKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!onTypeFiltersChange) return;
+    const isServerManaged =
+      graph?.metadata?.graphTooLarge === 'true' ||
+      Boolean(graph?.metadata?.serverGroupedTypes) ||
+      Boolean(graph?.metadata?.serverHiddenTypes);
+    const hiddenArr = Array.from(hiddenTypes).sort();
+    const groupedArr = Array.from(groupedTypes).sort();
+    const key = `${hiddenArr.join(',')}|${groupedArr.join(',')}`;
+    if (prevServerTypeFiltersKeyRef.current === '') {
+      prevServerTypeFiltersKeyRef.current = key;
+      return;
+    }
+    if (key === prevServerTypeFiltersKeyRef.current) return;
+    prevServerTypeFiltersKeyRef.current = key;
+    if (isServerManaged) {
+      onTypeFiltersChange({ hiddenTypes: hiddenArr, groupedTypes: groupedArr });
+    }
+  }, [hiddenTypes, groupedTypes, graph?.metadata?.graphTooLarge, graph?.metadata?.serverGroupedTypes, graph?.metadata?.serverHiddenTypes, onTypeFiltersChange]);
+
   useEffect(() => {
     writeDomainSessionValue(`${storagePrefix}custom_groups`, JSON.stringify(customGroups));
   }, [customGroups, storagePrefix]);
@@ -1640,22 +1673,28 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const handleFontSizeChange = useCallback((newSize: number) => {
     const clamped = Math.max(7, Math.min(24, newSize));
+    setAutoSizing(false);
+    autoSizingRef.current = false;
     setFontSize(clamped);
+    fontSizeRef.current = clamped;
     try {
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'false');
       localStorage.setItem('ce_domain_font_size', String(clamped));
     } catch { }
     if (cyRef.current) {
       const selNode = 'node';
       const selEdge = 'edge';
       const propFontSize = 'font-size';
+      const propMaxWidth = 'text-max-width';
       cyRef.current.style()
         .selector(selNode)
         .style(propFontSize, `${clamped}px`)
+        .style(propMaxWidth, `${Math.max(130, Math.round(clamped * 12))}px`)
         .selector(selEdge)
         .style(propFontSize, `${Math.max(6, Math.round(clamped * 0.82))}px`)
         .update();
     }
-  }, []);
+  }, [storagePrefix]);
 
   // Unified Right Side Panel State
   const [rightSidebarTab, setRightSidebarTab] = useState<'info' | 'orbits' | 'visibility' | 'settings'>(() => {
@@ -1835,6 +1874,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const spacingFactorRef = useRef<number>(1.0);
   spacingFactorRef.current = spacingFactor;
 
+  // Automatic icon & orbit sizing mode (defaults to true; flips to false on manual slider adjustment)
+  const [autoSizing, setAutoSizing] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(`${storagePrefix}auto_sizing_v1`);
+      return saved !== null ? saved === 'true' : true;
+    } catch { }
+    return true;
+  });
+  const autoSizingRef = useRef<boolean>(autoSizing);
+  autoSizingRef.current = autoSizing;
+
   // Distance between concentric orbits (px)
   const [orbitDistance, setOrbitDistance] = useState<number>(() => {
     return loadOrbitDistanceForLayout(storagePrefix, layoutName);
@@ -1844,14 +1894,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const handleOrbitDistanceChange = useCallback((newDist: number) => {
     const clamped = Math.max(100, Math.min(900, Math.round(newDist / 10) * 10));
+    setAutoSizing(false);
+    autoSizingRef.current = false;
     setOrbitDistance(clamped);
     orbitDistanceRef.current = clamped;
     try {
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'false');
       localStorage.setItem(`${storagePrefix}orbit_distance_${layoutName}`, String(clamped));
     } catch { }
     forceRelayoutRef.current = true;
     setRelayoutTrigger((prev) => prev + 1);
-  }, []);
+  }, [storagePrefix, layoutName]);
 
   // Minimum distance between nodes on the same orbit (px)
   const [minOrbitNodeDistance, setMinOrbitNodeDistance] = useState<number>(() => {
@@ -1862,14 +1915,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const handleMinOrbitNodeDistanceChange = useCallback((newDist: number) => {
     const clamped = Math.max(50, Math.min(400, Math.round(newDist / 5) * 5));
+    setAutoSizing(false);
+    autoSizingRef.current = false;
     setMinOrbitNodeDistance(clamped);
     minOrbitNodeDistanceRef.current = clamped;
     try {
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'false');
       localStorage.setItem(`${storagePrefix}min_orbit_dist_${layoutName}`, String(clamped));
     } catch { }
     forceRelayoutRef.current = true;
     setRelayoutTrigger((prev) => prev + 1);
-  }, []);
+  }, [storagePrefix, layoutName]);
 
   const loadBaseIconSizeForLayout = useCallback((prefix: string, layout: DomainLayoutName): number => {
     try {
@@ -1896,15 +1952,26 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const handleBaseIconSizeChange = useCallback((newSize: number) => {
     const clamped = Math.max(28, Math.min(84, Math.round(newSize)));
+    setAutoSizing(false);
+    autoSizingRef.current = false;
     setBaseIconSize(clamped);
     baseIconSizeRef.current = clamped;
     try {
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'false');
       localStorage.setItem(`${storagePrefix}base_icon_size_${layoutName}`, String(clamped));
       localStorage.setItem(`${storagePrefix}base_icon_size`, String(clamped));
     } catch { }
     forceRelayoutRef.current = true;
     setRelayoutTrigger((prev) => prev + 1);
   }, [storagePrefix, layoutName]);
+
+  const handleAutoSizingChange = useCallback((enabled: boolean) => {
+    setAutoSizing(enabled);
+    autoSizingRef.current = enabled;
+    try {
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, String(enabled));
+    } catch { }
+  }, [storagePrefix]);
 
   // Mouse wheel zoom sensitivity (default 1.0x with universal normalized wheel)
   const [wheelSensitivity, setWheelSensitivity] = useState<number>(() => {
@@ -2342,7 +2409,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       if (node.properties?.bgColor) bgColor = node.properties.bgColor;
       if (node.properties?.borderColor) borderColor = node.properties.borderColor;
       if (node.properties?.displayTag) tag = node.properties.displayTag;
-      if (isServerCluster) {
+      const isServerGroupedCategory = node.properties?.is_group === 'true';
+      if (isServerCluster || isServerGroupedCategory) {
         size = GROUP_NODE_SIZE;
       }
 
@@ -2377,8 +2445,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         tier: explicitTier,
         tierLabel: node.properties?.tier_label || undefined,
         tierReason: node.properties?.tier_reason || undefined,
-        isGroup: isServerCluster ? true : undefined,
-        groupType: isServerCluster ? 'cluster' : undefined,
+        isGroup: isServerCluster || isServerGroupedCategory ? true : undefined,
+        groupType: isServerCluster ? 'cluster' : isServerGroupedCategory ? 'category' : undefined,
+        groupKind: isServerGroupedCategory ? nodeKind : undefined,
         memberNodes: clusterMemberNodes,
         memberIds: clusterMemberNodes?.map((m) => m.id),
         inboundCallsCount: 0,
@@ -2413,7 +2482,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           shape: isServerCluster ? 'round-hexagon' : badgeMeta.shape,
           isGroup: isServerCluster ? 'true' : undefined,
           isCluster: isServerCluster ? 'true' : undefined,
-          parentClusterId: node.properties?.parent_cluster_id || undefined,
+          parentClusterId: node.properties?.parent_cluster_id || node.properties?.clusterId || undefined,
           bgColor,
           borderColor,
           size,
@@ -2482,12 +2551,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       } else if (isTopic) {
         cat = 'messaging';
         const hasTopicNode = tgtDetail.kind === 'Topic' || srcDetail.kind === 'Topic';
-        const isPub = edge.kind === 'PUBLISHES_TO' || edge.kind === 'PUBLISHED_BY' || edge.kind === 'PUBLISHES';
+        const isPub =
+          edge.kind === 'PUBLISHES_TO' ||
+          edge.kind === 'PUBLISHED_BY' ||
+          edge.kind === 'PUBLISHES' ||
+          edge.kind === 'PRODUCES';
         const isSub =
           !isPub &&
           (edge.kind === 'SUBSCRIBES_TO' ||
             edge.kind === 'SUBSCRIBED_BY' ||
             edge.kind === 'SUBSCRIBES' ||
+            edge.kind === 'CONSUMES' ||
             (tgtDetail.kind !== 'Topic' && srcDetail.kind === 'Topic'));
         label = !hasTopicNode ? (edge.properties?.label || 'PUBLISHES') : (isSub ? 'SUBSCRIBES' : 'PUBLISHES');
 
@@ -2875,7 +2949,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       for (const id of group.nodeIds) {
         if (!unhiddenNodeIds.has(id)) continue;
         memberIds.push(id);
-        const detail = rawGraph.detailMap.get(id);
+        const detail = effectiveDetailMapRef.current.get(id) ?? rawGraph.detailMap.get(id);
         if (detail) memberNodes.push(detail);
       }
       if (memberIds.length < 1) continue;
@@ -2885,7 +2959,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         nodeToGroupId.set(mId, groupId);
       }
 
-      const memberTiers = memberNodes.map((m) => m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2);
+      const memberTiers = memberNodes.map((m) =>
+        effectiveOrbitTier(orbitConfig, m.kind, m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2)
+      );
       const minTier = memberTiers.length > 0 ? Math.min(...memberTiers) : 2;
 
       const firstKind = memberNodes[0]?.kind;
@@ -2974,6 +3050,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     for (const n of unhiddenRawNodes) {
       const id = n.data.id as string;
       if (nodeToGroupId.has(id)) continue;
+      if (n.data.isGroup === 'true' || n.data.isCluster === 'true') continue;
       const k = n.data.kind as EntityKind;
       let bucket = ungroupedIdsByKind.get(k);
       if (!bucket) {
@@ -2996,7 +3073,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         const detail = rawGraph.detailMap.get(mId);
         if (detail) memberNodes.push(detail);
       }
-      const memberTiers = memberNodes.map((m) => m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2);
+      const memberTiers = memberNodes.map((m) =>
+        effectiveOrbitTier(orbitConfig, m.kind, m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2)
+      );
       const minTier = memberTiers.length > 0 ? Math.min(...memberTiers) : 2;
 
       const badgeMeta = getEntityBadgeMeta(kind);
@@ -3184,7 +3263,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               isInferred: Boolean(e.isInferred),
             });
           }
-          directVisibleEdgeKeys.add(`${effU}->${effV}`);
+          directVisibleEdgeKeys.add(`${effU}->${effV}:${e.category}`);
         }
       }
     }
@@ -3223,7 +3302,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 });
               }
             } else if (effP !== effS && visibleNodeIds.has(effP) && visibleNodeIds.has(effS)) {
-              if (directVisibleEdgeKeys.has(`${effP}->${effS}`)) continue;
+              if (directVisibleEdgeKeys.has(`${effP}->${effS}:messaging`)) continue;
 
               recordInteraction({
                 source: effP,
@@ -3581,7 +3660,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         for (const n of finalVisibleNodes) {
           const nid = n.data.id as string;
           const detail = effectiveDetailMap.get(nid);
-          const pCid = (detail?.properties?.parent_cluster_id || detail?.domain || '').toLowerCase();
+          const pCid = (
+            detail?.properties?.parent_cluster_id ||
+            detail?.properties?.clusterId ||
+            detail?.domain ||
+            ''
+          ).toLowerCase();
           if (pCid && pCid === targetCid) {
             clusterMemberIds.add(nid);
             allowedIds.add(nid);
@@ -3602,7 +3686,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           for (const n of finalVisibleNodes) {
             const nid = n.data.id as string;
             const detail = effectiveDetailMap.get(nid);
-            const cid = (detail?.properties?.cluster_id || detail?.name || '').toLowerCase();
+            const cid = (
+              detail?.properties?.cluster_id ||
+              detail?.properties?.clusterId ||
+              nid.replace(/^(cluster|subcluster):/i, '') ||
+              detail?.name ||
+              ''
+            ).toLowerCase();
             if (cid === targetCid || nid.toLowerCase() === `cluster:${targetCid}`) {
               addOneHop(nid);
             }
@@ -3725,7 +3815,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       visibleNodes: styledVisibleNodes,
       visibleEdges: safeVisibleEdges,
       hiddenNodeIdSet,
-      hiddenCount: rawGraph.allNodes.length - styledVisibleNodes.length,
+      hiddenCount: hiddenNodeIdSet.size,
       effectiveDetailMap,
       effectiveRawEdges,
       stats: {
@@ -3743,6 +3833,67 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState]);
 
   const nodeDetailMap = effectiveDetailMap;
+
+  // Automatically adapt Node Air, Orbit Distance, Min Distance on Orbit, Base Icon Size, and Font Size
+  // to visible graph density and viewport geometry
+  useEffect(() => {
+    if (!autoSizing || visibleNodes.length === 0) return;
+    const countsByTier = new Map<number, number>();
+    let hasGroups = false;
+    for (const n of visibleNodes) {
+      const t = typeof n.data?.echelonTier === 'number' ? n.data.echelonTier : 0;
+      countsByTier.set(t, (countsByTier.get(t) ?? 0) + 1);
+      if (n.data?.isGroup === 'true' || n.data?.kind === 'Cluster' || n.data?.kind === 'Group') {
+        hasGroups = true;
+      }
+    }
+    const sortedTiers = Array.from(countsByTier.keys()).sort((a, b) => a - b);
+    const orbitCounts = sortedTiers.map((t) => countsByTier.get(t) ?? 1);
+    let maxPerOrbit = 1;
+    for (const c of orbitCounts) {
+      if (c > maxPerOrbit) maxPerOrbit = c;
+    }
+    const vp = containerRef.current
+      ? { width: containerRef.current.clientWidth, height: containerRef.current.clientHeight }
+      : undefined;
+    const auto = computeAutoLayoutSizing(
+      visibleNodes.length,
+      countsByTier.size,
+      maxPerOrbit,
+      hasGroups,
+      orbitCounts,
+      vp
+    );
+    let layoutChanged = false;
+    if (Math.abs(auto.spacingFactor - spacingFactorRef.current) > 0.01) {
+      spacingFactorRef.current = auto.spacingFactor;
+      setSpacingFactor(auto.spacingFactor);
+      layoutChanged = true;
+    }
+    if (auto.baseIconSize !== baseIconSizeRef.current) {
+      baseIconSizeRef.current = auto.baseIconSize;
+      setBaseIconSize(auto.baseIconSize);
+      layoutChanged = true;
+    }
+    if (auto.orbitDistance !== orbitDistanceRef.current) {
+      orbitDistanceRef.current = auto.orbitDistance;
+      setOrbitDistance(auto.orbitDistance);
+      layoutChanged = true;
+    }
+    if (auto.minOrbitNodeDistance !== minOrbitNodeDistanceRef.current) {
+      minOrbitNodeDistanceRef.current = auto.minOrbitNodeDistance;
+      setMinOrbitNodeDistance(auto.minOrbitNodeDistance);
+      layoutChanged = true;
+    }
+    if (auto.fontSize !== fontSizeRef.current) {
+      fontSizeRef.current = auto.fontSize;
+      setFontSize(auto.fontSize);
+    }
+    if (layoutChanged) {
+      forceRelayoutRef.current = true;
+      setRelayoutTrigger((prev) => prev + 1);
+    }
+  }, [autoSizing, visibleNodes]);
 
   const sizeGuard = useMemo(
     () =>
@@ -4028,9 +4179,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const selNode = 'node';
       const selEdge = 'edge';
       const propFontSize = 'font-size';
+      const propMaxWidth = 'text-max-width';
       cyRef.current.style()
         .selector(selNode)
         .style(propFontSize, `${fontSize}px`)
+        .style(propMaxWidth, `${Math.max(130, Math.round(fontSize * 12))}px`)
         .selector(selEdge)
         .style(propFontSize, `${Math.max(6, Math.round(fontSize * 0.82))}px`)
         .update();
@@ -4222,7 +4375,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           kind,
           (n.data('echelonTier') as number) ?? rawGraph.echelonMap.get(id) ?? 2
         );
-        const detail = rawGraph.detailMap.get(id);
+        const detail = effectiveDetailMapRef.current.get(id) ?? rawGraph.detailMap.get(id);
         const isInfra = detail?.kind === 'Database' || detail?.kind === 'Topic' || detail?.kind === 'ExternalService';
         const rawDomain = isInfra ? undefined : (detail?.properties?.domainId || detail?.domain || detail?.properties?.intent_domain)?.replace(/^domain:/i, '').toLowerCase();
         const domainDisplayName = rawDomain ? (detail?.properties?.domainDisplayName || rawGraph.domainMap?.get(detail?.domain || '')?.displayName) : undefined;
@@ -4335,9 +4488,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         relabelMergedOrbits(layoutResult, orbitCfg, customOrbitTitlesRef.current);
         setConcentricGuides(layoutResult.guides);
         setConcentricPositions(new Map(layoutResult.positions));
+        const legendNodes: GraphCyNodeDefinition[] = [
+          ...visibleNodes,
+          ...rawGraph.allNodes.filter((n) => {
+            const nid = n.data.id as string;
+            const kind = n.data.kind as string;
+            const ech = effectiveOrbitTier(orbitCfg, kind, n.data.echelonTier ?? rawGraph.echelonMap.get(nid) ?? 2);
+            return hiddenOrbitTiers.has(ech);
+          }),
+        ];
         setOrbitLegendItems(
           buildAllOrbitLegendItems(
-            rawGraph.allNodes,
+            legendNodes,
             rawGraph.echelonMap,
             layoutResult.populatedOrbits,
             orbitCfg,
@@ -4362,6 +4524,21 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           effectiveOrder,
           baseIconSizeRef.current
         );
+        // Relabel merged swimlanes so combined tiers show their merged title on both guides and legend
+        const orbitByFirstLevel = new Map(orbitCfg.orbits.map((o) => [o[0], o]));
+        for (const lane of layoutResult.populatedLanes) {
+          const entry = orbitByFirstLevel.get(lane.levelIndex);
+          if (entry && entry.length > 1) {
+            lane.title = orbitTitle(entry, customOrbitTitlesRef.current);
+          }
+        }
+        for (const guide of layoutResult.lanes) {
+          const tierNum = Number(guide.id.replace('swimlane:', ''));
+          const entry = orbitByFirstLevel.get(tierNum);
+          if (entry && entry.length > 1) {
+            guide.title = orbitTitle(entry, customOrbitTitlesRef.current);
+          }
+        }
         layoutConfig = {
           name: 'preset',
           positions: (node: any) => layoutResult.positions.get(node.id()) || { x: 0, y: 0 },
@@ -4378,9 +4555,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           height: g.height / effSpacing,
         }));
         setSwimlaneGuides(layoutResult.lanes);
+        const swimlaneLegendNodes: GraphCyNodeDefinition[] = [
+          ...visibleNodes,
+          ...rawGraph.allNodes.filter((n) => {
+            const nid = n.data.id as string;
+            const kind = n.data.kind as string;
+            const ech = effectiveOrbitTier(orbitCfg, kind, n.data.echelonTier ?? rawGraph.echelonMap.get(nid) ?? 2);
+            return hiddenOrbitTiers.has(ech);
+          }),
+        ];
         setOrbitLegendItems(
           buildAllOrbitLegendItems(
-            rawGraph.allNodes,
+            swimlaneLegendNodes,
             rawGraph.echelonMap,
             layoutResult.populatedLanes.map((l) => ({
               levelIndex: l.levelIndex,
@@ -4596,9 +4782,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const handleSpacingChange = useCallback(
     (newFactor: number) => {
       const clamped = Math.max(0.4, Math.min(3.5, Math.round(newFactor * 10) / 10));
+      setAutoSizing(false);
+      autoSizingRef.current = false;
       setSpacingFactor(clamped);
       spacingFactorRef.current = clamped;
       try {
+        localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'false');
         localStorage.setItem(`${storagePrefix}spacing_${layoutName}`, String(clamped));
       } catch { }
 
@@ -5469,6 +5658,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       spacingFactor,
       orbitDistance,
       minOrbitNodeDistance,
+      autoSizing,
       autoRelayoutOnFilter,
       orbitConfig,
       hiddenOrbitTiers: Array.from(hiddenOrbitTiers),
@@ -5569,6 +5759,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleSpacingChange,
     handleOrbitDistanceChange,
     handleMinOrbitNodeDistanceChange,
+    handleAutoSizingChange,
     handleAutoRelayoutChange,
     handleForceRelayout,
     applyOrbitConfig,
@@ -5613,6 +5804,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleSpacingChange,
     handleOrbitDistanceChange,
     handleMinOrbitNodeDistanceChange,
+    handleAutoSizingChange,
     handleAutoRelayoutChange,
     handleForceRelayout,
     applyOrbitConfig,
@@ -5690,7 +5882,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           case 'UNGROUP_NODE': {
             const node = act.node;
             if (node.groupType === 'cluster' || node.id.startsWith('cluster:') || node.id.startsWith('subcluster:') || node.properties?.is_cluster === 'true') {
-              const cid = node.properties?.cluster_id || node.name || node.id;
+              const cid =
+                node.properties?.cluster_id ||
+                node.properties?.clusterId ||
+                node.id.replace(/^(cluster|subcluster):/i, '') ||
+                node.name;
               onExpandClusterRef.current?.(cid);
             } else if (node.id.startsWith('group:custom:')) {
               const cId = node.customGroupId || node.id.replace('group:custom:', '');
@@ -5732,6 +5928,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             break;
           case 'SET_MIN_ORBIT_NODE_DISTANCE':
             h.handleMinOrbitNodeDistanceChange(act.minOrbitNodeDistance);
+            break;
+          case 'SET_AUTO_SIZING':
+            h.handleAutoSizingChange(act.enabled);
             break;
           case 'SET_AUTO_RELAYOUT':
             h.handleAutoRelayoutChange(act.enabled);
@@ -5952,16 +6151,70 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   </button>
                 </>
               )}
-              {onToggleClusterMode && (
-                <button
-                  type="button"
-                  className={`domain-hud-btn${isClustered ? ' active' : ''}`}
-                  onClick={onToggleClusterMode}
-                  title={isClustered ? 'Switch to unclustered flat view' : 'Group services and shared libraries into automatic clusters'}
-                >
-                  {isClustered ? '🧩\u00A0Clusters\u00A0On' : '🧩\u00A0Clusters\u00A0Off'}
-                </button>
-              )}
+              {(onSetClusterMode || onToggleClusterMode) && (() => {
+                const activeMode: 'off' | 'role' | 'domain' =
+                  clusterMode ||
+                  (graph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+                  (isClustered ? 'role' : 'off');
+                if (onSetClusterMode) {
+                  return (
+                    <div
+                      className="domain-cluster-mode-group"
+                      role="group"
+                      aria-label="Clustering mode"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        borderRadius: 5,
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        background: 'rgba(15, 23, 42, 0.55)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {(
+                        [
+                          { id: 'off', label: 'Off', title: 'Flat unclustered project graph' },
+                          { id: 'role', label: 'By Role', title: 'Deterministic grouping by L4 project role (Apps, Services, Workers, Libraries, Infra)' },
+                          { id: 'domain', label: 'By Domain', title: 'Group projects by business domains from .ce/domains.json' },
+                        ] as const
+                      ).map((opt) => {
+                        const isAct = activeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onSetClusterMode(opt.id)}
+                            title={opt.title}
+                            style={{
+                              border: 'none',
+                              padding: '3px 7px',
+                              fontSize: 11,
+                              fontWeight: isAct ? 700 : 500,
+                              cursor: 'pointer',
+                              background: isAct ? 'rgba(56, 189, 248, 0.24)' : 'transparent',
+                              color: isAct ? '#7dd3fc' : '#94a3b8',
+                              borderRight: opt.id !== 'domain' ? '1px solid rgba(255, 255, 255, 0.08)' : 'none',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    className={`domain-hud-btn${isClustered ? ' active' : ''}`}
+                    onClick={onToggleClusterMode}
+                    title={isClustered ? 'Switch to unclustered flat view' : 'Group projects by L4 role'}
+                  >
+                    {isClustered ? '🧩\u00A0Clusters\u00A0On' : '🧩\u00A0Clusters\u00A0Off'}
+                  </button>
+                );
+              })()}
               {isClustered && expandedClusters.length > 0 && !focusState && onCollapseAllClusters && (
                 <button
                   type="button"
@@ -6151,7 +6404,66 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         <Panel id="center-canvas" minSize="30%" className="domain-dock-panel-center">
           <div className="domain-cytoscape-wrapper" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', flex: 1, position: 'relative', overflow: 'hidden' }}>
 
-      {sizeGuard.isGuarded ? (
+      {graph?.metadata?.domainsMissing === 'true' ? (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flex: 1,
+            gap: 12,
+            padding: 32,
+            textAlign: 'center',
+            color: '#cbd5e1',
+            position: 'relative',
+            zIndex: 10,
+          }}
+        >
+          <div style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+            Business Domains Not Identified Yet
+          </div>
+          <div style={{ fontSize: 12.5, color: '#94a3b8', maxWidth: 420, lineHeight: 1.5 }}>
+            No <code>.ce/domains.json</code> was found for this workspace. Run Domain Identification to group projects into meaningful business domains, or switch to <strong>By Role</strong> for deterministic L4 role grouping.
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <button
+              type="button"
+              onClick={() => getVsCodeApi()?.postMessage({ type: 'OPEN_VIEW', viewMode: 'domain-identifier' })}
+              style={{
+                padding: '6px 14px',
+                borderRadius: 6,
+                border: '1px solid rgba(56, 189, 248, 0.5)',
+                background: 'rgba(56, 189, 248, 0.2)',
+                color: '#7dd3fc',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              ✨ Identify Domains
+            </button>
+            {onSetClusterMode && (
+              <button
+                type="button"
+                onClick={() => onSetClusterMode('role')}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 6,
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  color: '#cbd5e1',
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                Switch to By Role
+              </button>
+            )}
+          </div>
+        </div>
+      ) : sizeGuard.isGuarded ? (
         <GraphTooLargeGuard
           guard={sizeGuard}
           viewTitle={hudTitle || (isMatrixMode ? 'Architecture Matrix' : 'Architecture Map')}
@@ -6696,7 +7008,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         className="domain-cytoscape-container"
         style={{
           display:
-            sizeGuard.isGuarded || isMatrixMode || layoutName === 'mermaid' || layoutName === 'orbital-3d'
+            graph?.metadata?.domainsMissing === 'true' ||
+            sizeGuard.isGuarded ||
+            isMatrixMode ||
+            layoutName === 'mermaid' ||
+            layoutName === 'orbital-3d'
               ? 'none'
               : 'block',
         }}
@@ -6805,7 +7121,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               contextMenu.nodeId.startsWith('cluster:') ||
               contextMenu.nodeId.startsWith('subcluster:')
             );
-            const parentClusterId = ctxDetail?.properties?.parent_cluster_id;
+            const parentClusterId = ctxDetail?.properties?.parent_cluster_id || ctxDetail?.properties?.clusterId;
             const isGroupNode = contextMenu.nodeId.startsWith('group:') || isServerCluster;
             const targetNodeIds = multiSelectedNodeIds.has(contextMenu.nodeId) && multiSelectedNodeIds.size > 1
               ? Array.from(multiSelectedNodeIds)
@@ -6916,22 +7232,29 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   <button
                     type="button"
                     className="context-menu-item"
+                    title="Isolate this group's internal members and direct neighbors"
                     onClick={() => {
                       openClusterDrillDown(ctxDetail);
                       setContextMenu(null);
                     }}
                   >
-                    <span>Open Cluster (Drill Down)</span>
+                    <span>Zoom Into Group</span>
                   </button>
                 )}
                 {isGroupNode && (
                   <button
                     type="button"
                     className="context-menu-item"
+                    title={isServerCluster ? "Expand this group's members directly on the current map" : 'Expand this group'}
                     onClick={() => {
                       const gId = contextMenu.nodeId;
                       if (isServerCluster) {
-                        const cid = ctxDetail?.properties?.cluster_id || ctxDetail?.name || gId;
+                        const cid =
+                          ctxDetail?.properties?.cluster_id ||
+                          ctxDetail?.properties?.clusterId ||
+                          gId.replace(/^(cluster|subcluster):/i, '') ||
+                          ctxDetail?.name ||
+                          gId;
                         onExpandClusterRef.current?.(cid);
                       } else if (gId.startsWith('group:custom:')) {
                         deleteCustomGroup(gId.replace('group:custom:', ''));
@@ -6942,7 +7265,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                       setSelectedNode(null);
                     }}
                   >
-                    <span>{isServerCluster ? 'Ungroup in Place' : 'Ungroup / Expand'}</span>
+                    <span>{isServerCluster ? 'Expand on Map' : 'Ungroup / Expand'}</span>
                   </button>
                 )}
                 {ctxDetail && (

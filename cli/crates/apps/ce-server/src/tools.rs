@@ -59,7 +59,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["yaml", "json", "mermaid", "c4"],
+                        "enum": ["yaml", "mermaid", "c4"],
                         "default": "yaml",
                         "description": "Output representation (default: 'yaml')."
                     },
@@ -803,14 +803,73 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["text", "json"],
+                        "enum": ["text", "yaml"],
                         "default": "text",
-                        "description": "Output format: compact 'text' (default, token-efficient) or structured 'json'."
+                        "description": "Output format: compact 'text' (default, token-efficient) or structured 'yaml'."
                     },
                     "workspacePath": {
                         "type": ["string", "null"],
                         "default": null,
                         "description": "Optional absolute path to the workspace root directory."
+                    }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY,
+        },
+        ToolDefinition {
+            name: "run_architecture_xray",
+            title: "Run Zero-Config Architecture X-Ray",
+            description: "Analyze the workspace graph for layer boundary breaches, circular import tangles with surgical cut edges, direct SQL table access / missing paired writes, DB/network calls inside loops or locks, misplaced files, and structural code clones with missing peer calls. Returns compact YAML.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 10,
+                        "description": "Maximum findings per detector section (default: 10)."
+                    },
+                    "emitGates": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, writes discovered architectural boundary & table-ownership laws as SIG YAML gates under .ce/gates/discovered/."
+                    },
+                    "workspacePath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional absolute path to the target workspace root directory."
+                    }
+                }
+            }),
+            annotations: ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        },
+        ToolDefinition {
+            name: "diagnose_workspace",
+            title: "Diagnose Workspace Index Health and Parse Gaps",
+            description: "Inspect index health, total graph node/edge counts, ScanIssue parse or enrichment warnings, and unindexed source file extensions on disk. Returns compact YAML.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "issuesOnly": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, returns only ScanIssue parse/enrichment warnings."
+                    },
+                    "gapsOnly": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, returns only unindexed file extension gaps."
+                    },
+                    "workspacePath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional absolute path to the target workspace root directory."
                     }
                 }
             }),

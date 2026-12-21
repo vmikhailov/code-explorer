@@ -56,6 +56,56 @@ impl<'a> PassProgress<'a> {
         }
     }
 
+    /// Emits a structured `BlockStarted` event for a logical sub-block inside this pass.
+    #[inline]
+    pub fn begin_block(&self, local_fraction: f32, event: &'static str) {
+        let Some(tracker) = self.tracker else {
+            return;
+        };
+        let f = local_fraction.clamp(0.0, 1.0);
+        let phase_frac = self.start_frac + (self.end_frac - self.start_frac) * f;
+        tracker.begin_block(self.phase, phase_frac, Some(self.pass_name), event);
+    }
+
+    /// Emits a structured intra-block `Tick` with separate `event` name and optional `local_pct`
+    /// (`0..=100`). Zero string formatting occurs when throttled/deduplicated.
+    #[inline]
+    pub fn tick(&self, local_fraction: f32, event: &'static str, local_pct: Option<u8>) {
+        let Some(tracker) = self.tracker else {
+            return;
+        };
+        let f = local_fraction.clamp(0.0, 1.0);
+        let phase_frac = self.start_frac + (self.end_frac - self.start_frac) * f;
+        tracker.report_tick(
+            self.phase,
+            phase_frac,
+            Some(self.pass_name),
+            self.pass_idx,
+            self.total_passes,
+            event,
+            local_pct,
+        );
+    }
+
+    /// Emits a structured `BlockCompleted` event for a logical sub-block inside this pass.
+    #[inline]
+    pub fn end_block(&self, local_fraction: f32, event: &'static str, detail: Option<&str>) {
+        let Some(tracker) = self.tracker else {
+            return;
+        };
+        let f = local_fraction.clamp(0.0, 1.0);
+        let phase_frac = self.start_frac + (self.end_frac - self.start_frac) * f;
+        tracker.end_block(
+            self.phase,
+            phase_frac,
+            Some(self.pass_name),
+            self.pass_idx,
+            self.total_passes,
+            event,
+            detail,
+        );
+    }
+
     #[inline]
     pub fn report(&self, local_fraction: f32, message_fn: impl FnOnce() -> String) {
         let Some(tracker) = self.tracker else {
@@ -108,14 +158,15 @@ impl PassContext<'_> {
     }
 }
 
+/// Quantizes pass-local completion to 5% steps (`0, 5, 10, ..., 95, 100`) so
+/// inner loops never spam logs with 1%-by-1% updates.
 #[inline]
-pub(crate) fn local_pct(done: usize, total: usize) -> u32 {
-    if total == 0 {
+pub(crate) fn local_pct(done: usize, total: usize) -> u8 {
+    if total == 0 || done >= total {
         return 100;
     }
-    ((done as f32 / total as f32) * 100.0)
-        .clamp(0.0, 100.0)
-        .round() as u32
+    let raw = ((done as f32 / total as f32) * 100.0).clamp(0.0, 99.0) as u8;
+    (raw / 5) * 5
 }
 
 /// Delta metrics emitted by a single [`GraphPass`] execution.

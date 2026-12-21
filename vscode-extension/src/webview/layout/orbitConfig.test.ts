@@ -26,7 +26,7 @@ test('merging adjacent orbits produces one entry and one title', () => {
   assert.deepEqual(merged.orbits, [[0], [1, 2, 3], [4], [5]]);
   assert.equal(effectiveOrbitTier(merged, 'Topic', 2), 1);
   assert.equal(orbitTitle([1, 2]).includes(' + '), true);
-  assert.equal(orbitTitle([4, 5]), 'Databases & Storage + External Services & Libraries');
+  assert.equal(orbitTitle([4, 5]), 'External Services & Libraries + Databases & Storage');
 });
 
 test('split restores single orbits and merge does not mutate its input', () => {

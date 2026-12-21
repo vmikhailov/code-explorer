@@ -42,7 +42,10 @@ pub use options::{
 pub use ownership::{OwnershipIndex, ResolvedProject};
 pub use passes::{GraphPass, PassContext, PassStats};
 pub use persist::init_empty_workspace_db;
-pub use progress::{ProgressDetail, ProgressEvent, ProgressEventSink, ProgressPhase, ProgressTracker};
+pub use progress::{
+    ProgressDetail, ProgressEvent, ProgressEventKind, ProgressEventSink, ProgressPhase,
+    ProgressTracker,
+};
 pub use semantics::{
     CallSemanticAction, CallSemanticRule, DecoratorEndpointRule, DefaultLanguageSemantics,
     ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,

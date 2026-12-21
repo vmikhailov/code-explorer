@@ -47,10 +47,10 @@ test('computeEchelonTiers: topological longest-path layering with DB and Externa
   assert.equal(tiers.get('svc:core'), 2, 'Core called by gateway should be Orbit 2');
   assert.equal(tiers.get('topic:events'), 2, 'Topic published by gateway should be Orbit 2');
   assert.equal(tiers.get('worker:cron'), 3, 'Worker consuming topic should be Orbit 3');
-  assert.equal(tiers.get('db:postgres'), 4, 'Database sits on dedicated tail orbit after core layers');
-  assert.equal(tiers.get('ext:stripe'), 5, 'ExternalService sits on outermost tail orbit');
-  assert.equal(tiers.get('lib:common'), 5, 'Library sits on outermost tail orbit');
-  assert.equal(tiers.get('lib:shared'), 5, 'SharedLibrary sits on outermost tail orbit');
+  assert.equal(tiers.get('ext:stripe'), 4, 'ExternalService sits on penultimate tail orbit before Databases');
+  assert.equal(tiers.get('lib:common'), 4, 'Library sits on penultimate tail orbit before Databases');
+  assert.equal(tiers.get('lib:shared'), 4, 'SharedLibrary sits on penultimate tail orbit before Databases');
+  assert.equal(tiers.get('db:postgres'), 5, 'Database sits on outermost tail orbit');
 });
 
 test('computeEchelonTiers: Orbit 1 contains only entrypoint-reachable services and SUBSCRIBES reverses into Topic -> Service', () => {
@@ -256,18 +256,70 @@ test('computeConcentricLayout: Optional Messaging Orbit - cleanly skipped when n
     // Echelon 2 (Topic) is completely omitted!
     { id: 'svc-t2', echelonTier: 3 },
     { id: 'worker-1', echelonTier: 3 },
-    { id: 'db-1', echelonTier: 4 },
+    { id: 'db-1', echelonTier: 5 },
   ];
 
   const result = computeConcentricLayout(visibleNodes, [], 1.0);
 
-  // Exactly 4 populated orbits (0, 1, 3, 4)
+  // Exactly 4 populated orbits (0, 1, 3, 5)
   assert.equal(result.populatedOrbits.length, 4);
   // Labels are dynamically renumbered 0, 1, 2, 3 without gap!
   assert.ok(result.populatedOrbits[0].label.startsWith('Orbit 0:'));
   assert.ok(result.populatedOrbits[1].label.startsWith('Orbit 1:'));
   assert.ok(result.populatedOrbits[2].label.startsWith('Orbit 2: Second Echelon'));
   assert.ok(result.populatedOrbits[3].label.startsWith('Orbit 3: Databases'));
+});
+
+test('computeConcentricLayout: staggers consecutive single-node orbits to avoid collinear edge overlap', () => {
+  const visibleNodes: ConcentricNodeInput[] = [
+    { id: 'app:vscode', echelonTier: 0, kind: 'App' },
+    { id: 'cluster:parser', echelonTier: 1, kind: 'Group' },
+    { id: 'cluster:ce', echelonTier: 2, kind: 'Group' },
+    { id: 'cluster:libs', echelonTier: 4, kind: 'SharedLibrary' },
+    { id: 'db:sqlite', echelonTier: 5, kind: 'Database' },
+  ];
+  const visibleEdges: ConcentricEdgeInput[] = [
+    { source: 'cluster:parser', target: 'cluster:ce', category: 'service_call' },
+    { source: 'cluster:parser', target: 'cluster:libs', category: 'service_call' },
+    { source: 'cluster:parser', target: 'db:sqlite', category: 'database' },
+    { source: 'cluster:ce', target: 'cluster:libs', category: 'service_call' },
+    { source: 'cluster:ce', target: 'db:sqlite', category: 'database' },
+    { source: 'cluster:libs', target: 'db:sqlite', category: 'database' },
+  ];
+
+  const result = computeConcentricLayout(visibleNodes, visibleEdges, 1.0);
+  const angles = ['cluster:parser', 'cluster:ce', 'cluster:libs', 'db:sqlite'].map(
+    (id) => result.nodeAngles.get(id)!
+  );
+  // Not all 4 single-node rings should collapse onto the exact same vertical ray
+  const distinctRays = new Set(angles.map((a) => Math.round(a * 10)));
+  assert.ok(distinctRays.size >= 3, `expected staggered angles, got: ${angles.join(', ')}`);
+});
+
+test('computeAutoLayoutSizing: computes all 5 layout & typography parameters cohesively', async () => {
+  const { computeAutoLayoutSizing } = await import('./concentricLayout');
+  const domainMap = computeAutoLayoutSizing(13, 3, 7, true, [7, 2, 4], { width: 960, height: 820 });
+  const medium = computeAutoLayoutSizing(35, 5, 10, false, [4, 10, 8, 7, 6], { width: 960, height: 820 });
+  const large = computeAutoLayoutSizing(180, 6, 40, false, [10, 40, 40, 35, 30, 25], { width: 960, height: 820 });
+
+  assert.equal(domainMap.spacingFactor, 1.0);
+  assert.ok(domainMap.baseIconSize > medium.baseIconSize, 'small domain map gets larger icons than medium');
+  assert.ok(medium.baseIconSize > large.baseIconSize, 'medium graph gets larger icons than large');
+
+  const clusterRenderedSize = Math.round(domainMap.baseIconSize * (68 / 52));
+  assert.ok(
+    domainMap.minOrbitNodeDistance >= clusterRenderedSize * 2.1,
+    `expected >= 2.1x cluster size center-to-center (${clusterRenderedSize * 2.1}), got ${domainMap.minOrbitNodeDistance}`
+  );
+  assert.ok(
+    domainMap.orbitDistance >= 140 && domainMap.orbitDistance <= 210,
+    `expected compact orbitDistance for sparse outer orbits [7, 2, 4], got ${domainMap.orbitDistance}`
+  );
+  assert.ok(
+    domainMap.fontSize >= 15 && domainMap.fontSize <= 24,
+    `expected crisp readable fontSize for 13-node domain map, got ${domainMap.fontSize}`
+  );
+  assert.ok(domainMap.minOrbitNodeDistance > large.minOrbitNodeDistance);
 });
 
 test('computeConcentricEquispacedLayout: guarantees strictly equal spacing and valid positions', async () => {

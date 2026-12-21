@@ -197,6 +197,16 @@ pub fn apply_rust_uast_semantics<'a>(
             &type_id_by_name_line,
             out,
         );
+
+        extract_rust_http_dispatch_endpoints(
+            arena,
+            root,
+            ctx,
+            project_key,
+            &test_mod_ranges,
+            &fn_id_by_name_line,
+            out,
+        );
     }
 
     promote_file_calls_to_module_init(
@@ -255,6 +265,166 @@ fn collect_rust_uast_crate_imports(
             _ => {}
         }
         true
+    });
+}
+
+/// Extracts REST/HTTP endpoints from pure-Rust HTTP dispatch functions (e.g. `hyper`, `tiny_http`,
+/// or custom TCP HTTP servers) that route requests via `if path == "/api/..."` or `match path { "/api/..." => ... }`.
+fn extract_rust_http_dispatch_endpoints<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_key: &str,
+    test_mod_ranges: &[(u32, u32)],
+    fn_id_by_name_line: &FxHashMap<(String, u32), String>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let mut seen_eps: FxHashSet<String> = out
+        .parsed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Endpoint)
+        .map(|n| n.id.clone())
+        .collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        let NodePayload::FunctionDeclaration {
+            name,
+            body: Some(body_id),
+            ..
+        } = &node.payload
+        else {
+            return true;
+        };
+
+        let (fn_line, _) = node.span.start_pos_1based();
+        if test_mod_ranges
+            .iter()
+            .any(|&(s, e)| fn_line >= s && fn_line <= e)
+        {
+            return false;
+        }
+
+        let Some(body_node) = arena.get(*body_id) else {
+            return false;
+        };
+        let sig_start = (node.span.start_byte as usize).min(src.len());
+        let sig_end = (body_node.span.start_byte as usize)
+            .max(sig_start)
+            .min(src.len());
+        let sig_text = src.get(sig_start..sig_end).unwrap_or("");
+        let is_http_dispatcher = sig_text.contains("HttpResponse")
+            || sig_text.contains("HttpRequest")
+            || (sig_text.contains("Response") && sig_text.contains("Request"));
+        if !is_http_dispatcher {
+            return false;
+        }
+
+        let fn_name = name.as_trimmed(src);
+        let fn_tokens: Vec<&str> = fn_name
+            .split('_')
+            .filter(|t| !t.is_empty())
+            .collect();
+        let has_tok = |want: &str| fn_tokens.iter().any(|t| t.eq_ignore_ascii_case(want));
+        let default_method = if has_tok("post") {
+            "POST"
+        } else if has_tok("put") {
+            "PUT"
+        } else if has_tok("delete") || has_tok("del") {
+            "DELETE"
+        } else if has_tok("patch") {
+            "PATCH"
+        } else {
+            "GET"
+        };
+
+        let enclosing_id = fn_id_by_name_line
+            .get(&(fn_name.to_owned(), fn_line))
+            .map(String::as_str)
+            .unwrap_or(file_id.as_str());
+
+        arena.walk_preorder_pruning(*body_id, |cid| {
+            let Some(cn) = arena.get(cid) else {
+                return false;
+            };
+            if let NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+                value,
+            } = &cn.payload
+            {
+                let raw = value.as_trimmed(src).trim_matches('"');
+                let is_route_lit = raw.len() >= 3
+                    && raw.starts_with('/')
+                    && !raw.chars().any(char::is_whitespace)
+                    && (raw.starts_with("/api/")
+                        || raw.starts_with("/v1/")
+                        || raw.starts_with("/v2/")
+                        || matches!(raw, "/ws" | "/health" | "/metrics"));
+                if !is_route_lit {
+                    return true;
+                }
+
+                // Only treat string literals that appear in a route comparison/match condition
+                // (`==`, `=>`, `starts_with(`, `strip_prefix(`), never JSON response fields.
+                let byte_pos = (cn.span.start_byte as usize).min(src.len());
+                let line_start = src[..byte_pos].rfind('\n').map_or(0, |p| p + 1);
+                let line_end = src[byte_pos..]
+                    .find('\n')
+                    .map_or(src.len(), |p| byte_pos + p);
+                let line_str = src.get(line_start..line_end).unwrap_or("");
+                let is_route_cond = line_str.contains("==")
+                    || line_str.contains("=>")
+                    || line_str.contains("starts_with(")
+                    || line_str.contains("strip_prefix(");
+                if !is_route_cond {
+                    return true;
+                }
+
+                let http_method = if line_str.contains("\"POST\"") {
+                    "POST"
+                } else if line_str.contains("\"PUT\"") {
+                    "PUT"
+                } else if line_str.contains("\"DELETE\"") {
+                    "DELETE"
+                } else if line_str.contains("\"PATCH\"") {
+                    "PATCH"
+                } else if line_str.contains("\"GET\"") {
+                    "GET"
+                } else {
+                    default_method
+                };
+
+                let route = normalize_http_route("", raw);
+                let (ep_line, _) = cn.span.start_pos_1based();
+                let ep_id = ids::endpoint_id(project_key, http_method, &route);
+                if seen_eps.insert(ep_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method} {route}"))
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("rust")
+                            .with_line_range(ep_line, ep_line)
+                            .with_prop("protocol", "REST")
+                            .with_prop("http_method", http_method)
+                            .with_prop("route", route)
+                            .with_prop("framework", "rust-http"),
+                    );
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        enclosing_id,
+                        &ep_id,
+                        RelationshipKind::Exposes,
+                    ));
+                }
+            }
+            true
+        });
+
+        false
     });
 }
 

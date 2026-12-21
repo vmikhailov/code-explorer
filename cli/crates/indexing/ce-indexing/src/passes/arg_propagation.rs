@@ -185,7 +185,7 @@ impl GraphPass for ArgPropagationPass {
                             round * total_slices + i,
                             MAX_PROPAGATION_ROUNDS * total_slices,
                         );
-                        progress.report(frac, || format!("Propagating call arguments ({pct}%)..."));
+                        progress.tick(frac, "Propagating call arguments", Some(pct));
                     }
                     let Some(ref val) = cs.resolved_value else {
                         continue;
@@ -347,7 +347,7 @@ impl GraphPass for ArgPropagationPass {
                         round * total_slices_bw + i,
                         MAX_PROPAGATION_ROUNDS * total_slices_bw,
                     );
-                    progress.report(frac, || format!("Inferring parameter natures ({pct}%)..."));
+                    progress.tick(frac, "Inferring parameter natures", Some(pct));
                 }
                 let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
                     continue;
@@ -456,7 +456,7 @@ impl GraphPass for ArgPropagationPass {
             if total_slices_idx > 0 && i > 0 && (i & 0x3FF) == 0 {
                 let frac = 0.58 + (i as f32 / total_slices_idx as f32) * 0.10;
                 let pct = crate::passes::local_pct(i, total_slices_idx);
-                progress.report(frac, || format!("Indexing call slices ({pct}%)..."));
+                progress.tick(frac, "Indexing call slices", Some(pct));
             }
             slice_info
                 .entry((cs.caller, cs.arg_index, cs.line, cs.raw_expr.trim().to_owned()))
@@ -485,9 +485,7 @@ impl GraphPass for ArgPropagationPass {
             if total_fns > 0 && fn_i > 0 && (fn_i & 0xFF) == 0 {
                 let frac = 0.68 + (fn_i as f32 / total_fns as f32) * 0.30;
                 let pct = crate::passes::local_pct(fn_i, total_fns);
-                progress.report(frac, || {
-                    format!("Grounding function argument sinks ({pct}%)...")
-                });
+                progress.tick(frac, "Grounding function argument sinks", Some(pct));
             }
             let owner_file = ctx.graph.owner_file(fn_idx);
             let fn_lang = fn_language(ctx.graph, fn_idx).to_owned();
@@ -1353,26 +1351,22 @@ impl GraphPass for ArgPropagationPass {
         }
 
         if prof {
-            stats.push_sub_timing("call_targets", t_targets_ms as u64, None);
-            stats.push_sub_timing(
-                "const_prop",
+            record_arg_prop_sub_timings(
+                &mut stats,
+                t_targets_ms as u64,
                 t_const_prop_ms as u64,
-                Some(format!("{const_rounds} rounds, {const_prop_resolved} resolved")),
-            );
-            stats.push_sub_timing("aux_maps", t_aux_ms as u64, None);
-            stats.push_sub_timing(
-                "param_natures",
+                const_rounds,
+                const_prop_resolved,
+                t_aux_ms as u64,
                 t_nat_prop_ms as u64,
-                Some(format!("{nat_rounds} rounds, {} natures", param_natures.len())),
-            );
-            stats.push_sub_timing("existing_args", t_existing_args_ms as u64, None);
-            stats.push_sub_timing("materialize_slices", t_materialize_ms as u64, None);
-            stats.push_sub_timing(
-                "finalize",
+                nat_rounds,
+                param_natures.len(),
+                t_existing_args_ms as u64,
+                t_materialize_ms as u64,
                 t6.elapsed().as_millis() as u64,
-                Some(format!(
-                    "flows={n_flows} targeted={n_targeted} new_tables={n_new_tables}"
-                )),
+                n_flows,
+                n_targeted,
+                n_new_tables,
             );
         }
         stats.summary = Some(format!(
@@ -1382,6 +1376,47 @@ impl GraphPass for ArgPropagationPass {
         ));
         stats
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_arg_prop_sub_timings(
+    stats: &mut PassStats,
+    t_targets_ms: u64,
+    t_const_prop_ms: u64,
+    const_rounds: usize,
+    const_prop_resolved: usize,
+    t_aux_ms: u64,
+    t_nat_prop_ms: u64,
+    nat_rounds: usize,
+    param_natures_len: usize,
+    t_existing_args_ms: u64,
+    t_materialize_ms: u64,
+    t_finalize_ms: u64,
+    n_flows: usize,
+    n_targeted: usize,
+    n_new_tables: usize,
+) {
+    stats.push_sub_timing("call_targets", t_targets_ms, None);
+    stats.push_sub_timing(
+        "const_prop",
+        t_const_prop_ms,
+        Some(format!("{const_rounds} rounds, {const_prop_resolved} resolved")),
+    );
+    stats.push_sub_timing("aux_maps", t_aux_ms, None);
+    stats.push_sub_timing(
+        "param_natures",
+        t_nat_prop_ms,
+        Some(format!("{nat_rounds} rounds, {param_natures_len} natures")),
+    );
+    stats.push_sub_timing("existing_args", t_existing_args_ms, None);
+    stats.push_sub_timing("materialize_slices", t_materialize_ms, None);
+    stats.push_sub_timing(
+        "finalize",
+        t_finalize_ms,
+        Some(format!(
+            "flows={n_flows} targeted={n_targeted} new_tables={n_new_tables}"
+        )),
+    );
 }
 
 #[inline]

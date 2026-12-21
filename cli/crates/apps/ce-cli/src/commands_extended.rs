@@ -16,6 +16,8 @@ fn invoke_mcp_tool(
     args: Map<String, Value>,
     dir: Option<&Path>,
     db: Option<&Path>,
+    format: OutputFormat,
+    hint: Option<&str>,
 ) -> Result<ExitCode, String> {
     let resolved_db: Option<PathBuf> = db.map(Path::to_path_buf).or_else(|| {
         ce_storage::custom_ce_data_dir_override().map(|custom| {
@@ -48,7 +50,12 @@ fn invoke_mcp_tool(
         if result.is_error {
             eprintln!("{text}");
         } else {
-            println!("{text}");
+            let rendered =
+                crate::human_fmt::format_mcp_payload(text, hint.unwrap_or(tool_name), format);
+            print!("{rendered}");
+            if !rendered.ends_with('\n') {
+                println!();
+            }
         }
     }
     if result.is_error {
@@ -61,6 +68,7 @@ fn invoke_mcp_tool(
 pub fn cmd_clusters(
     cluster: Option<&str>,
     hub_threshold: f64,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -69,7 +77,7 @@ pub fn cmd_clusters(
         args.insert("clusterName".into(), json!(c));
     }
     args.insert("hubThreshold".into(), json!(hub_threshold));
-    invoke_mcp_tool("get_workspace_clusters", args, dir, db)
+    invoke_mcp_tool("get_workspace_clusters", args, dir, db, format, None)
 }
 
 pub fn cmd_contracts(
@@ -77,6 +85,7 @@ pub fn cmd_contracts(
     direction: &str,
     entry_point: Option<&str>,
     max_depth: usize,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -87,13 +96,18 @@ pub fn cmd_contracts(
         args.insert("entryPoint".into(), json!(ep));
     }
     args.insert("maxDepth".into(), json!(max_depth));
-    invoke_mcp_tool("get_service_contracts", args, dir, db)
+    invoke_mcp_tool("get_service_contracts", args, dir, db, format, None)
 }
 
-pub fn cmd_outline(path: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+pub fn cmd_outline(
+    path: &str,
+    format: OutputFormat,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("filePath".into(), json!(path));
-    invoke_mcp_tool("get_file_outline", args, dir, db)
+    invoke_mcp_tool("get_file_outline", args, dir, db, format, None)
 }
 
 pub fn cmd_snippets(
@@ -117,7 +131,7 @@ pub fn cmd_snippets(
     };
     let mut args = Map::new();
     args.insert("nodes".into(), json!(yaml_payload));
-    invoke_mcp_tool("fetch_code_snippets", args, dir, None)
+    invoke_mcp_tool("fetch_code_snippets", args, dir, None, OutputFormat::Text, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,6 +142,7 @@ pub fn cmd_callers(
     project: Option<&str>,
     all: bool,
     include_tests: bool,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -146,13 +161,14 @@ pub fn cmd_callers(
     if all {
         args.insert("all".into(), json!(true));
     }
-    invoke_mcp_tool("get_callers", args, dir, db)
+    invoke_mcp_tool("get_callers", args, dir, db, format, None)
 }
 
 pub fn cmd_trace(
     start: &str,
     end: &str,
     max_depth: usize,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -160,14 +176,16 @@ pub fn cmd_trace(
     args.insert("startFunction".into(), json!(start));
     args.insert("endFunction".into(), json!(end));
     args.insert("maxDepth".into(), json!(max_depth));
-    invoke_mcp_tool("get_call_chain", args, dir, db)
+    invoke_mcp_tool("get_call_chain", args, dir, db, format, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_impact(
     symbol: &str,
     file: Option<&str>,
     project: Option<&str>,
     all: bool,
+    format: OutputFormat,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -182,13 +200,18 @@ pub fn cmd_impact(
     if all {
         args.insert("all".into(), json!(true));
     }
-    invoke_mcp_tool("analyze_code_impact", args, dir, db)
+    invoke_mcp_tool("analyze_code_impact", args, dir, db, format, None)
 }
 
-pub fn cmd_lineage(table: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+pub fn cmd_lineage(
+    table: &str,
+    format: OutputFormat,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("tableName".into(), json!(table));
-    invoke_mcp_tool("inspect_data_lineage", args, dir, db)
+    invoke_mcp_tool("inspect_data_lineage", args, dir, db, format, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,8 +240,10 @@ pub fn cmd_test(
     if is_coverage {
         let out_fmt = if format.eq_ignore_ascii_case("json") {
             OutputFormat::Json
-        } else {
+        } else if format.eq_ignore_ascii_case("yaml") || format.eq_ignore_ascii_case("yml") {
             OutputFormat::Yaml
+        } else {
+            OutputFormat::Text
         };
         return cmd_coverage(
             project,
@@ -299,7 +324,14 @@ pub fn cmd_test(
     if let Some(l) = limit {
         args.insert("limit".into(), json!(l));
     }
-    invoke_mcp_tool("get_affected_tests", args, dir, db)
+    let out_fmt = if format.eq_ignore_ascii_case("json") {
+        OutputFormat::Json
+    } else if format.eq_ignore_ascii_case("yaml") || format.eq_ignore_ascii_case("yml") {
+        OutputFormat::Yaml
+    } else {
+        OutputFormat::Text
+    };
+    invoke_mcp_tool("get_affected_tests", args, dir, db, out_fmt, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -329,15 +361,7 @@ pub fn cmd_coverage(
     let report = svc
         .static_test_coverage(project, path_prefix, effective_status, limit)
         .map_err(|e| e.to_string())?;
-    let rendered = match format {
-        OutputFormat::Json => {
-            serde_json::to_string_pretty(&report).map_err(|e| format!("JSON encode error: {e}"))?
-        }
-        OutputFormat::Yaml => {
-            serde_yaml::to_string(&report).map_err(|e| format!("YAML encode error: {e}"))?
-        }
-    };
-    println!("{rendered}");
+    crate::human_fmt::print_output(&report, format, None)?;
 
     if let Some(min_pct) = threshold
         && report.method_coverage_percentage < min_pct
@@ -362,6 +386,7 @@ pub fn cmd_domain(
     icon: Option<&str>,
     color: Option<&str>,
     reassign_to: Option<&str>,
+    format: OutputFormat,
     root: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -374,9 +399,7 @@ pub fn cmd_domain(
     match action.to_ascii_lowercase().as_str() {
         "list" | "ls" => {
             let cfg = ce_http_server::mutations::load_domains_config(&ws_root);
-            let yaml =
-                serde_yaml::to_string(&cfg).map_err(|e| format!("YAML encode error: {e}"))?;
-            println!("{yaml}");
+            crate::human_fmt::print_output(&cfg, format, None)?;
             Ok(ExitCode::SUCCESS)
         }
         "add" | "upsert" => {
@@ -493,10 +516,14 @@ pub fn cmd_domain(
     }
 }
 
-pub fn cmd_status(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+pub fn cmd_status(
+    format: OutputFormat,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("statusOnly".into(), json!(true));
-    invoke_mcp_tool("get_taxonomy", args, dir, db)
+    invoke_mcp_tool("get_taxonomy", args, dir, db, format, Some("status"))
 }
 
 pub fn cmd_clear(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
@@ -540,6 +567,7 @@ pub fn cmd_gate_list(
     workspace: Option<&Path>,
     category: Option<&str>,
     platform: Option<&str>,
+    format: OutputFormat,
 ) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("listOnly".into(), json!(true));
@@ -549,13 +577,14 @@ pub fn cmd_gate_list(
     if let Some(p) = platform {
         args.insert("platform".into(), json!(p));
     }
-    invoke_mcp_tool("check_semantic_gates", args, workspace, None)
+    invoke_mcp_tool("check_semantic_gates", args, workspace, None, format, None)
 }
 
 pub fn cmd_gate_anomalies(
     mode: &str,
     project: &str,
     limit: usize,
+    format: OutputFormat,
     workspace: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
@@ -563,7 +592,7 @@ pub fn cmd_gate_anomalies(
     args.insert("anomalies".into(), json!(mode));
     args.insert("projectName".into(), json!(project));
     args.insert("limit".into(), json!(limit));
-    invoke_mcp_tool("check_semantic_gates", args, workspace, db)
+    invoke_mcp_tool("check_semantic_gates", args, workspace, db, format, None)
 }
 
 pub fn cmd_gate_ratchet(

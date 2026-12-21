@@ -16,6 +16,8 @@ export interface DomainSettingsPanelProps {
   spacingFactor: number;
   orbitDistance: number;
   minOrbitNodeDistance: number;
+  autoSizing?: boolean;
+  onSetAutoSizing?: (enabled: boolean) => void;
   autoRelayoutOnFilter: boolean;
   onSetSpacing: (factor: number) => void;
   onSetOrbitDistance: (dist: number) => void;
@@ -50,6 +52,8 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
   spacingFactor,
   orbitDistance,
   minOrbitNodeDistance,
+  autoSizing = true,
+  onSetAutoSizing,
   autoRelayoutOnFilter,
   onSetSpacing,
   onSetOrbitDistance,
@@ -155,8 +159,8 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                 <span className="setting-name">Node Air (Spacing)</span>
                 <span
                   className="domain-hud-value-badge"
-                  onClick={() => onSetSpacing(1.0)}
-                  title="Click to reset air to 1.0x"
+                  onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetSpacing(1.0))}
+                  title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset air to 1.0x'}
                 >
                   {spacingFactor.toFixed(1)}x
                 </span>
@@ -196,13 +200,38 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                 <div className="setting-label-row">
                   <span className="setting-icon">🪐</span>
                   <span className="setting-name">Orbit Distance</span>
-                  <span
-                    className="domain-hud-value-badge"
-                    onClick={() => onSetOrbitDistance(280)}
-                    title="Click to reset orbit distance to 280px"
-                  >
-                    {orbitDistance}px
-                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {onSetAutoSizing && (
+                      <button
+                        type="button"
+                        onClick={() => onSetAutoSizing(!autoSizing)}
+                        title={
+                          autoSizing
+                            ? 'Auto-sizing active (adapts icon size & orbit spacing to graph density)'
+                            : 'Manual override active — click to restore Auto sizing'
+                        }
+                        style={{
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: `1px solid ${autoSizing ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.14)'}`,
+                          background: autoSizing ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                          color: autoSizing ? '#7dd3fc' : '#94a3b8',
+                        }}
+                      >
+                        {autoSizing ? 'Auto' : 'Manual'}
+                      </button>
+                    )}
+                    <span
+                      className="domain-hud-value-badge"
+                      onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetOrbitDistance(280))}
+                      title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset orbit distance to 280px'}
+                    >
+                      {orbitDistance}px
+                    </span>
+                  </div>
                 </div>
                 <div className="setting-slider-row">
                   <button
@@ -417,17 +446,42 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
             </div>
 
             {/* Base Icon Size Control */}
-            <div className="display-setting-row" title="Adjust baseline node icon size (28px - 84px, default 52px)">
+            <div className="display-setting-row" title="Adjust baseline node icon size (28px - 84px; Auto adapts to graph density)">
               <div className="setting-label-row">
                 <span className="setting-icon">🎨</span>
                 <span className="setting-name">Base Icon Size</span>
-                <span
-                  className="domain-hud-value-badge"
-                  onClick={() => onSetBaseIconSize(52)}
-                  title="Click to reset base icon size to 52px"
-                >
-                  {baseIconSize}px
-                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  {onSetAutoSizing && (
+                    <button
+                      type="button"
+                      onClick={() => onSetAutoSizing(!autoSizing)}
+                      title={
+                        autoSizing
+                          ? 'Auto-sizing active (adapts icon size & orbit spacing to graph density)'
+                          : 'Manual override active — click to restore Auto sizing'
+                      }
+                      style={{
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: `1px solid ${autoSizing ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.14)'}`,
+                        background: autoSizing ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                        color: autoSizing ? '#7dd3fc' : '#94a3b8',
+                      }}
+                    >
+                      {autoSizing ? 'Auto' : 'Manual'}
+                    </button>
+                  )}
+                  <span
+                    className="domain-hud-value-badge"
+                    onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetBaseIconSize(52))}
+                    title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset base icon size to 52px'}
+                  >
+                    {baseIconSize}px
+                  </span>
+                </div>
               </div>
               <div className="setting-slider-row">
                 <button
@@ -459,14 +513,14 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
             </div>
 
             {/* Font Size Control */}
-            <div className="display-setting-row" title="Adjust graph label font size (7px - 24px)">
+            <div className="display-setting-row" title="Adjust graph label font size (7px - 24px; Auto adapts to fit zoom)">
               <div className="setting-label-row">
                 <span className="setting-icon">🔤</span>
                 <span className="setting-name">Font Size</span>
                 <span
                   className="domain-hud-value-badge"
-                  onClick={() => onSetFontSize(10)}
-                  title="Click to reset font size to 10px"
+                  onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetFontSize(10))}
+                  title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset font size to 10px'}
                 >
                   {fontSize}px
                 </span>
