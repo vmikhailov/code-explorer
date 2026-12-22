@@ -245,12 +245,13 @@ Run `ce detector schema --template` to scaffold a detector, `ce detector validat
 
 ## Benchmarks
 
+- **`3.8×–11.8×` faster indexing, `3.1×` smaller DB & `30×` faster MCP startup** vs Google Cloud `SpannerCG` across `7` OSS repos (`twenty` 2.49M LOC: `31.1 s` / `448 MB` vs `3m 14s` / `1.37 GB`; `100%` vs `67%` L1–L3 recall, `97.1%` vs `0%` SQL/queues) — [Case 12](./benchmarks/12-code-explorer-vs-spannercg/README.md).
 - **Up to `68.8×` faster indexing & `216×` faster incremental updates** vs `code-review-graph` (`laravel`: `3.88 s` / `63 MB` vs `4m 27s` / `858 MB`; `fastapi`: `0.72 s` vs `40.44 s`) — [Case 11](./benchmarks/11-code-explorer-vs-code-review-graph/README.md).
 - **`25×` fewer tokens & `7×` faster** on a 324-service enterprise audit vs `ripgrep` (`100%` vs `82%` recall, `0` missed services) — [Case 02](./benchmarks/02-enterprise-microservices-deep-audit/README.md).
 - **`2.24×` fewer tokens & `1.43×` faster** on zero-spoiler feature coding in `twentyhq/twenty` (`36.5k` files), passing `15/15` specs & `21/21` architectural gates — [Case 09](./benchmarks/09-zero-spoiler-context-pack-vs-bare-agent/README.md).
 - **`100%` code recall & `97.5%` DB/queue recall** across `371` ground-truth items (`19×` faster than `Graphify`, `2.5–3.3×` faster than `codebase-memory-mcp`) — [Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md).
 
-Full methodology, raw transcripts, and all 11 reproducible case studies: **[`benchmarks/README.md`](./benchmarks/README.md)** · **[code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
+Full methodology, raw transcripts, and all 12 reproducible case studies: **[`benchmarks/README.md`](./benchmarks/README.md)** · **[code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
 
 ---
 

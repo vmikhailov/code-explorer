@@ -1,11 +1,11 @@
 # CodeExplorer Benchmarks: Real-Life Feature Coding, Agent Audits & Graph Engines
 
-We run three complementary benchmark tracks across 11 reproducible case studies:
+We run three complementary benchmark tracks across 12 reproducible case studies:
 1. **Real-Life Feature Coding & Architectural Guardrails (`Cases 10, 09, 08, 07 & 06`)** — measuring how fast an AI agent implements new production features + Jest unit tests on a `2.49M` LOC monorepo (`twentyhq/twenty`), whether it catches and self-heals hidden domain-boundary violations copied from legacy code (`CodeExplorer` vs `codebase-memory-mcp` across a 4-task, 12-run ablation matrix), one-shot task context packs (`Case 09`), CQRS read/write separation across 13 open-source repos (`Case 10`), and deterministic `0`-token pre-commit gates (`ce gate check` & SHA-256 ratchet) on `argoproj/argo-cd`.
 2. **Autonomous Multi-Hop Architectural Audits (`Cases 01, 02 & 05`)** — measuring how much time, tokens, and missed dependencies a semantic graph saves an LLM on read-only blast-radius and data-lineage audits compared to `codebase-memory-mcp` (`CBM`) or `ripgrep`.
-3. **Graph Engine Head-to-Head (`Cases 03, 04 & 11`)** — measuring cold scan speed, incremental updates, DB footprint, CLI/MCP query latency, and extraction recall across `371` source-verified items without an LLM in the loop.
+3. **Graph Engine Head-to-Head (`Cases 03, 04, 11 & 12`)** — measuring cold scan speed, incremental updates, DB footprint, CLI/MCP query latency, and extraction recall across `371` source-verified items without an LLM in the loop.
 
-Live interactive versions of all 10 reports are published at **[https://code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
+Live interactive versions of all 12 reports are published at **[https://code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
 
 ---
 
@@ -39,13 +39,14 @@ Two identical AI agents receive the exact same multi-hop architectural audit tas
 
 ---
 
-## 3. Deterministic Indexer & MCP Benchmarks (`Cases 03, 04 & 11`)
+## 3. Deterministic Indexer & MCP Benchmarks (`Cases 03, 04, 11 & 12`)
 
 No LLM in the loop. Tools index the same pinned commits from a cold state and are measured on scan speed, incremental updates, SQLite footprint, query latency, and extraction recall.
 
 <!-- BEGIN:md.catalog_engines_table -->
 | Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (`130` Items) | Group B: Queues, DB & SQL (`241` Items) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| **[Case Study 12: `CodeExplorer` vs Google Cloud `SpannerCG`](./12-code-explorer-vs-spannercg/README.md)**<br>7-repo cold/incremental speed, DB footprint, stdio MCP startup/latency & 371-item recall | `twenty`, `immich`, `flask`, `gin`, `fastapi`, `ollama`, `laravel` (`7` OSS repos) | `CodeExplorer v2.5.6`<br>vs<br>`SpannerCG v0.1.19` | **`twenty`**: `31.1s` (`448 MB`) vs `193.7s` (`1.37 GB`) — **`6.2×` faster**, **`3.1×` smaller DB**<br>**`7/7` wins**: **`3.8×–11.8×`** faster cold (`2.2×–7.2×` less RAM), **`30×`** faster MCP init (`9 ms` vs `267 ms`), **`374×`** faster 1st query on `twenty` | **`100%` vs `67%`**<br>`ce` `130/130` vs `SCG` `87/130`<br>(`5` wins, `3` ties, `0` losses) | **`97.1%` (`234/241`)**<br>vs<br>Not modeled in `SpannerCG` (`0/241`) |
 | **[Case Study 11: `CodeExplorer` vs `code-review-graph`](./11-code-explorer-vs-code-review-graph/README.md)**<br>Cold build, 2-file incremental update, CLI query latency & SQLite footprint | `flask`, `gin`, `fastapi`, `ollama`, `laravel` (`5` OSS repos) | `CodeExplorer v2.5.0`<br>vs<br>`code-review-graph v2.4.0.1` | **`fastapi`**: `0.72s` (`12.2 MB`) vs `40.44s` (`116.7 MB`) — **`56.5×` faster**<br>**`laravel`**: `3.88s` (`63.0 MB`) vs `266.65s` (`857.8 MB`) — **`68.8×` faster** (**`216×`** faster 2-file incremental, **`13.6×`** smaller DB) | `ce`: `28–71 ms` CLI queries<br>vs<br>`crg`: `314–783 ms` | `ce`: `22–37` node kinds (SQL, HTTP, queues, clusters)<br>vs<br>`crg`: `6–7` code-only kinds |
 | **[Case Study 03: `CodeExplorer` vs `codebase-memory-mcp`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`CBM` | **`immich`**: `ce` `4.77s` (`67.2 MB`) vs `CBM` `15.91s` (`225.1 MB`) — **`3.34×` faster**<br>**`twenty`**: `ce` `36.38s` (`449.7 MB`) vs `CBM` `92.11s` (`738.7 MB`) — **`2.53×` faster** | **`100%` vs `50%`**<br>`ce` `130/130` vs `CBM` `65/130`<br>(`8` wins, `0` ties, `0` losses) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `CBM` (`0/241`) |
 | **[Case Study 04: `CodeExplorer` vs `Graphify`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`Graphify` | **`immich`**: `ce` `4.77s` vs `Graphify` `46.87s` (**`9.8×` faster**)<br>**`twenty`**: `ce` `36.38s` vs `Graphify` `691.48s` (**`19.0×` faster**) | **`100%` vs `37%`**<br>`ce` `130/130` vs `Graphify` `48/130`<br>(`6` wins, `2` ties, `0` losses; `100%` tie on `C6`) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `Graphify` (`0/241`) |
@@ -56,11 +57,12 @@ No LLM in the loop. Tools index the same pinned commits from a cold state and ar
 ## Tested Participants & Versions
 
 <!-- BEGIN:md.catalog_participants -->
-1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.3.1` (Native Rust `v2.3.1` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
-2. **codebase-memory-mcp (`CBM`)**: `v0.13.0` in Case 03; `v0.12.1` in earlier agent runs (`win32-x64` Go + SQLite binary, `17` MCP tools)
-3. **Graphify (`graphifyy`)**: `v0.9.130` (Python 3.12, Tree-sitter + NetworkX `--code-only`, `13` MCP tools + 6 resources)
-4. **code-review-graph (`crg`)**: `v2.4.0.1` (Python 3.12, Tree-sitter + NetworkX + SQLite, `30` MCP tools)
-4. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` (Case 02) + `view_file`
-5. **LLM Models**: `Gemini 3.8 Flash` (Cases 01, 02, 05, 07 & 08) & `Gemini 4 Argon (Medium)` (Case 09, symmetric system prompts across paired runs)
-6. **Pinned Target Commits**: `twentyhq/twenty @ b9ef7107` (Case 01), `twentyhq/twenty @ 12e8fae4` (Cases 03, 04, 07, 08 & 09), `immich-app/immich @ 2153d22f` (Cases 03 & 04), `OrchardCMS/OrchardCore @ 05ad2d9a` (Case 05), `argoproj/argo-cd @ 58eefc9` (Case 06)
+1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.5.6` (Native Rust `v2.5.6` in Case 12, `v2.5.0` in Case 11, `v2.3.1` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `21` MCP tools)
+2. **Google Cloud SpannerCG (`@google-cloud/spannercg`)**: `v0.1.19` in Case 12 (Node.js 22.18 `node:sqlite` + `web-tree-sitter` WASM, official npm release config, `9` MCP tools)
+3. **codebase-memory-mcp (`CBM`)**: `v0.13.0` in Case 03; `v0.12.1` in earlier agent runs (`win32-x64` Go + SQLite binary, `17` MCP tools)
+4. **Graphify (`graphifyy`)**: `v0.9.130` (Python 3.12, Tree-sitter + NetworkX `--code-only`, `13` MCP tools + 6 resources)
+5. **code-review-graph (`crg`)**: `v2.4.0.1` (Python 3.12, Tree-sitter + NetworkX + SQLite, `30` MCP tools)
+6. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` (Case 02) + `view_file`
+7. **LLM Models**: `Gemini 3.8 Flash` (Cases 01, 02, 05, 07 & 08) & `Gemini 4 Argon (Medium)` (Case 09, symmetric system prompts across paired runs)
+8. **Pinned Target Commits**: `twentyhq/twenty @ b9ef7107` (Case 01), `twentyhq/twenty @ 12e8fae4` (Cases 03, 04, 07, 08, 09 & 12), `immich-app/immich @ 2153d22f` (Cases 03, 04 & 12), `OrchardCMS/OrchardCore @ 05ad2d9a` (Case 05), `argoproj/argo-cd @ 58eefc9` (Case 06)
 <!-- END:md.catalog_participants -->
