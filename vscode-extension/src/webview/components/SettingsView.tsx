@@ -3,6 +3,15 @@ import {
   groupModelsByReasoningEffort,
   resolveBestEffortVariant,
 } from '../domain/modelEffortGrouping';
+import {
+  SettingsIcon,
+  SparklesIcon,
+  GlobeIcon,
+  PackageIcon,
+  PlugIcon,
+  SaveIcon,
+  XIcon,
+} from './Icons';
 
 export type AiProvider = 'builtin' | 'openai' | 'gguf';
 
@@ -136,8 +145,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }}
       >
         <div>
-          <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: 'var(--vscode-foreground, #fff)', margin: 0 }}>
-            ⚙️ AI &amp; Model Settings
+          <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: 'var(--vscode-foreground, #fff)', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <SettingsIcon size={18} />
+            <span>AI &amp; Model Settings</span>
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: '0.88rem', opacity: 0.8 }}>
             Configure LLM providers for architectural domain discovery, intent distillation, and bounded context clustering.
@@ -155,7 +165,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             fontWeight: 500,
           }}
         >
-          ✕ Close
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><XIcon size={13} /><span>Close</span></span>
         </button>
       </div>
 
@@ -178,7 +188,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <span style={{ fontSize: '1.2rem' }}>✨</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', color: '#38bdf8' }}><SparklesIcon size={16} /></span>
               <strong style={{ fontSize: '0.95rem', color: '#38bdf8' }}>Built-in IDE Model</strong>
               <span
                 style={{
@@ -212,7 +222,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <span style={{ fontSize: '1.2rem' }}>🌐</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', color: '#fbbf24' }}><GlobeIcon size={16} /></span>
               <strong style={{ fontSize: '0.95rem', color: '#fbbf24' }}>OpenAI / Ollama / LM Studio</strong>
             </div>
             <p style={{ margin: 0, fontSize: '0.82rem', opacity: 0.85, lineHeight: 1.4 }}>
@@ -233,7 +243,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <span style={{ fontSize: '1.2rem' }}>📦</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', color: '#a78bfa' }}><PackageIcon size={16} /></span>
               <strong style={{ fontSize: '0.95rem', color: '#a78bfa' }}>Embedded GGUF (llama.cpp)</strong>
             </div>
             <p style={{ margin: 0, fontSize: '0.82rem', opacity: 0.85, lineHeight: 1.4 }}>
@@ -500,7 +510,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               marginRight: '12px',
             }}
           >
-            {isTesting ? 'Testing connection...' : '🔌 Test Connection'}
+            {isTesting ? 'Testing connection...' : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><PlugIcon size={13} /><span>Test Connection</span></span>}
           </button>
 
           {testResult && (
@@ -533,7 +543,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             fontSize: '0.92rem',
           }}
         >
-          💾 Save Settings
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><SaveIcon size={14} /><span>Save Settings</span></span>
         </button>
         {saveSuccess && (
           <span style={{ color: '#34d399', fontSize: '0.88rem', fontWeight: 600 }}>

@@ -279,6 +279,8 @@ pub static TYPESCRIPT_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemant
         "@angular/core",
         "@angular/platform-browser",
         "react-dom",
+        "react-native",
+        "expo",
         "vue",
         "svelte",
         "next",

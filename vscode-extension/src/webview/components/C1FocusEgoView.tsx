@@ -1,5 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { ClassifiedC1Node, ClassifiedC1Edge } from './C1SystemContextView';
+import {
+  CrosshairIcon,
+  ArrowDownLeftIcon,
+  ArrowUpRightIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  FileTextIcon,
+} from './Icons';
 
 export interface C1FocusEgoViewProps {
   nodes: ClassifiedC1Node[];
@@ -117,7 +125,10 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
       {/* Top Focus Selector Bar */}
       <div className="c1-ego-topbar">
         <div className="c1-ego-selector-group">
-          <span className="c1-ego-label">🎯 Focused Service:</span>
+          <span className="c1-ego-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <CrosshairIcon size={12} />
+            <span>Focused Service:</span>
+          </span>
           <select
             className="c1-ego-select"
             value={currentNode.id}
@@ -129,7 +140,6 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
           >
             {nodes.map((n) => (
               <option key={n.id} value={n.id}>
-                {n.category === 'app' ? '🌐' : n.category === 'external' ? '🔌' : '⚙️'}{' '}
                 {n.displayName || n.name} ({n.category.toUpperCase()})
               </option>
             ))}
@@ -148,7 +158,7 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
         {/* Left Column: Inbound Callers */}
         <div className="c1-ego-col c1-ego-inbound">
           <div className="c1-ego-col-header">
-            <span className="col-icon">📥</span>
+            <span className="col-icon"><ArrowDownLeftIcon size={14} /></span>
             <span className="col-title">Inbound Consumers ({inboundCallers.length})</span>
             <span className="col-subtitle">Services calling this target</span>
           </div>
@@ -179,7 +189,7 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
                     </span>
                   </div>
                   <div className="card-title">{node.displayName || node.name}</div>
-                  <div className="card-hint">Click to pivot 🎯</div>
+                  <div className="card-hint">Click to pivot</div>
                 </div>
               ))
             )}
@@ -196,8 +206,9 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
 
             <h2 className="hero-title">{currentNode.displayName || currentNode.name}</h2>
             {currentNode.filePath && (
-              <div className="hero-path" title={currentNode.filePath}>
-                📂 {currentNode.filePath.split('/').slice(-3).join('/')}
+              <div className="hero-path" title={currentNode.filePath} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <FolderOpenIcon size={12} />
+                <span>{currentNode.filePath.split('/').slice(-3).join('/')}</span>
               </div>
             )}
 
@@ -220,8 +231,10 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
                   className="hero-btn primary"
                   onClick={() => onDrillDownToC2(currentNode.name)}
                   title="Open Project Component Flow"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                 >
-                  🔀 Drill Down to Flow
+                  <GitBranchIcon size={12} />
+                  <span>Drill Down to Flow</span>
                 </button>
               )}
               {onOpenFile && currentNode.filePath && (
@@ -229,8 +242,10 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
                   className="hero-btn secondary"
                   onClick={() => onOpenFile(currentNode.filePath!, currentNode.lineStart)}
                   title="Open source code file"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                 >
-                  📄 Source Code
+                  <FileTextIcon size={12} />
+                  <span>Source Code</span>
                 </button>
               )}
             </div>
@@ -240,7 +255,7 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
         {/* Right Column: Outbound Dependencies */}
         <div className="c1-ego-col c1-ego-outbound">
           <div className="c1-ego-col-header">
-            <span className="col-icon">📤</span>
+            <span className="col-icon"><ArrowUpRightIcon size={14} /></span>
             <span className="col-title">Outbound Dependencies ({outboundDeps.length})</span>
             <span className="col-subtitle">Services called by this target</span>
           </div>
@@ -271,7 +286,7 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
                     </span>
                   </div>
                   <div className="card-title">{node.displayName || node.name}</div>
-                  <div className="card-hint">Click to pivot 🎯</div>
+                  <div className="card-hint">Click to pivot</div>
                 </div>
               ))
             )}

@@ -329,7 +329,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
     <FlowGraphView
       hudLabel="CI/CD Pipeline"
       groupsLabel="Workflows"
-      overviewIcon="🚀"
+      overviewIcon="rocket"
       emptyTitle="No CI/CD Workflows Found"
       emptyDescription="Supports GitHub Actions (.github/workflows/*.yml), GitLab CI, Azure Pipelines, and CircleCI."
       loading={loading}

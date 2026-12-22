@@ -4,6 +4,24 @@ import { GraphData, GraphNode, GraphEdge } from '../../../../proto/types';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
 import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
 import { GraphTooLargeGuard } from './GraphTooLargeGuard';
+import {
+  PuzzleIcon,
+  ShieldIcon,
+  MaximizeFitIcon,
+  GlobeIcon,
+  CrosshairIcon,
+  CpuIcon,
+  RefreshCwIcon,
+  SparklesIcon,
+  LandmarkIcon,
+  RotateCcwIcon,
+  TagIcon,
+  ZapIcon,
+  MailIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  BarChartIcon,
+} from './Icons';
 
 export interface BoundedContextFile {
   filePath: string;
@@ -622,7 +640,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       {/* Top Floating HUD */}
       <div className="bounded-context-hud">
         <div className="hud-title-section">
-          <div className="hud-badge-icon">🧩</div>
+          <div className="hud-badge-icon"><PuzzleIcon size={18} /></div>
           <div className="hud-title-group">
             <h2>Bounded Context Map</h2>
             <div className="hud-subtitle">
@@ -630,8 +648,9 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               <span>•</span>
               <span>{totalIntents} Files Analyzed</span>
               {totalPureDomains > 0 && (
-                <span className="hud-metrics-pill">
-                  🛡️ {totalPureDomains} Pure Domains
+                <span className="hud-metrics-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <ShieldIcon size={11} />
+                  <span>{totalPureDomains} Pure Domains</span>
                 </span>
               )}
             </div>
@@ -688,8 +707,8 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
             onChange={(e) => setLineCurveMode(e.target.value as typeof lineCurveMode)}
             title="Line Curve Style"
           >
-            <option value="bezier">〰️ Bezier Curves</option>
-            <option value="straight">📏 Straight Lines</option>
+            <option value="bezier">Bezier Curves</option>
+            <option value="straight">Straight Lines</option>
           </select>
 
           {lineCurveMode === 'bezier' && (
@@ -734,8 +753,10 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
             className="hud-btn-toggle"
             onClick={handleFitView}
             title="Fit to screen"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
-            ⛶ Fit
+            <MaximizeFitIcon size={12} />
+            <span>Fit</span>
           </button>
         </div>
       </div>
@@ -751,7 +772,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               setIsolatedContextId(null);
             }}
           >
-            🌐 All Domains ({contexts.length})
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><GlobeIcon size={12} /><span>All Domains ({contexts.length})</span></span>
           </button>
           {domains.map((dom) => {
             const count = contexts.filter((c) => c.domainId === dom.id).length;
@@ -766,7 +787,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
                 }}
                 title={dom.description}
               >
-                <span>{dom.icon || '🎯'} {dom.displayName}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CrosshairIcon size={11} /><span>{dom.displayName}</span></span>
                 <span style={{ fontSize: '10px', opacity: 0.7 }}>({count})</span>
               </button>
             );
@@ -778,7 +799,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       {isolatedContextId && (
         <div className="context-isolation-banner">
           <div className="isolation-banner-left">
-            <span>🎯 Context Isolation Mode:</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CrosshairIcon size={12} /><span>Context Isolation Mode:</span></span>
             <strong>{contexts.find((c) => c.id === isolatedContextId)?.displayName}</strong>
             <span style={{ opacity: 0.8, fontSize: '11px' }}>
               (Showing upstream &amp; downstream interactions only)
@@ -805,7 +826,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           />
         ) : !hasIntents || contexts.length === 0 ? (
           <div className="bounded-context-empty">
-            <div className="empty-icon">🧠</div>
+            <div className="empty-icon"><CpuIcon size={28} /></div>
             <div className="empty-title">No AI Bounded Contexts Discovered Yet</div>
             <div className="empty-desc">
               Run architectural intent distillation using the embedded SLM to automatically classify files
@@ -819,14 +840,16 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
                 <button
                   className="empty-action-btn"
                   onClick={onRefresh}
-                  style={{ background: '#334155', color: '#e2e8f0', borderColor: '#475569' }}
+                  style={{ background: '#334155', color: '#e2e8f0', borderColor: '#475569', display: 'inline-flex', alignItems: 'center', gap: 5 }}
                 >
-                  🔄 Check / Reload
+                  <RefreshCwIcon size={12} />
+                  <span>Check / Reload</span>
                 </button>
               )}
               {onTriggerIntent && (
-                <button className="empty-action-btn" onClick={onTriggerIntent}>
-                  ✨ Distill Architectural Intents
+                <button className="empty-action-btn" onClick={onTriggerIntent} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SparklesIcon size={12} />
+                  <span>Distill Architectural Intents</span>
                 </button>
               )}
             </div>
@@ -840,7 +863,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           <div className="context-detail-drawer">
             <div className="drawer-header">
               <div className="drawer-title-group">
-                <span className="drawer-domain-icon">🏛️</span>
+                <span className="drawer-domain-icon"><LandmarkIcon size={16} /></span>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <h3 className="drawer-domain-name">{selectedContext.displayName}</h3>
@@ -864,7 +887,11 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
                   }}
                   title={isolatedContextId === selectedContext.id ? 'Show all contexts' : 'Isolate this context and direct connections'}
                 >
-                  {isolatedContextId === selectedContext.id ? '↩️ Show All' : '🎯 Isolate'}
+                  {isolatedContextId === selectedContext.id ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><RotateCcwIcon size={11} /><span>Show All</span></span>
+                  ) : (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CrosshairIcon size={11} /><span>Isolate</span></span>
+                  )}
                 </button>
                 <button
                   className="drawer-close-btn"
@@ -905,7 +932,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               {/* Ubiquitous Language (Entities) */}
               {selectedContext.targetEntities.length > 0 && (
                 <div>
-                  <div className="drawer-section-title">🏷️ Ubiquitous Language (Entities)</div>
+                  <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}><TagIcon size={12} /><span>Ubiquitous Language (Entities)</span></div>
                   <div className="drawer-chips-wrap">
                     {selectedContext.targetEntities.map((ent, idx) => (
                       <span key={idx} className="entity-chip">
@@ -919,7 +946,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               {/* Capabilities & CQRS Breakdown */}
               {selectedContext.capabilities.length > 0 && (
                 <div>
-                  <div className="drawer-section-title">⚡ Capabilities &amp; CQRS</div>
+                  <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}><ZapIcon size={12} /><span>Capabilities &amp; CQRS</span></div>
                   <div className="drawer-chips-wrap">
                     {selectedContext.capabilities.map((cap, idx) => {
                       const matchedFile = selectedContext.files.find((f) => f.capabilityTag === cap);
@@ -938,11 +965,12 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               {/* Emitted Events */}
               {selectedContext.emittedEvents.length > 0 && (
                 <div>
-                  <div className="drawer-section-title">📡 Emitted Domain Events</div>
+                  <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}><MailIcon size={12} /><span>Emitted Domain Events</span></div>
                   <div className="drawer-chips-wrap">
                     {selectedContext.emittedEvents.map((ev, idx) => (
-                      <span key={idx} className="capability-badge" style={{ borderColor: 'rgba(245, 158, 11, 0.4)' }}>
-                        ⚡ {ev}
+                      <span key={idx} className="capability-badge" style={{ borderColor: 'rgba(245, 158, 11, 0.4)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <ZapIcon size={11} />
+                        <span>{ev}</span>
                       </span>
                     ))}
                   </div>
@@ -952,8 +980,9 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               {/* Constituent Files */}
               {selectedContext.files.length > 0 && (
                 <div>
-                  <div className="drawer-section-title">
-                    📂 Files in Context ({selectedContext.files.length})
+                  <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <FolderOpenIcon size={12} />
+                    <span>Files in Context ({selectedContext.files.length})</span>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {selectedContext.files.map((f, idx) => (
@@ -983,7 +1012,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           <div className="context-detail-drawer">
             <div className="drawer-header">
               <div className="drawer-title-group">
-                <span className="drawer-domain-icon">🛣️</span>
+                <span className="drawer-domain-icon"><GitBranchIcon size={16} /></span>
                 <div>
                   <h3 className="drawer-domain-name">Cross-Domain Interaction</h3>
                   <div style={{ fontSize: '11px', color: '#94a3b8' }}>
@@ -1015,7 +1044,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
               </div>
 
               <div>
-                <div className="drawer-section-title">📊 Aggregated Call Breakdown</div>
+                <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}><BarChartIcon size={12} /><span>Aggregated Call Breakdown</span></div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {selectedEdge.details.map((d, idx) => (
                     <div

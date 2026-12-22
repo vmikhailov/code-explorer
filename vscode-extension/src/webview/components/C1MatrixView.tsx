@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { ClassifiedC1Node, ClassifiedC1Edge } from './C1SystemContextView';
+import { SearchIcon, AlertTriangleIcon } from './Icons';
 
 export interface C1MatrixViewProps {
   nodes: ClassifiedC1Node[];
@@ -70,7 +71,7 @@ export const C1MatrixView: React.FC<C1MatrixViewProps> = ({
       {/* Top Controls & Metrics Bar */}
       <div className="c1-matrix-topbar">
         <div className="c1-matrix-search-wrap">
-          <span className="search-icon">🔍</span>
+          <span className="search-icon"><SearchIcon size={12} /></span>
           <input
             type="text"
             className="c1-matrix-input"
@@ -112,7 +113,10 @@ export const C1MatrixView: React.FC<C1MatrixViewProps> = ({
                 {nodes.find((n) => n.id === hoveredCell.colId)?.displayName || hoveredCell.colId}
               </span>
               {cyclicPairs.has(`${hoveredCell.rowId}->${hoveredCell.colId}`) && (
-                <span className="cyclic-warn-badge">⚠️ Cyclic Feedback Loop</span>
+                <span className="cyclic-warn-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <AlertTriangleIcon size={11} />
+                  <span>Cyclic Feedback Loop</span>
+                </span>
               )}
             </div>
           ) : (
@@ -192,7 +196,7 @@ export const C1MatrixView: React.FC<C1MatrixViewProps> = ({
                         onMouseLeave={() => setHoveredCell(null)}
                         title={`${rowNode.name} calls ${colNode.name} (${count} times)${isCyclic ? ' [CYCLIC]' : ''}`}
                       >
-                        {isCyclic && <span className="cyclic-star">⚠️</span>}
+                        {isCyclic && <span className="cyclic-star"><AlertTriangleIcon size={10} /></span>}
                         <span className="cell-num">{count}</span>
                       </td>
                     );

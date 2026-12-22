@@ -9,6 +9,20 @@ import {
   useGraphLimits,
 } from '../utils/graphLimits';
 import { GraphTooLargeGuard } from './GraphTooLargeGuard';
+import {
+  PuzzleIcon,
+  GlobeIcon,
+  RefreshCwIcon,
+  DatabaseIcon,
+  MailIcon,
+  RotateCcwIcon,
+  BarChartIcon,
+  CodeBracesIcon,
+  CopyIcon,
+  CheckIcon,
+  ZapIcon,
+  AlertTriangleIcon,
+} from './Icons';
 
 interface MermaidDiagramViewProps {
   graph: GraphData | null;
@@ -375,36 +389,46 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
               className={`tab-btn ${diagramType === 'domain' ? 'active' : ''}`}
               onClick={() => setDiagramType('domain')}
               title="Domain Microservices & Bounded Contexts Map"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              🧩 Domain Services
+              <PuzzleIcon size={12} />
+              <span>Domain Services</span>
             </button>
             <button
               className={`tab-btn ${diagramType === 'architecture' ? 'active' : ''}`}
               onClick={() => setDiagramType('architecture')}
               title="C1: System Context Diagram"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              🌐 C1: System Context
+              <GlobeIcon size={12} />
+              <span>C1: System Context</span>
             </button>
             <button
               className={`tab-btn ${diagramType === 'flow' ? 'active' : ''}`}
               onClick={() => setDiagramType('flow')}
               title="C2: Service Flow Diagram"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              🔄 C2: Service Flow
+              <RefreshCwIcon size={12} />
+              <span>C2: Service Flow</span>
             </button>
             <button
               className={`tab-btn ${diagramType === 'lineage' ? 'active' : ''}`}
               onClick={() => setDiagramType('lineage')}
               title="Data Lineage Diagram"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              🗄️ Data Lineage
+              <DatabaseIcon size={12} />
+              <span>Data Lineage</span>
             </button>
             <button
               className={`tab-btn ${diagramType === 'cqrs' ? 'active' : ''}`}
               onClick={() => setDiagramType('cqrs')}
               title="CQRS & Events Diagram"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              📬 Event Pipeline
+              <MailIcon size={12} />
+              <span>Event Pipeline</span>
             </button>
           </div>
         </div>
@@ -437,8 +461,10 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
               className="ctrl-btn reset-btn"
               onClick={handleResetView}
               title="Reset Zoom and Pan"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              ↺ Reset
+              <RotateCcwIcon size={11} />
+              <span>Reset</span>
             </button>
           </div>
 
@@ -449,8 +475,9 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
             className={`action-btn ${showRawCode ? 'primary' : 'secondary'}`}
             onClick={() => setShowRawCode(!showRawCode)}
             title="Toggle between SVG diagram and Mermaid Markdown"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
           >
-            {showRawCode ? '📊 Diagram' : '📝 Markdown'}
+            {showRawCode ? <><BarChartIcon size={12} /><span>Diagram</span></> : <><CodeBracesIcon size={12} /><span>Markdown</span></>}
           </button>
 
           {/* Copy Mermaid Code */}
@@ -458,13 +485,21 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
             className={`action-btn ${copied ? 'copied' : 'secondary'}`}
             onClick={handleCopyCode}
             title="Copy Mermaid source to clipboard"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
           >
-            {copied ? '✓ Copied!' : '📋 Copy'}
+            {copied ? <><CheckIcon size={12} /><span>Copied</span></> : <><CopyIcon size={12} /><span>Copy</span></>}
           </button>
 
           {/* Refresh Diagram */}
-          <button className="action-btn secondary" onClick={fetchDiagram} title="Re-render diagram" disabled={loading}>
-            {loading ? '⏳' : '🔄'} Refresh
+          <button
+            className="action-btn secondary"
+            onClick={fetchDiagram}
+            title="Re-render diagram"
+            disabled={loading}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+          >
+            <RefreshCwIcon size={12} />
+            <span>Refresh</span>
           </button>
         </div>
       </header>
@@ -473,14 +508,14 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
       <main className="mermaid-canvas-area" ref={containerRef} onWheel={handleWheel}>
         {loading && (
           <div className="mermaid-loading-overlay">
-            <span className="loading-spinner">⚡</span>
+            <span className="loading-spinner"><ZapIcon size={16} /></span>
             <span>Rendering Mermaid diagram...</span>
           </div>
         )}
 
         {error && (
           <div className="mermaid-error-banner">
-            <span className="error-icon">⚠️</span>
+            <span className="error-icon"><AlertTriangleIcon size={16} /></span>
             <div className="error-details">
               <strong>Diagram Rendering Notice:</strong>
               <p>{error}</p>
@@ -499,8 +534,9 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
                 className={`mini-btn ${copied ? 'copied' : ''}`}
                 onClick={handleCopyCode}
                 title="Copy source markdown"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
-                {copied ? '✓ Copied' : '📋 Copy Source'}
+                {copied ? <><CheckIcon size={11} /><span>Copied</span></> : <><CopyIcon size={11} /><span>Copy Source</span></>}
               </button>
             </div>
             <pre className="mermaid-code-pre">
@@ -514,7 +550,7 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
             onOpenNodeGrid={onOpenNodeGrid}
             secondaryAction={
               mermaidSource
-                ? { label: '📝 View Mermaid Code', onClick: () => setShowRawCode(true) }
+                ? { label: 'View Mermaid Code', onClick: () => setShowRawCode(true) }
                 : undefined
             }
             onLoadAnyway={() => setForceRender(true)}

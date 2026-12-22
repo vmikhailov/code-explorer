@@ -15,6 +15,7 @@ import {
   XIcon,
   ArrowDownLeftIcon,
   ArrowUpRightIcon,
+  LinkIcon,
 } from './Icons';
 
 export interface NodeCommsSummary {
@@ -755,7 +756,9 @@ export const ProjectCardNode = memo((props: any) => {
             )}
             {comms.messagesIn.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label msg">📬 Receives Messages ({comms.messagesIn.length})</div>
+                <div className="comms-section-label msg" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <MailIcon size={11} /> Receives Messages ({comms.messagesIn.length})
+                </div>
                 <div className="comms-chips-wrap">
                   {comms.messagesIn.map((m) => (
                     <span key={m.id} className="comms-item-badge msg" title={m.name}>
@@ -996,7 +999,9 @@ export const ProjectCardNode = memo((props: any) => {
               }}
               title="Click to toggle connected services on diagram"
             >
-              <span className="database-toggle-label">🔗 Connected Services</span>
+              <span className="database-toggle-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <LinkIcon size={11} /> Connected Services
+              </span>
               <span className="database-count-badge">{inboundCallsCount}</span>
               <span className="database-diagram-status">
                 {activeCategoriesSet.has('acceptsIn') ? 'Visible on diagram' : 'Click to show on diagram'}

@@ -211,7 +211,9 @@ fn package_json_pnpm_tsconfig_and_wrangler_emit_manifest_uast() {
                 } => {
                     assert_eq!(pa.slice_trimmed(*name, pkg_src), "web");
                     assert_eq!(pa.slice_trimmed(*package_name, pkg_src), "@acme/web");
-                    assert_eq!(*role_hint, ProjectRoleHint::Frontend);
+                    // Workspace roots (`"workspaces": [...]`) stay `Library` (workspace aggregator),
+                    // never promoted to `Frontend` app by bare `react`.
+                    assert_eq!(*role_hint, ProjectRoleHint::Library);
                     found_proj = true;
                 }
                 NodePayload::WorkspaceDeclaration { .. } => found_ws = true,

@@ -438,7 +438,13 @@ impl GraphPass for AttributionPass {
                     NodeKind::Library
                 } else {
                     match manifest_role {
-                        "App" => NodeKind::App,
+                        "App" => {
+                            if in_proj_deps > 0 && !has_http_endpoints && !has_service_bootstrap {
+                                NodeKind::Library
+                            } else {
+                                NodeKind::App
+                            }
+                        }
                         "CliTool" => {
                             if has_web_pkg && has_http_endpoints {
                                 NodeKind::Service
@@ -484,7 +490,11 @@ impl GraphPass for AttributionPass {
                                 && !has_web_pkg
                             {
                                 NodeKind::Library
-                            } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
+                            } else if has_ui_renders
+                                && in_proj_deps == 0
+                                && !has_http_endpoints
+                                && !has_service_bootstrap
+                            {
                                 NodeKind::App
                             } else {
                                 NodeKind::Service
@@ -498,7 +508,11 @@ impl GraphPass for AttributionPass {
                                 && !has_web_pkg
                             {
                                 NodeKind::Library
-                            } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
+                            } else if has_ui_renders
+                                && in_proj_deps == 0
+                                && !has_http_endpoints
+                                && !has_service_bootstrap
+                            {
                                 NodeKind::App
                             } else if has_http_endpoints
                                 || has_service_bootstrap
@@ -656,4 +670,101 @@ fn project_role_id(prefix: &str, lower_name: &str, rel_path: Option<&str>, is_du
         return format!("{prefix}:{lower_name}@{}", p.to_ascii_lowercase());
     }
     format!("{prefix}:{lower_name}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::WorkGraph;
+    use crate::options::IndexOptions;
+    use crate::passes::AnalysisScratch;
+    use crate::semantics::SemanticsRegistry;
+    use ce_ontology::{FileProps, PackageProps, ProjectProps};
+    use ce_parser_sdk::ParserRegistry;
+
+    #[test]
+    fn imported_ui_component_package_becomes_library_while_standalone_spa_becomes_app() {
+        let mut graph = WorkGraph::new();
+        let (ss, _) = graph.add_node_or_get(GraphNode::new(
+            ids::SEMANTIC_STRUCT_ID,
+            "SemanticStructure",
+            NodeData::SemanticStructure,
+        ));
+        let _ = ss;
+
+        let make_js_project = |g: &mut WorkGraph, id: &str, name: &str, role: &str| {
+            let (pidx, _) = g.add_node_or_get(
+                GraphNode::new(
+                    id,
+                    name,
+                    NodeData::Project(ProjectProps {
+                        ecosystem: "js".to_owned(),
+                        project_type: "typescript".to_owned(),
+                        role: role.to_owned(),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(format!("packages/{name}")),
+            );
+            let (fidx, _) = g.add_node_or_get(GraphNode::new(
+                format!("file:{name}/index.tsx"),
+                "index.tsx",
+                NodeData::File(FileProps {
+                    language: Some("typescript".to_owned()),
+                    ..Default::default()
+                }),
+            ));
+            g.add_edge(pidx, fidx, RelationshipKind::Contains, EdgeData::None);
+            g.add_edge(fidx, pidx, RelationshipKind::BelongsTo, EdgeData::None);
+            g.set_owner(fidx, None, Some(pidx), 0);
+            pidx
+        };
+
+        let mfe = make_js_project(&mut graph, "proj:mfe", "portal-mfe", "App");
+        let ui_lib = make_js_project(&mut graph, "proj:ui-lib", "scaffolding-components", "App");
+
+        let (react_dom, _) = graph.add_node_or_get(GraphNode::new(
+            "pkg:react-dom",
+            "react-dom",
+            NodeData::Package(PackageProps::default()),
+        ));
+        graph.add_edge(mfe, react_dom, RelationshipKind::DependsOn, EdgeData::None);
+        // `portal-mfe` imports `scaffolding-components` as a workspace package dependency
+        graph.add_edge(mfe, ui_lib, RelationshipKind::DependsOn, EdgeData::None);
+
+        let mut scratch = AnalysisScratch::default();
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut graph,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        AttributionPass.run(&mut ctx);
+
+        assert!(
+            graph
+                .nodes_of_kind(NodeKind::App)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "portal-mfe"),
+            "standalone frontend MFE should be attributed as App"
+        );
+        assert!(
+            graph
+                .nodes_of_kind(NodeKind::Library)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "scaffolding-components"),
+            "UI package imported by another project must be attributed as Library, not App"
+        );
+        assert!(
+            !graph
+                .nodes_of_kind(NodeKind::App)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "scaffolding-components"),
+            "imported UI package must not also create an App node"
+        );
+    }
 }

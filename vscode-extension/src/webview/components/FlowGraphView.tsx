@@ -20,6 +20,7 @@ import {
   FlowInspectorConnectionRef,
 } from './inspector/inspectorContext';
 import { useInspectorSync, focusInspectorSidebar } from './inspector/useInspectorSync';
+import { GitBranchIcon } from './Icons';
 
 export interface FlowEdgeTypeDef {
   id: EdgeCategory;
@@ -851,7 +852,7 @@ const FlowCanvasInner: React.FC<FlowCanvasInnerProps> = ({
 export const FlowGraphView: React.FC<FlowGraphViewProps> = ({
   hudLabel,
   groupsLabel = 'Items',
-  overviewIcon = '🔀',
+  overviewIcon = 'branch',
   emptyTitle,
   emptyDescription,
   loading,
@@ -927,7 +928,7 @@ export const FlowGraphView: React.FC<FlowGraphViewProps> = ({
     return (
       <div className="flow-canvas-container">
         <div className="flow-empty-state">
-          <div className="empty-state-icon">🔀</div>
+          <div className="empty-state-icon"><GitBranchIcon size={28} /></div>
           <h3 className="empty-state-title">{emptyTitle}</h3>
           <p className="empty-state-desc">{emptyDescription}</p>
         </div>

@@ -1243,3 +1243,98 @@ export const ArrowRightIcon: React.FC<IconProps> = ({ size = 14, className = '',
     <polyline points="12 5 19 12 12 19" />
   </svg>
 );
+
+export type OutlineIconKey =
+  | 'folder'
+  | 'warning'
+  | 'database'
+  | 'package'
+  | 'cloud'
+  | 'rocket'
+  | 'target'
+  | 'plug'
+  | 'flask'
+  | 'layers'
+  | 'zap'
+  | 'mail'
+  | 'settings'
+  | 'globe'
+  | 'shield'
+  | 'puzzle'
+  | 'landmark'
+  | 'branch'
+  | 'search'
+  | 'code'
+  | 'box'
+  | 'orbit';
+
+/** Renders a monochrome outline SVG icon for serialized icon keys (used across postMessage inspector states). */
+export const OutlineIcon: React.FC<{ name?: string; size?: number; className?: string; style?: React.CSSProperties }> = ({
+  name,
+  size = 14,
+  className,
+  style,
+}) => {
+  switch ((name || '').toLowerCase()) {
+    case 'warning':
+    case 'alert':
+      return <AlertTriangleIcon size={size} className={className} style={style} />;
+    case 'database':
+    case 'db':
+    case 'storage':
+      return <DatabaseIcon size={size} className={className} style={style} />;
+    case 'package':
+    case 'pkg':
+    case 'box':
+    case 'utilities':
+      return <PackageIcon size={size} className={className} style={style} />;
+    case 'cloud':
+      return <CloudIcon size={size} className={className} style={style} />;
+    case 'rocket':
+    case 'pipeline':
+      return <RocketIcon size={size} className={className} style={style} />;
+    case 'target':
+    case 'focus':
+    case 'crosshair':
+      return <CrosshairIcon size={size} className={className} style={style} />;
+    case 'plug':
+    case 'wiring':
+      return <PlugIcon size={size} className={className} style={style} />;
+    case 'flask':
+    case 'test':
+      return <FlaskIcon size={size} className={className} style={style} />;
+    case 'layers':
+      return <LayersIcon size={size} className={className} style={style} />;
+    case 'zap':
+    case 'worker':
+      return <ZapIcon size={size} className={className} style={style} />;
+    case 'mail':
+    case 'topic':
+      return <MailIcon size={size} className={className} style={style} />;
+    case 'settings':
+    case 'service':
+      return <SettingsIcon size={size} className={className} style={style} />;
+    case 'globe':
+    case 'web':
+      return <GlobeIcon size={size} className={className} style={style} />;
+    case 'shield':
+      return <ShieldIcon size={size} className={className} style={style} />;
+    case 'puzzle':
+      return <PuzzleIcon size={size} className={className} style={style} />;
+    case 'landmark':
+      return <LandmarkIcon size={size} className={className} style={style} />;
+    case 'branch':
+    case 'flow':
+      return <GitBranchIcon size={size} className={className} style={style} />;
+    case 'search':
+      return <SearchIcon size={size} className={className} style={style} />;
+    case 'code':
+    case 'types':
+      return <CodeBracesIcon size={size} className={className} style={style} />;
+    case 'orbit':
+      return <ConcentricOrbitIcon size={size} className={className} style={style} />;
+    case 'folder':
+    default:
+      return <FolderOpenIcon size={size} className={className} style={style} />;
+  }
+};

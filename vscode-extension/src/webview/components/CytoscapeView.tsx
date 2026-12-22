@@ -6,6 +6,7 @@ import { LayerDefinition, getLayersFromGraph } from '../layers';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
 import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
 import { GraphTooLargeGuard } from './GraphTooLargeGuard';
+import { LandmarkIcon } from './Icons';
 
 cytoscape.use(dagre);
 
@@ -697,7 +698,7 @@ export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
       {!sizeGuard.isGuarded && groupLayers && activeLayers.length > 0 && (
         <div className="cytoscape-layers-hud">
           <div className="hud-header">
-            <span className="hud-title">🏛️ System Layers</span>
+            <span className="hud-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><LandmarkIcon size={14} /><span>System Layers</span></span>
             <div className="hud-actions">
               <button
                 className="hud-action-btn"

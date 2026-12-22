@@ -443,21 +443,23 @@ fn has_any_dep(val: &Value, sections: &[&str], deps: &[&str]) -> bool {
 }
 
 fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (ProjectRoleHint, bool) {
-    const FRONTEND_DEPS: &[&str] = &[
-        "react",
+    // True mounted frontend app runtimes — intentionally excludes bare `"react"` and `"vite"`,
+    // which UI component libraries and monorepo roots commonly declare.
+    const FRONTEND_APP_DEPS: &[&str] = &[
         "react-dom",
         "vue",
         "@angular/core",
+        "@angular/platform-browser",
         "svelte",
         "solid-js",
         "next",
         "nuxt",
-        "vite",
         "astro",
         "electron",
         "react-native",
         "expo",
     ];
+    const FRONTEND_BUNDLER_DEPS: &[&str] = &["vite"];
     const WEB_DEPS: &[&str] = &[
         "@nestjs/core",
         "@nestjs/common",
@@ -503,7 +505,11 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         .to_ascii_lowercase();
     let _ = file_path;
 
-    let has_frontend = has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_DEPS);
+    let has_workspaces = !extract_workspace_globs(val).is_empty();
+    let has_frontend_runtime = has_any_dep(val, &["dependencies"], FRONTEND_APP_DEPS);
+    let has_frontend_bundler =
+        has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_BUNDLER_DEPS);
+    let has_frontend = has_frontend_runtime || has_frontend_bundler;
     let has_web = has_any_dep(val, &["dependencies"], WEB_DEPS);
     let has_e2e = has_any_dep(val, &["dependencies", "devDependencies"], E2E_DEPS);
     let has_test_fw = has_any_dep(val, &["dependencies", "devDependencies"], TEST_FRAMEWORK_DEPS);
@@ -512,10 +518,10 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         .and_then(Value::as_object)
         .is_some_and(|m| !m.is_empty());
 
-    if (has_e2e && !has_web && !has_frontend)
+    if (has_e2e && !has_web && !has_frontend_runtime)
         || (has_test_fw
             && !has_web
-            && !has_frontend
+            && !has_frontend_runtime
             && !has_runtime_deps
             && val.get("main").is_none()
             && val.get("exports").is_none()
@@ -541,7 +547,7 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     let has_docs_runtime_dep = has_any_dep(val, &["dependencies", "peerDependencies"], DOCS_DEPS);
     let has_docs_dev_dep = has_any_dep(val, &["devDependencies"], DOCS_DEPS);
     let is_docs = has_docs_runtime_dep
-        || (has_docs_dev_dep && !has_frontend)
+        || (has_docs_dev_dep && !has_frontend_runtime)
         || val.get("scripts").and_then(Value::as_object).is_some_and(|m| {
             m.iter().any(|(k, v)| {
                 let kl = k.to_ascii_lowercase();
@@ -568,7 +574,6 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
             })
         });
 
-    let has_frontend_runtime = has_any_dep(val, &["dependencies"], FRONTEND_DEPS);
     let is_private = val.get("private").and_then(Value::as_bool) == Some(true);
     let has_publish_or_peer =
         val.get("peerDependencies").is_some() || val.get("publishConfig").is_some();
@@ -577,6 +582,11 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         || val.get("exports").is_some()
         || val.get("types").is_some();
 
+    // Monorepo workspace root (`"workspaces": [...]`) must be treated as a workspace/library
+    // aggregator rather than an `App`, even when root devDependencies include `vite`/`react`.
+    if has_workspaces && !has_web {
+        return (ProjectRoleHint::Library, false);
+    }
     if has_publish_or_peer && !is_private && !has_app_run_script {
         return (ProjectRoleHint::Library, false);
     }
@@ -586,8 +596,15 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     if has_web {
         return (ProjectRoleHint::Service, false);
     }
-    if has_frontend && (!has_lib_contract || has_frontend_runtime || has_app_run_script) {
+    // Emit `Frontend` only for standalone non-library apps; let L4 `attribution.rs` decide
+    // ambiguous UI packages from full graph signals (`in_proj_deps`, `Renders`, `EntryPoint`s).
+    if !has_lib_contract
+        && (has_frontend_runtime || (has_frontend_bundler && has_app_run_script))
+    {
         return (ProjectRoleHint::Frontend, false);
+    }
+    if has_lib_contract {
+        return (ProjectRoleHint::Library, false);
     }
     let is_release_tooling_only = !has_runtime_deps
         && !has_app_run_script
@@ -595,8 +612,7 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
             .get("scripts")
             .and_then(Value::as_object)
             .is_some_and(|m| m.contains_key("semantic-release") || m.contains_key("release"));
-    if (is_private
-        && (val.get("workspaces").is_some() || (!has_runtime_deps && !has_app_run_script)))
+    if (is_private && (!has_runtime_deps && !has_app_run_script))
         || is_release_tooling_only
         || (!has_runtime_deps && !has_app_run_script && val.get("files").is_some())
     {
@@ -641,7 +657,18 @@ fn is_library_watch_script(cmd: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         first.as_str(),
-        "tsc" | "tsup" | "rollup" | "esbuild" | "unbuild" | "pkgroll" | "swc" | "babel" | "rimraf"
+        "tsc"
+            | "tsup"
+            | "rollup"
+            | "esbuild"
+            | "unbuild"
+            | "pkgroll"
+            | "swc"
+            | "babel"
+            | "rimraf"
+            | "storybook"
+            | "start-storybook"
+            | "build-storybook"
     )
 }
 
@@ -776,5 +803,45 @@ mod tests {
             _ => None,
         });
         assert_eq!(ng_role, Some(ProjectRoleHint::Library));
+    }
+
+    #[test]
+    fn workspace_roots_storybook_and_ui_libs_do_not_classify_as_frontend_app() {
+        let role_of = |path: &str, json: &str| {
+            let (arena, _) = PackageJsonParser
+                .parse_manifest_to_uast(&ParseContext::new(path, json))
+                .expect("parse");
+            arena.nodes.iter().find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration { role_hint, .. } => Some(*role_hint),
+                _ => None,
+            })
+        };
+
+        // 1. Monorepo workspace root with react/vite devDependencies -> Library (aggregator), NOT Frontend
+        assert_eq!(
+            role_of(
+                "package.json",
+                r#"{"name": "root", "private": true, "workspaces": ["packages/*"], "devDependencies": {"react": "^18.0.0", "vite": "^5.0.0"}}"#
+            ),
+            Some(ProjectRoleHint::Library)
+        );
+
+        // 2. Private React component library with exports + storybook script -> Library, NOT Frontend
+        assert_eq!(
+            role_of(
+                "packages/scaffolding/package.json",
+                r#"{"name": "@plat/lui-scaffolding-components", "private": true, "exports": "./dist/index.js", "dependencies": {"react": "^18.0.0"}, "scripts": {"dev": "storybook dev -p 6006"}}"#
+            ),
+            Some(ProjectRoleHint::Library)
+        );
+
+        // 3. Standalone React SPA with react-dom runtime -> Frontend
+        assert_eq!(
+            role_of(
+                "apps/portal/package.json",
+                r#"{"name": "plat-lui-portal-dashboard-mfe", "private": true, "dependencies": {"react": "^18.0.0", "react-dom": "^18.0.0"}, "scripts": {"dev": "vite"}}"#
+            ),
+            Some(ProjectRoleHint::Frontend)
+        );
     }
 }

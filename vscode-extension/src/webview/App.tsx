@@ -33,6 +33,16 @@ import { OntologyExplorerView } from './components/OntologyExplorerView';
 import { IconLegendView } from './components/IconLegendView';
 import { DomainIdentifierView } from './components/DomainIdentifierView';
 import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  InfoIcon,
+  XCircleIcon,
+  RefreshCwIcon,
+  GitBranchIcon,
+  FileTextIcon,
+  LandmarkIcon,
+} from './components/Icons';
+import {
   CommandManager,
   CommandProvider,
   ViewMode,
@@ -129,7 +139,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
       return (
         <div className="view-error-fallback">
           <div className="error-fallback-card">
-            <div className="error-fallback-icon">⚠️</div>
+            <div className="error-fallback-icon"><AlertTriangleIcon size={24} /></div>
             <h2>View Render Error</h2>
             <p className="error-fallback-msg">
               {this.state.error?.message || 'An unexpected error occurred while rendering this view.'}
@@ -1707,8 +1717,14 @@ export const App: React.FC = () => {
 
         {scanNotification && (
           <div className={`scan-toast ${scanNotification.type}`}>
-            <span className="toast-icon">
-              {scanNotification.type === 'success' ? '✅' : scanNotification.type === 'info' ? 'ℹ️' : '❌'}
+            <span className="toast-icon" style={{ display: 'inline-flex', alignItems: 'center' }}>
+              {scanNotification.type === 'success' ? (
+                <CheckCircleIcon size={14} />
+              ) : scanNotification.type === 'info' ? (
+                <InfoIcon size={14} />
+              ) : (
+                <XCircleIcon size={14} />
+              )}
             </span>
             <span className="toast-text">{scanNotification.text}</span>
           </div>
@@ -1716,7 +1732,7 @@ export const App: React.FC = () => {
 
         {!activeError && connectionStatus === 'reconnecting' && viewMode !== 'icon-legend' && (
           <div className="scan-toast info" role="status" aria-live="polite">
-            <span className="toast-icon">🔄</span>
+            <span className="toast-icon" style={{ display: 'inline-flex', alignItems: 'center' }}><RefreshCwIcon size={14} /></span>
             <span className="toast-text">Reconnecting to CodeExplorer backend…</span>
           </div>
         )}
@@ -1724,7 +1740,7 @@ export const App: React.FC = () => {
         {activeError && (
           <div className="error-banner" role="alert">
             <div className="error-banner-main">
-              <div className="error-badge-icon">⚠️</div>
+              <div className="error-badge-icon"><AlertTriangleIcon size={18} /></div>
               <div className="error-content">
                 <div className="error-header">
                   {activeError.code && <span className="error-code-badge">{activeError.code}</span>}
@@ -2111,8 +2127,10 @@ export const App: React.FC = () => {
                     className="drawer-action-btn primary"
                     onClick={() => handleDrillDownToFlow(selectedDrawerNode.name)}
                     title={`Inspect ${selectedDrawerNode.name} in Project Flow`}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                   >
-                    🔀 Inspect in Flow
+                    <GitBranchIcon size={12} />
+                    <span>Inspect in Flow</span>
                   </button>
                 )}
                 {selectedDrawerNode.filePath && !['database', 'topic'].includes(selectedDrawerNode.kind?.toLowerCase() || '') && (
@@ -2120,8 +2138,10 @@ export const App: React.FC = () => {
                     className="drawer-action-btn"
                     onClick={() => handleOpenFile(selectedDrawerNode.filePath!, selectedDrawerNode.lineStart)}
                     title="Open in VS Code Editor"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                   >
-                    📄 Open Code
+                    <FileTextIcon size={12} />
+                    <span>Open Code</span>
                   </button>
                 )}
               </div>
@@ -2142,7 +2162,7 @@ export const App: React.FC = () => {
                     />
                   )}
                   {drawerUsagesLoading && !drawerUsages && (
-                    <div className="drawer-usages-loading">⏳ Loading usages...</div>
+                    <div className="drawer-usages-loading">Loading usages...</div>
                   )}
                   {drawerUsages && drawerUsages.length === 0 && (
                     <div className="drawer-usages-empty">No direct usages indexed in workspace</div>
@@ -2170,8 +2190,10 @@ export const App: React.FC = () => {
                               className="clickable-code-link usage-link"
                               onClick={() => handleOpenFile(usage.filePath!, usage.lineStart)}
                               title={`Jump to ${usage.filePath}:${usage.lineStart || 1}`}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                             >
-                              📄 {usage.filePath}{usage.lineStart ? `:${usage.lineStart}` : ''}
+                              <FileTextIcon size={11} />
+                              <span>{usage.filePath}{usage.lineStart ? `:${usage.lineStart}` : ''}</span>
                             </div>
                           )}
                         </div>
@@ -2234,13 +2256,15 @@ export const App: React.FC = () => {
                 const tierName = props.layerName || (props.layerId ? props.layerId.replace('layer_', '').replace(/_/g, ' ') : null);
                 if (!tierName) return null;
                 const tierColor = props.layerColor || '#6366f1';
-                const tierIcon = props.layerIcon || '🏛️';
+                const tierIcon = props.layerIcon;
                 const tierOrder = props.layerOrder;
                 return (
                   <div className="drawer-field">
                     <label>Architectural Tier</label>
                     <div className="drawer-tier-badge" style={{ borderColor: tierColor, background: `${tierColor}18` }}>
-                      <span className="drawer-tier-icon">{tierIcon}</span>
+                      <span className="drawer-tier-icon" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                        {tierIcon ? tierIcon : <LandmarkIcon size={12} />}
+                      </span>
                       <span className="drawer-tier-name" style={{ color: tierColor }}>{tierName}</span>
                       {tierOrder !== undefined && tierOrder !== '' && (
                         <span className="drawer-tier-order">(Tier {tierOrder})</span>
@@ -2377,7 +2401,7 @@ function GroupDrawerItems({
                     onClick={() => onOpenFile(item.filePath!, item.lineStart)}
                     title="Open in Editor"
                   >
-                    📄
+                    <FileTextIcon size={11} />
                   </button>
                 )}
                 {isProjectKind(item.properties?.role || '') && (
@@ -2387,7 +2411,7 @@ function GroupDrawerItems({
                     onClick={() => onDrillDown(cleanName)}
                     title="Inspect in Flow"
                   >
-                    🔀
+                    <GitBranchIcon size={11} />
                   </button>
                 )}
               </div>

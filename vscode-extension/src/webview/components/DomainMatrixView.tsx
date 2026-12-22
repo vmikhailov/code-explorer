@@ -9,6 +9,7 @@
 import React, { useState, useMemo } from 'react';
 import { DomainNodeDetail } from './DomainArchitectureView';
 import { matchesSearchTokens } from '../domain/searchUtils';
+import { AlertTriangleIcon } from './Icons';
 
 export interface DomainMatrixEdge {
   source: string;
@@ -206,10 +207,11 @@ export const DomainMatrixView: React.FC<DomainMatrixViewProps> = ({
           {cyclicPairs.size > 0 && (
             <span
               className="hud-stat-pill"
-              style={{ borderColor: 'rgba(239, 68, 68, 0.4)', color: '#f87171' }}
+              style={{ borderColor: 'rgba(239, 68, 68, 0.4)', color: '#f87171', display: 'inline-flex', alignItems: 'center', gap: 4 }}
               title="Circular dependency loops detected"
             >
-              ⚠️ Cyclic Pairs: <strong>{cyclicPairs.size / 2}</strong>
+              <AlertTriangleIcon size={12} />
+              <span>Cyclic Pairs: <strong>{cyclicPairs.size / 2}</strong></span>
             </span>
           )}
           <span className="hud-stat-pill">Density: <strong>{density}%</strong></span>
@@ -411,7 +413,7 @@ export const DomainMatrixView: React.FC<DomainMatrixViewProps> = ({
                         key={colNode.id}
                         onMouseEnter={() => setHoveredCell({ rowId: rowNode.id, colId: colNode.id })}
                         onMouseLeave={() => setHoveredCell(null)}
-                        title={`${rowNode.displayName} -> ${colNode.displayName}\nType: ${edge.category} (${edge.count} calls)\n${isTrans ? 'Indirect via hidden' : 'Direct'}${isCyclic ? '\n⚠️ Circular Dependency!' : ''}`}
+                        title={`${rowNode.displayName} -> ${colNode.displayName}\nType: ${edge.category} (${edge.count} calls)\n${isTrans ? 'Indirect via hidden' : 'Direct'}${isCyclic ? '\nCircular Dependency!' : ''}`}
                         style={{
                           backgroundColor: isHovered
                             ? 'rgba(56, 189, 248, 0.25)'

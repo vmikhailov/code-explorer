@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { GraphData, GraphNode } from '../../../../proto/types';
 import { LayerDefinition, getLayersFromGraph } from '../layers';
 import { getNodePresentation } from '../nodePresentation';
+import { PlusIcon, MinusIcon, PackageIcon, GitBranchIcon, FileTextIcon } from './Icons';
 
 const AUTO_COLLAPSE_LAYER_THRESHOLD = 40;
 
@@ -220,8 +221,9 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
                         toggleLayer(layer.layerId);
                       }}
                       title={isCollapsed ? 'Expand Layer' : 'Collapse Layer'}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     >
-                      {isCollapsed ? '➕ Expand' : '➖ Collapse'}
+                      {isCollapsed ? <><PlusIcon size={11} /><span>Expand</span></> : <><MinusIcon size={11} /><span>Collapse</span></>}
                     </button>
                   </div>
                 </header>
@@ -233,9 +235,12 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
                     onClick={() => toggleLayer(layer.layerId)}
                     title="Click to expand"
                   >
-                    <span className="collapsed-preview-text">
-                      📦 {nodes.length} projects condensed ({nodes.map((n) => n.name).slice(0, 4).join(', ')}
-                      {nodes.length > 4 ? ` +${nodes.length - 4} more` : ''})
+                    <span className="collapsed-preview-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <PackageIcon size={12} />
+                      <span>
+                        {nodes.length} projects condensed ({nodes.map((n) => n.name).slice(0, 4).join(', ')}
+                        {nodes.length > 4 ? ` +${nodes.length - 4} more` : ''})
+                      </span>
                     </span>
                     <span className="expand-hint">Click to expand ➔</span>
                   </div>
@@ -286,8 +291,10 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
                                 className="tier-flow-btn"
                                 onClick={() => onFocusInFlow(node.name)}
                                 title="Inspect in 3-column Project Flow"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                               >
-                                🔀 Inspect Flow
+                                <GitBranchIcon size={11} />
+                                <span>Inspect Flow</span>
                               </button>
                             )}
                             {node.filePath && (
@@ -295,8 +302,10 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
                                 className="tier-code-btn"
                                 onClick={() => onOpenFile(node.filePath!, node.lineStart)}
                                 title="Open project file"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                               >
-                                📄 Code
+                                <FileTextIcon size={11} />
+                                <span>Code</span>
                               </button>
                             )}
                           </div>

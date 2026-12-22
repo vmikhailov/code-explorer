@@ -42,6 +42,22 @@ import {
 } from '../layout/concentricLayout';
 import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
 import { GraphTooLargeGuard } from './GraphTooLargeGuard';
+import {
+  SettingsIcon,
+  GlobeIcon,
+  PlugIcon,
+  ZapIcon,
+  SearchIcon,
+  BarChartIcon,
+  CodeBracesIcon,
+  CopyIcon,
+  CheckIcon,
+  RotateCcwIcon,
+  TagIcon,
+  AlertTriangleIcon,
+  SlidersLayoutIcon,
+  MaximizeFitIcon,
+} from './Icons';
 
 try {
   cytoscape.use(cytoscapeDagre);
@@ -1295,17 +1311,17 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
               onChange={(e) => setVariant(e.target.value as C1Variant)}
               title="Select C1 Architectural Layout Variant"
             >
-              <option value="playground">🎛️ 1. Laconic Playground (Live Tuner)</option>
-              <option value="swimlanes">🏛️ 2. 3-Column Swimlanes (Apps | Services | External)</option>
-              <option value="focus">🎯 3. Focus / Ego-Network (1 Service + Neighbors)</option>
-              <option value="chord">⭕ 4. Chord Wheel (Interactive Circular Ribbons)</option>
-              <option value="matrix">▦ 5. Dependency Structure Matrix (DSM)</option>
-              <option value="concentric">🔘 6. Multi-Tier Concentric Orbits (Ingress → Tier 1 → Tier 2 → Ext)</option>
-              <option value="clusters">📦 7. Clustered Bounded Contexts</option>
-              <option value="dagre-lr">📊 8. Dagre Hierarchical (L → R)</option>
-              <option value="dagre-tb">⬇️ 9. Dagre Hierarchical (Top → Down)</option>
-              <option value="cytoscape">🌐 10. Force-Directed Physics (Cytoscape COSE)</option>
-              <option value="mermaid">🧜 11. Mermaid Flowchart</option>
+              <option value="playground">1. Laconic Playground (Live Tuner)</option>
+              <option value="swimlanes">2. 3-Column Swimlanes (Apps | Services | External)</option>
+              <option value="focus">3. Focus / Ego-Network (1 Service + Neighbors)</option>
+              <option value="chord">4. Chord Wheel (Interactive Circular Ribbons)</option>
+              <option value="matrix">5. Dependency Structure Matrix (DSM)</option>
+              <option value="concentric">6. Multi-Tier Concentric Orbits (Ingress → Tier 1 → Tier 2 → Ext)</option>
+              <option value="clusters">7. Clustered Bounded Contexts</option>
+              <option value="dagre-lr">8. Dagre Hierarchical (L → R)</option>
+              <option value="dagre-tb">9. Dagre Hierarchical (Top → Down)</option>
+              <option value="cytoscape">10. Force-Directed Physics (Cytoscape COSE)</option>
+              <option value="mermaid">11. Mermaid Flowchart</option>
             </select>
           </div>
 
@@ -1315,8 +1331,10 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
               className={`c1-tuner-toggle-btn ${isTunerOpen ? 'active' : ''}`}
               onClick={() => setIsTunerOpen(!isTunerOpen)}
               title="Toggle Live Playground Tuning Controls"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              ⚙️ Tuner
+              <SlidersLayoutIcon size={12} />
+              <span>Tuner</span>
             </button>
           )}
         </div>
@@ -1327,38 +1345,45 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
             className={`c1-filter-chip ${showApps ? 'is-active' : 'is-hidden'}`}
             onClick={() => setShowApps(!showApps)}
             title={showApps ? 'Hide Apps & Ingress' : 'Show Apps & Ingress'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             {!showApps && <span className="filter-cross">✕</span>}
-            🌐 Apps ({counts.apps})
+            <GlobeIcon size={12} />
+            <span>Apps ({counts.apps})</span>
           </button>
 
           <button
             className={`c1-filter-chip ${showServices ? 'is-active' : 'is-hidden'}`}
             onClick={() => setShowServices(!showServices)}
             title={showServices ? 'Hide Core Services' : 'Show Core Services'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             {!showServices && <span className="filter-cross">✕</span>}
-            ⚙️ Services ({counts.services})
+            <SettingsIcon size={12} />
+            <span>Services ({counts.services})</span>
           </button>
 
           <button
             className={`c1-filter-chip ${showExternal ? 'is-active' : 'is-hidden'}`}
             onClick={() => setShowExternal(!showExternal)}
             title={showExternal ? 'Hide External Services' : 'Show External Services'}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             {!showExternal && <span className="filter-cross">✕</span>}
-            🔌 External ({counts.external})
+            <PlugIcon size={12} />
+            <span>External ({counts.external})</span>
           </button>
 
-          <span className="c1-calls-pill" title="Total inter-service call relationships">
-            ⚡ {filteredEdges.length} Links
+          <span className="c1-calls-pill" title="Total inter-service call relationships" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <ZapIcon size={12} />
+            <span>{filteredEdges.length} Links</span>
           </span>
         </div>
 
         {/* Right: Search & Zoom Controls */}
         <div className="c1-hud-right">
           <div className="c1-search-box">
-            <span className="c1-search-icon">🔍</span>
+            <span className="c1-search-icon"><SearchIcon size={12} /></span>
             <input
               type="text"
               className="c1-search-input"
@@ -1420,7 +1445,11 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 onClick={() => setShowMermaidMarkdown(!showMermaidMarkdown)}
                 title="Toggle between SVG diagram and Mermaid Markdown"
               >
-                {showMermaidMarkdown ? '📊 Diagram' : '📝 Markdown'}
+                {showMermaidMarkdown ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><BarChartIcon size={12} /><span>Diagram</span></span>
+                ) : (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CodeBracesIcon size={12} /><span>Markdown</span></span>
+                )}
               </button>
 
               <button
@@ -1428,7 +1457,11 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 onClick={handleCopyMermaid}
                 title="Copy Mermaid source to clipboard"
               >
-                {copied ? '✓ Copied!' : '📋 Copy'}
+                {copied ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CheckIcon size={12} /><span>Copied</span></span>
+                ) : (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CopyIcon size={12} /><span>Copy</span></span>
+                )}
               </button>
             </div>
           ) : variant === 'cytoscape' || variant === 'concentric' ? (
@@ -1496,7 +1529,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
           <div className="c1-tuner-row">
             {variant === 'cytoscape' ? (
               <div className="c1-tuner-item">
-                <span className="c1-tuner-label">🌬️ Air / Spacing:</span>
+                <span className="c1-tuner-label">Air / Spacing:</span>
                 <input
                   type="range"
                   min="0.5"
@@ -1513,7 +1546,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
             ) : (
               <>
                 <div className="c1-tuner-item" title="Horizontal spacing between hierarchical tiers">
-                  <span className="c1-tuner-label">↔️ Gap X:</span>
+                  <span className="c1-tuner-label">Gap X:</span>
                   <input
                     type="range"
                     min="40"
@@ -1529,7 +1562,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Vertical spacing between sibling cards">
-                  <span className="c1-tuner-label">↕️ Gap Y:</span>
+                  <span className="c1-tuner-label">Gap Y:</span>
                   <input
                     type="range"
                     min="15"
@@ -1545,7 +1578,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Card Width">
-                  <span className="c1-tuner-label">🔲 Width:</span>
+                  <span className="c1-tuner-label">Width:</span>
                   <input
                     type="range"
                     min="180"
@@ -1561,7 +1594,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Service Title Font Size">
-                  <span className="c1-tuner-label">🔤 Font:</span>
+                  <span className="c1-tuner-label">Font:</span>
                   <input
                     type="range"
                     min="12"
@@ -1577,7 +1610,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Edge Connection Type">
-                  <span className="c1-tuner-label">〰️ Curve:</span>
+                  <span className="c1-tuner-label">Curve:</span>
                   <select
                     className="c1-tuner-dropdown"
                     value={settings.curveType}
@@ -1593,7 +1626,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Edge Line Style">
-                  <span className="c1-tuner-label">➖ Style:</span>
+                  <span className="c1-tuner-label">Style:</span>
                   <select
                     className="c1-tuner-dropdown"
                     value={settings.edgeStyle}
@@ -1608,7 +1641,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                 </div>
 
                 <div className="c1-tuner-item" title="Edge Thickness">
-                  <span className="c1-tuner-label">📏 Line:</span>
+                  <span className="c1-tuner-label">Line:</span>
                   <input
                     type="range"
                     min="1"
@@ -1630,8 +1663,10 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                       setSettings((s) => ({ ...s, showLabels: !s.showLabels }))
                     }
                     title="Toggle edge call count labels"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    🏷️ Labels
+                    <TagIcon size={11} />
+                    <span>Labels</span>
                   </button>
                   <button
                     className={`c1-tuner-chip ${settings.showArrows ? 'active' : ''}`}
@@ -1648,8 +1683,10 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                   className="c1-tuner-reset-btn"
                   onClick={() => setSettings(DEFAULT_SETTINGS)}
                   title="Reset to default tuning values"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
-                  ↺ Reset
+                  <RotateCcwIcon size={11} />
+                  <span>Reset</span>
                 </button>
               </>
             )}
@@ -1688,7 +1725,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
           >
             {mermaidError && (
               <div className="mermaid-error-banner">
-                <span className="error-icon">⚠️</span>
+                <span className="error-icon"><AlertTriangleIcon size={16} /></span>
                 <div className="error-details">
                   <strong>Diagram Notice:</strong>
                   <p>{mermaidError}</p>
@@ -1710,7 +1747,11 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                     className={`mini-btn ${copied ? 'copied' : ''}`}
                     onClick={handleCopyMermaid}
                   >
-                    {copied ? '✓ Copied' : '📋 Copy Source'}
+                    {copied ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CheckIcon size={11} /><span>Copied</span></span>
+                  ) : (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><CopyIcon size={11} /><span>Copy Source</span></span>
+                  )}
                   </button>
                 </div>
                 <pre className="mermaid-code-pre">

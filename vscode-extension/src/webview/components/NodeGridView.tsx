@@ -2,6 +2,14 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { GraphData, GraphNode } from '../../../../proto/types';
 import { getNodePresentation } from '../nodePresentation';
 import { ViewMode } from '../commands';
+import {
+  SearchIcon,
+  RefreshCwIcon,
+  GlobeIcon,
+  ZapIcon,
+  FileTextIcon,
+  CrosshairIcon,
+} from './Icons';
 
 export interface NodeCategorySelection {
   kind: string;
@@ -231,7 +239,7 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
 
         <div className="header-right">
           <div className="grid-search-box">
-            <span className="search-icon">🔍</span>
+            <span className="search-icon"><SearchIcon size={13} /></span>
             <input
               type="text"
               placeholder={`Filter ${currentKind || 'nodes'}...`}
@@ -251,8 +259,10 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
             onClick={fetchRemoteNodes}
             title="Refresh grid data"
             disabled={loading}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
           >
-            {loading ? '⏳' : '🔄'} Refresh
+            <RefreshCwIcon size={12} />
+            <span>Refresh</span>
           </button>
 
           {onSwitchView && (
@@ -260,8 +270,10 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
               className="action-btn primary"
               onClick={() => onSwitchView('c1')}
               title="Return to C1 System Context Diagram"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
-              🌐 Diagram View
+              <GlobeIcon size={12} />
+              <span>Diagram View</span>
             </button>
           )}
         </div>
@@ -293,13 +305,16 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
             {loading && displayedNodes.length === 0 ? (
               <tr>
                 <td colSpan={isResourceCategory ? 3 : 5} className="grid-loading-cell">
-                  <div className="grid-loading-spinner">⚡ Loading {currentKind || 'nodes'}...</div>
+                  <div className="grid-loading-spinner" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <ZapIcon size={13} />
+                    <span>Loading {currentKind || 'nodes'}...</span>
+                  </div>
                 </td>
               </tr>
             ) : displayedNodes.length === 0 ? (
               <tr>
                 <td colSpan={isResourceCategory ? 3 : 5} className="grid-empty-cell">
-                  <div className="empty-icon">🔍</div>
+                  <div className="empty-icon"><SearchIcon size={24} /></div>
                   <div className="empty-title">No matching nodes found</div>
                   <div className="empty-desc">
                     {searchTerm
@@ -368,8 +383,10 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
                               onOpenFile(node.filePath!, node.lineStart);
                             }}
                             title="Open source code at declaration line"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                           >
-                            📄 Code
+                            <FileTextIcon size={11} />
+                            <span>Code</span>
                           </button>
                         )}
                         {onFocusInDiagram && (
@@ -380,8 +397,10 @@ export const NodeGridView: React.FC<NodeGridViewProps> = ({
                               onFocusInDiagram(node.id, node.kind);
                             }}
                             title="Locate and focus this node in diagram"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                           >
-                            🎯 Focus
+                            <CrosshairIcon size={11} />
+                            <span>Focus</span>
                           </button>
                         )}
                         {onSelectNode && (

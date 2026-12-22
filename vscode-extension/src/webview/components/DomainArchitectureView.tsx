@@ -2961,14 +2961,14 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         cat = 'deployment';
         label = 'DEPLOYS';
       } else if (
-        tgtDetail.kind === 'Library' &&
-        (edge.properties?.is_resource_link === 'true' ||
-          edge.category === 'library' ||
-          edge.kind === 'LIBRARY' ||
-          edge.kind === 'DEPENDS_ON')
+        edge.category === 'library' ||
+        (tgtDetail.kind === 'Library' &&
+          (edge.properties?.is_resource_link === 'true' ||
+            edge.kind === 'LIBRARY' ||
+            edge.kind === 'DEPENDS_ON'))
       ) {
         cat = 'library';
-        label = edge.label || edge.properties?.label || edge.kind || 'CALLS';
+        label = edge.label || edge.properties?.label || edge.kind || 'DEPENDS_ON';
       } else if (
         edge.category === 'service_call' ||
         edge.category === 'dependency' ||

@@ -15,6 +15,15 @@ import {
   type DomainUnitItem,
   type DomainUnitSortMode,
 } from '../domain/domainEditorTree';
+import {
+  SparklesIcon,
+  FileTextIcon,
+  MapIcon,
+  SettingsIcon,
+  CopyIcon,
+  SaveIcon,
+  RefreshCwIcon,
+} from './Icons';
 
 export interface DomainEntryDto {
   id: string;
@@ -816,8 +825,9 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
       >
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 600, color: 'var(--vscode-foreground, #fff)' }}>
-              ✨ Identify Business Domains
+            <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 600, color: 'var(--vscode-foreground, #fff)', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <SparklesIcon size={18} />
+              <span>Identify Business Domains</span>
             </h2>
             <span
               style={{
@@ -853,7 +863,7 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
             style={secondaryBtnStyle}
             title="Open .ce/domains.json directly in VS Code editor"
           >
-            📄 .ce/domains.json
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><FileTextIcon size={13} /><span>.ce/domains.json</span></span>
           </button>
           {savedConfig.domains.length > 0 && (
             <button
@@ -862,7 +872,7 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
               style={secondaryBtnStyle}
               title="Open visual Architecture Map using these domains"
             >
-              🗺 Open Architecture Map
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><MapIcon size={13} /><span>Open Architecture Map</span></span>
             </button>
           )}
         </div>
@@ -946,8 +956,9 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                   'execute_custom_read_cypher',
                   'get_taxonomy',
                 ].map((tool) => (
-                  <span key={tool} style={{ ...miniChipStyle, borderColor: 'rgba(55, 148, 255, 0.35)', color: '#75beff' }}>
-                    ⚙ {tool}
+                  <span key={tool} style={{ ...miniChipStyle, borderColor: 'rgba(55, 148, 255, 0.35)', color: '#75beff', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <SettingsIcon size={11} />
+                    <span>{tool}</span>
                   </span>
                 ))}
               </div>
@@ -996,11 +1007,13 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
               2. AI Model &amp; Identification Run
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
-              <button type="button" onClick={requestInit} style={tinyBtnStyle} title="Refresh available IDE models and graph skeleton">
-                ↻ Refresh
+              <button type="button" onClick={requestInit} style={{ ...tinyBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Refresh available IDE models and graph skeleton">
+                <RefreshCwIcon size={11} />
+                <span>Refresh</span>
               </button>
-              <button type="button" onClick={onOpenSettings} style={tinyBtnStyle} title="Configure OpenAI / Ollama / Corporate AI endpoint">
-                ⚙ AI Settings
+              <button type="button" onClick={onOpenSettings} style={{ ...tinyBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Configure OpenAI / Ollama / Corporate AI endpoint">
+                <SettingsIcon size={11} />
+                <span>AI Settings</span>
               </button>
             </div>
           </div>
@@ -1081,11 +1094,13 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                 Sign in to Antigravity (<code>agy</code>), GitHub Copilot (<code>vscode.lm</code>), Claude Code, or Codex CLI — or configure an OpenAI-compatible / Ollama endpoint in AI Settings.
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button type="button" onClick={onOpenSettings} style={secondaryBtnStyle}>
-                  ⚙ Configure AI Endpoint
+                <button type="button" onClick={onOpenSettings} style={{ ...secondaryBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <SettingsIcon size={13} />
+                  <span>Configure AI Endpoint</span>
                 </button>
-                <button type="button" onClick={() => copyText(fullPromptText)} style={secondaryBtnStyle}>
-                  📋 Copy Prompt for Agent Chat
+                <button type="button" onClick={() => copyText(fullPromptText)} style={{ ...secondaryBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <CopyIcon size={13} />
+                  <span>Copy Prompt for Agent Chat</span>
                 </button>
               </div>
             </div>
@@ -1115,7 +1130,10 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                   cursor: isLoadingInit || modelOptions.length === 0 ? 'not-allowed' : 'pointer',
                 }}
               >
-                ✨ {workingDomains.length > 0 ? 'Re-Identify Domains with AI' : 'Identify Domains with AI'}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <SparklesIcon size={14} />
+                  <span>{workingDomains.length > 0 ? 'Re-Identify Domains with AI' : 'Identify Domains with AI'}</span>
+                </span>
               </button>
             ) : (
               <>
@@ -1250,7 +1268,11 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                     fontWeight: 600,
                   }}
                 >
-                  {isAiDraft ? '✨ Unsaved AI Draft — Review & Save' : '● Unsaved Edits'}
+                  {isAiDraft ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><SparklesIcon size={11} /><span>Unsaved AI Draft — Review &amp; Save</span></span>
+                  ) : (
+                    '● Unsaved Edits'
+                  )}
                 </span>
               )}
               {saveToast && (
@@ -1414,7 +1436,10 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
                 backgroundColor: isDirty ? '#2ea043' : 'var(--vscode-button-background, #0e639c)',
               }}
             >
-              💾 {isSaving ? 'Saving...' : 'Save to .ce/domains.json'}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <SaveIcon size={13} />
+                <span>{isSaving ? 'Saving...' : 'Save to .ce/domains.json'}</span>
+              </span>
             </button>
           </div>
         </div>

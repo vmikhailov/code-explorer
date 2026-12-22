@@ -453,7 +453,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
       overview: {
         title: activeZoneMeta ? activeZoneMeta.title : 'Deployment & Infrastructure',
         subtitle: activeZoneMeta ? activeZoneMeta.subtitle : 'Cloud Providers, Clusters & Containers',
-        icon: '☁️',
+        icon: 'cloud',
         metrics: [
           { label: 'Zones', value: visibleZones.length, color: '#38bdf8' },
           { label: 'Resources', value: visibleNodes.length, color: '#60a5fa' },

@@ -6,7 +6,7 @@ import { DomainOrbitsPanel } from '../../domain/components/DomainOrbitsPanel';
 import { DomainVisibilityPanel } from '../../domain/components/DomainVisibilityPanel';
 import { DomainSettingsPanel } from '../../domain/components/DomainSettingsPanel';
 import { DomainOverrideModal } from '../DomainOverrideModal';
-import { InfoIcon, LayersIcon, EyeIcon, SettingsIcon } from '../Icons';
+import { InfoIcon, LayersIcon, EyeIcon, SettingsIcon, OutlineIcon } from '../Icons';
 import { getVsCodeApi } from '../../vscodeApi';
 import type { InspectorSyncedState } from './inspectorContext';
 import type { InspectorAction } from '../InspectorSidebarView';
@@ -149,7 +149,11 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             title={preset.description || preset.label}
           >
             <div className="visibility-preset-main">
-              {preset.icon && <span className="visibility-preset-icon">{preset.icon}</span>}
+              {preset.icon && (
+                <span className="visibility-preset-icon">
+                  <OutlineIcon name={preset.icon} size={13} />
+                </span>
+              )}
               <div className="visibility-preset-text">
                 <span className="visibility-preset-label">{preset.label}</span>
                 {preset.description && (

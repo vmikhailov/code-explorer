@@ -16,6 +16,7 @@ import {
 import { GraphData, GraphNode, GraphEdge } from '../../../../proto/types';
 import { ProjectCardNode, NodeCommsSummary } from './ProjectCardNode';
 import { EdgeVisuals, EdgeCategory, getEdgeCategory, getEdgeVisuals } from './flowEdgeRenderer';
+import { GitBranchIcon } from './Icons';
 export type { EdgeCategory };
 
 export interface ProjectFlowViewProps {
@@ -1208,7 +1209,7 @@ const FlowInner: React.FC<ProjectFlowViewProps> = ({
     <div className="flow-canvas-container">
       {!rootProjectName ? (
         <div className="flow-empty-state">
-          <div className="empty-state-icon">🔀</div>
+          <div className="empty-state-icon"><GitBranchIcon size={28} /></div>
           <h3 className="empty-state-title">Select a Project to Inspect</h3>
           <p className="empty-state-desc">
             Choose a project from the top toolbar selector or click <strong>Flow</strong> on any service card in System Layers to explore its topological dependency graph.

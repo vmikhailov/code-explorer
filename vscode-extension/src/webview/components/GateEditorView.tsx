@@ -8,7 +8,7 @@ import {
 } from '../../../../proto/types';
 import { getVsCodeApi } from '../vscodeApi';
 import { CypherEditor } from '../domain/components/CypherEditor';
-import { ShieldIcon, EditIcon, CheckIcon, RotateCcwIcon, PlusIcon } from './Icons';
+import { ShieldIcon, EditIcon, CheckIcon, RotateCcwIcon, PlusIcon, ZapIcon } from './Icons';
 import { useServerTransport, webviewTransport } from '../services/webviewTransport';
 
 export interface GateEditorViewProps {
@@ -575,7 +575,7 @@ export const GateEditorView: React.FC<GateEditorViewProps> = ({
           </span>
           <div>
             <h2 style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--vscode-foreground, #fff)', margin: 0 }}>
-              🛡️ Semantic Invariant Gate Editor
+              Semantic Invariant Gate Editor
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: '0.86rem', opacity: 0.8 }}>
               Define architectural invariants, dependency boundaries, and technical debt ratchets using OpenCypher.
@@ -1016,9 +1016,13 @@ export const GateEditorView: React.FC<GateEditorViewProps> = ({
                   fontSize: '0.82rem',
                   color: testResult.violationsCount > 0 ? '#f87171' : '#34d399',
                   fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                 }}
               >
-                ⚡ {testResult.durationMs}ms · {testResult.violationsCount} violation(s) found
+                <ZapIcon size={13} />
+                <span>{testResult.durationMs}ms · {testResult.violationsCount} violation(s) found</span>
               </span>
               {testResult.missingColumns && testResult.missingColumns.length > 0 && (
                 <span

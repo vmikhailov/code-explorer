@@ -2872,8 +2872,13 @@ fn populate_system_context_edges(
                 .is_some_and(|p| is_dotnet_lang_or_pt(p))
             && tgt_node.kind == "Project"
             && tgt_node.props.get("role").is_none_or(String::is_empty);
-        let is_target_lib =
-            tgt_node.kind == "Package" || is_library_project(tgt_node) || is_csharp_proj_ref;
+        let is_app_static_dep = rel_enum == Some(RelationshipKind::DependsOn)
+            && src_node.kind == "App"
+            && tgt_node.kind == "App";
+        let is_target_lib = tgt_node.kind == "Package"
+            || is_library_project(tgt_node)
+            || is_csharp_proj_ref
+            || is_app_static_dep;
 
         let (mut cat_str, mut dep_type, norm_kind) = normalize_edge_category(
             r_kind,
