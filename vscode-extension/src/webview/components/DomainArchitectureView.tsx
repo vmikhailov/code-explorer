@@ -3331,17 +3331,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         kind,
         node.data.echelonTier ?? rawGraph.echelonMap.get(id) ?? 2
       );
+      const isClusterNode = node.data.isCluster === 'true' || node.data.isGroup === 'true';
       let isHidden =
         hiddenNodeIds.has(id) ||
         hiddenTypes.has(kind) ||
         hiddenOrbitTiers.has(ech);
-      if (!isHidden && hideSingleConnectionDbs && kind === 'Database') {
+      if (!isHidden && !isClusterNode && hideSingleConnectionDbs && kind === 'Database') {
         const inboundCount = rawGraph.dbSourceServicesMap.get(id)?.size || 0;
         if (inboundCount <= 1) {
           isHidden = true;
         }
       }
-      if (!isHidden && kind === 'Library') {
+      if (!isHidden && !isClusterNode && kind === 'Library') {
         const fanIn = rawGraph.libSourceServicesMap.get(id)?.size || 0;
         if (hidePrivateLibs && fanIn <= 1) {
           isHidden = true;

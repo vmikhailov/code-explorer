@@ -5,6 +5,19 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.6] - 2026-12-22
+
+### Fixed
+- **`By Role` Clustering & L5 Query Projection (`ce-http-server`, `ce-indexing`)**:
+  - Retained Databases, Topics, and External Services touched by even a single role cluster (e.g., all backend microservices grouped under `Services`) on the `By Role` overview instead of dropping them via the multi-owner threshold, while keeping them collapsed into `Shared Databases` / `Shared Topics` / `External Services` when `>= 2` instances exist.
+  - Augmented `By Role` edge resolution (`collect_visible_edges_and_infra`) with L4 role-node IDs (`App`, `Service`, `Worker`, `CliTool`, `Library`) so outgoing and incoming edges attached to role nodes are preserved for standalone projects and expanded cluster members without double-counting.
+  - Fixed sub-cluster drill-down and breadcrumb matching by stamping `parent_cluster_id`, `clusterId`, and exact sub-cluster `domain` metadata on expanded members, projecting `subcluster -> hidden subcluster` edges onto visible collapsed parent clusters, and pooling singleton ecosystem stragglers in `build_sub_clusters` so 1-project sub-clusters are never materialized.
+  - Fixed `build_l5_topo_edge` categorization so `DEPENDS_ON` edges emit `category: "library"` (instead of `"dependency"`, which rendered as blue `CALLS`), `ServiceCall` emits `"service_call"`, and `IntegratesWith` / `UsesApi` emit `"external"`.
+  - Preserved standalone Infrastructure / IaC projects (`terraform`, `terragrunt`, `hcl`, `helm`, `kubernetes`, `docker`) in `By Role` when unclustered.
+- **`By Role` Cluster Collapse & Visibility Guards (`vscode-extension`)**:
+  - Updated `handleCollapseCluster` in `App.tsx` to also collapse child sub-clusters delimited with `:` (`${cleanId}:`).
+  - Prevented per-leaf heuristics (`hideSingleConnectionDbs`, `hidePrivateLibs`, `hideFoundationLibs`) in `DomainArchitectureView.tsx` from hiding collapsed cluster nodes (`Shared Databases`, `Shared Libraries`).
+
 ## [2.5.5] - 2026-12-22
 
 ### Added

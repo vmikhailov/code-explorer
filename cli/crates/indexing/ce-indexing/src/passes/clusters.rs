@@ -1160,6 +1160,7 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
                 }
             }
         } else {
+            let mut covered_units: FxHashSet<usize> = FxHashSet::default();
             for sub in sub_groups {
                 let sub_node_id = format!("subcluster:{}", sub.sub_id);
                 let sub_proj_count: u32 = sub
@@ -1207,6 +1208,7 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
                 });
 
                 for &uidx in &sub.members {
+                    covered_units.insert(uidx);
                     for pid in &units[uidx].member_project_ids {
                         proj_to_leaf_cluster.insert(pid.clone(), sub_node_id.clone());
                         mat.edges.push(MaterializedClusterEdge {
@@ -1216,6 +1218,20 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
                             data: EdgeData::None,
                         });
                     }
+                }
+            }
+            for &uidx in &c.members {
+                if covered_units.contains(&uidx) {
+                    continue;
+                }
+                for pid in &units[uidx].member_project_ids {
+                    proj_to_leaf_cluster.insert(pid.clone(), top_node_id.clone());
+                    mat.edges.push(MaterializedClusterEdge {
+                        from_id: top_node_id.clone(),
+                        to_id: pid.clone(),
+                        kind: RelationshipKind::Contains,
+                        data: EdgeData::None,
+                    });
                 }
             }
         }
@@ -1576,11 +1592,25 @@ fn build_sub_clusters(
         let eco = format_ecosystem_label(lang);
         by_eco.entry(eco).or_default().push(uidx);
     }
-    if by_eco.len() < 2 {
+    // Never wrap a singleton (1 unit) into its own sub-cluster: pool singletons into `Other`
+    // if at least 2 singletons exist, otherwise leave a single straggler as a direct child.
+    let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut singletons: Vec<usize> = Vec::new();
+    for (eco, members) in by_eco {
+        if members.len() >= 2 {
+            grouped.insert(eco, members);
+        } else {
+            singletons.extend(members);
+        }
+    }
+    if singletons.len() >= 2 {
+        grouped.entry("Other".to_owned()).or_default().extend(singletons);
+    }
+    if grouped.len() < 2 {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (eco, mut members) in by_eco {
+    for (eco, mut members) in grouped {
         members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
         let slug: String = eco
             .chars()
@@ -1878,4 +1908,52 @@ fn compute_cluster_tier(
         None,
         format!("Automatic {cluster_kind} ({member_count} units, {project_count} projects)"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_unit(idx: usize, lang: &str) -> ClusterUnit {
+        ClusterUnit {
+            id: format!("proj:{lang}-{idx}"),
+            name: format!("{lang}-{idx}"),
+            languages: vec![lang.to_owned()],
+            member_project_ids: vec![format!("proj:{lang}-{idx}")],
+            member_project_names: vec![format!("{lang}-{idx}")],
+            role: NodeKind::Library,
+            is_library_only: true,
+            is_entrypoint: false,
+            file_path: None,
+        }
+    }
+
+    #[test]
+    fn sub_clusters_pool_singletons_and_never_wrap_one_unit() {
+        let mut units: Vec<ClusterUnit> = (0..26).map(|i| make_unit(i, "rust")).collect();
+        units.push(make_unit(26, "python"));
+        units.push(make_unit(27, "typescript"));
+        let all: Vec<usize> = (0..units.len()).collect();
+
+        let subs = build_sub_clusters("shared-libraries", "Shared Libraries", &all, &units);
+        assert_eq!(subs.len(), 2, "expected Rust + Other sub-clusters");
+        assert!(
+            subs.iter().all(|s| s.members.len() >= 2),
+            "sub-clusters must never wrap a single unit: {:?}",
+            subs.iter()
+                .map(|s| (&s.sub_id, s.members.len()))
+                .collect::<Vec<_>>()
+        );
+        assert!(subs.iter().any(|s| s.sub_id == "shared-libraries:eco-rust"));
+        assert!(subs.iter().any(|s| s.sub_id == "shared-libraries:eco-other"));
+
+        // With only 1 singleton alongside 26 Rust units, do not split at all.
+        let one_straggler: Vec<usize> = (0..27).collect();
+        let no_split =
+            build_sub_clusters("shared-libraries", "Shared Libraries", &one_straggler, &units);
+        assert!(
+            no_split.is_empty(),
+            "single straggler next to one ecosystem should not trigger sub-clusters"
+        );
+    }
 }

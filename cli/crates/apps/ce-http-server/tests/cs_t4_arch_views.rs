@@ -796,3 +796,243 @@ fn clustered_domain_map_assigns_semantic_cluster_tiers_without_forcing_tier_1() 
         }
     }
 }
+
+#[test]
+fn by_role_l5_retains_single_owner_infra_role_edges_iac_and_subcluster_drilldown() {
+    let ws = TestDbWorkspace::new("by_role_l5_fixes");
+    let services_props = serde_json::json!({
+        "cluster_id": "services",
+        "display_name": "Services",
+        "cluster_kind": "ServiceCluster",
+        "is_sub_cluster": false,
+        "unit_count": 2,
+        "project_count": 2,
+        "sub_cluster_count": 1,
+        "is_library": false
+    });
+    let sub_props = serde_json::json!({
+        "cluster_id": "services:eco-rust",
+        "display_name": "Services · Rust",
+        "cluster_kind": "SubCluster",
+        "is_sub_cluster": true,
+        "parent_cluster_id": "services",
+        "unit_count": 2,
+        "project_count": 2,
+        "is_library": false
+    });
+    let libs_props = serde_json::json!({
+        "cluster_id": "shared-libraries",
+        "display_name": "Shared Libraries",
+        "cluster_kind": "SharedLibraries",
+        "is_sub_cluster": false,
+        "unit_count": 2,
+        "project_count": 2,
+        "sub_cluster_count": 1,
+        "is_library": true
+    });
+    let sub_lib_props = serde_json::json!({
+        "cluster_id": "shared-libraries:eco-rust",
+        "display_name": "Shared Libraries · Rust",
+        "cluster_kind": "SubCluster",
+        "is_sub_cluster": true,
+        "parent_cluster_id": "shared-libraries",
+        "unit_count": 2,
+        "project_count": 2,
+        "is_library": true
+    });
+
+    let nodes = vec![
+        make_node("ws:sys:logical", NodeKind::LogicalStructure, "Logical", "", json!({})),
+        make_node("cluster:services", NodeKind::Cluster, "services", "", services_props),
+        make_node(
+            "subcluster:services:eco-rust",
+            NodeKind::Cluster,
+            "services:eco-rust",
+            "",
+            sub_props,
+        ),
+        make_node(
+            "cluster:shared-libraries",
+            NodeKind::Cluster,
+            "shared-libraries",
+            "",
+            libs_props,
+        ),
+        make_node(
+            "subcluster:shared-libraries:eco-rust",
+            NodeKind::Cluster,
+            "shared-libraries:eco-rust",
+            "",
+            sub_lib_props,
+        ),
+        make_node(
+            "proj:svc-a",
+            NodeKind::Project,
+            "svc-a",
+            "services/svc-a/Cargo.toml",
+            json!({ "language": "rust", "role": "Service", "primary_role": "Service" }),
+        ),
+        make_node(
+            "proj:svc-b",
+            NodeKind::Project,
+            "svc-b",
+            "services/svc-b/Cargo.toml",
+            json!({ "language": "rust", "role": "Service", "primary_role": "Service" }),
+        ),
+        make_node("role:svc-a", NodeKind::Service, "svc-a", "", json!({})),
+        make_node(
+            "proj:lib-a",
+            NodeKind::Project,
+            "lib-a",
+            "libs/lib-a/Cargo.toml",
+            json!({ "language": "rust", "role": "Library", "primary_role": "Library" }),
+        ),
+        make_node(
+            "proj:lib-b",
+            NodeKind::Project,
+            "lib-b",
+            "libs/lib-b/Cargo.toml",
+            json!({ "language": "rust", "role": "Library", "primary_role": "Library" }),
+        ),
+        // Standalone App whose SERVICE_CALL lives ONLY on the L4 :App node
+        make_node(
+            "proj:web-app",
+            NodeKind::Project,
+            "web-app",
+            "apps/web-app/package.json",
+            json!({ "language": "typescript", "role": "App", "primary_role": "App" }),
+        ),
+        make_node("role:web-app", NodeKind::App, "web-app", "", json!({})),
+        // Standalone Terraform IaC project
+        make_node(
+            "proj:infra-tf",
+            NodeKind::Project,
+            "infra-tf",
+            "infra/main.tf",
+            json!({ "language": "terraform", "role": "Service", "primary_role": "Service" }),
+        ),
+        // Databases & Topic touched ONLY by cluster:services
+        make_node("db:orders", NodeKind::Database, "orders_db", "", json!({})),
+        make_node("db:billing", NodeKind::Database, "billing_db", "", json!({})),
+        make_node("topic:events", NodeKind::Topic, "order-events", "", json!({})),
+    ];
+    let edges = vec![
+        make_edge("ws:sys:logical", "cluster:services", RelationshipKind::Contains),
+        make_edge("ws:sys:logical", "cluster:shared-libraries", RelationshipKind::Contains),
+        make_edge("cluster:services", "subcluster:services:eco-rust", RelationshipKind::Contains),
+        make_edge("subcluster:services:eco-rust", "proj:svc-a", RelationshipKind::Contains),
+        make_edge("subcluster:services:eco-rust", "proj:svc-b", RelationshipKind::Contains),
+        make_edge(
+            "cluster:shared-libraries",
+            "subcluster:shared-libraries:eco-rust",
+            RelationshipKind::Contains,
+        ),
+        make_edge("subcluster:shared-libraries:eco-rust", "proj:lib-a", RelationshipKind::Contains),
+        make_edge("subcluster:shared-libraries:eco-rust", "proj:lib-b", RelationshipKind::Contains),
+        make_edge("role:svc-a", "proj:svc-a", RelationshipKind::BelongsTo),
+        make_edge("role:web-app", "proj:web-app", RelationshipKind::BelongsTo),
+        // Rolled cluster edges
+        make_edge("cluster:services", "db:orders", RelationshipKind::UsesDb),
+        make_edge("cluster:services", "db:billing", RelationshipKind::UsesDb),
+        make_edge("cluster:services", "topic:events", RelationshipKind::PublishesTo),
+        make_edge("cluster:services", "cluster:shared-libraries", RelationshipKind::DependsOn),
+        make_edge(
+            "subcluster:services:eco-rust",
+            "subcluster:shared-libraries:eco-rust",
+            RelationshipKind::DependsOn,
+        ),
+        // L4-only call from App -> Service
+        make_edge("role:web-app", "role:svc-a", RelationshipKind::ServiceCall),
+    ];
+    ws.write_graph(&nodes, &edges);
+
+    // 1. Overview (collapsed)
+    let overview = build_view_graph_with_opts(
+        &ws.ctx(),
+        &ViewQueryOptions {
+            view: "domain",
+            include_libs: true,
+            cluster_mode: Some(ce_http_server::cluster_projector::ClusterMode::Role),
+            ..Default::default()
+        },
+    )
+    .expect("by role overview");
+    let ov_nodes = overview["nodes"].as_array().expect("ov nodes");
+    let ov_edges = overview["edges"].as_array().expect("ov edges");
+    assert!(
+        ov_nodes.iter().any(|n| n["id"] == "cluster:shared:databases"),
+        "DBs used only by Services cluster must stay visible (collapsed into Shared Databases)"
+    );
+    assert!(
+        ov_nodes.iter().any(|n| n["id"] == "topic:events"),
+        "Topic used only by Services cluster must stay visible"
+    );
+    assert!(
+        ov_nodes.iter().any(|n| n["id"] == "proj:infra-tf"),
+        "Standalone Terraform IaC project must stay visible in By Role"
+    );
+    assert!(
+        ov_edges.iter().any(|e| {
+            e["source"] == "proj:web-app"
+                && e["target"] == "cluster:services"
+                && e["category"] == "service_call"
+        }),
+        "L4 App -> Service SERVICE_CALL edge must not be dropped"
+    );
+    let dep_edge = ov_edges
+        .iter()
+        .find(|e| e["source"] == "cluster:services" && e["target"] == "cluster:shared-libraries")
+        .expect("Services -> Shared Libraries DEPENDS_ON edge");
+    assert_eq!(
+        dep_edge["category"], "library",
+        "DEPENDS_ON must emit category=library instead of dependency/service_call"
+    );
+
+    // 2. Expanded parent cluster (`services`) -> sub-cluster -> collapsed cluster edge resolves
+    let exp_parent = build_view_graph_with_opts(
+        &ws.ctx(),
+        &ViewQueryOptions {
+            view: "domain",
+            include_libs: true,
+            cluster_mode: Some(ce_http_server::cluster_projector::ClusterMode::Role),
+            expanded_clusters: vec!["services".into()],
+            ..Default::default()
+        },
+    )
+    .expect("expanded parent");
+    let ep_edges = exp_parent["edges"].as_array().expect("ep edges");
+    assert!(
+        ep_edges.iter().any(|e| {
+            e["source"] == "subcluster:services:eco-rust"
+                && e["target"] == "cluster:shared-libraries"
+        }),
+        "Sub-cluster edge to collapsed cluster's hidden sub-cluster must resolve to parent cluster"
+    );
+
+    // 3. Expanded sub-cluster (`services:eco-rust`) sets parent_cluster_id and preserves incoming L4 edge
+    let exp_sub = build_view_graph_with_opts(
+        &ws.ctx(),
+        &ViewQueryOptions {
+            view: "domain",
+            include_libs: true,
+            cluster_mode: Some(ce_http_server::cluster_projector::ClusterMode::Role),
+            expanded_clusters: vec!["services".into(), "services:eco-rust".into()],
+            ..Default::default()
+        },
+    )
+    .expect("expanded sub-cluster");
+    let es_nodes = exp_sub["nodes"].as_array().expect("es nodes");
+    let es_edges = exp_sub["edges"].as_array().expect("es edges");
+    let svc_a = es_nodes
+        .iter()
+        .find(|n| n["id"] == "proj:svc-a")
+        .expect("proj:svc-a visible when sub-cluster expanded");
+    assert_eq!(svc_a["properties"]["parent_cluster_id"], "services:eco-rust");
+    assert_eq!(svc_a["properties"]["clusterId"], "services:eco-rust");
+    assert!(
+        es_edges
+            .iter()
+            .any(|e| e["source"] == "proj:web-app" && e["target"] == "proj:svc-a"),
+        "Incoming L4 App -> Service edge must resolve to expanded sub-cluster member"
+    );
+}

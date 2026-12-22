@@ -203,7 +203,7 @@ pub(crate) fn query_l5_clustered_graph(
     let standalone_projects = load_unclustered_projects(store, parsers);
     let mut standalone_libs: Vec<&ProjectRow> = Vec::new();
     for p in &standalone_projects {
-        if p.is_test || p.is_aggregator || !p.is_callable_lang {
+        if p.is_test || p.is_aggregator || (!p.is_callable_lang && !is_infra_lang(&p.language)) {
             continue;
         }
         if !include_libraries && p.is_library {
@@ -230,10 +230,16 @@ pub(crate) fn query_l5_clustered_graph(
         &mut expanded_visible_ids,
     );
 
-    // Build `proj_nid -> visible_owner_id` so edges touching projects inside collapsed clusters
-    // resolve cleanly to their visible `:Cluster` / `:SubCluster` container.
-    let proj_to_visible =
+    // Build `proj_nid/role_nid/subcluster_nid -> visible_owner_id` so edges touching projects,
+    // L4 role nodes, or collapsed sub-clusters resolve cleanly to their visible container.
+    let mut proj_to_visible =
         build_project_to_visible_owner_map(store, &nid_to_visible_id, &expanded_cluster_nids);
+    augment_role_nids_for_visible_projects(
+        store,
+        &mut nid_to_visible_id,
+        &mut proj_to_visible,
+        &mut expanded_proj_nids,
+    );
 
     // Query direct edges originating from the visible nodes (tiny indexed `IN` list) plus
     // incoming edges targeting expanded member projects.
@@ -726,17 +732,18 @@ fn expand_cluster_children(
 
     for sub in &sub_rows {
         if is_cluster_expanded(&sub.id, &sub.props.cluster_id, expanded_set) {
+            let sub_cid = sub.props.cluster_id.as_str();
+            let sub_disp = sub.props.display_name.as_deref().unwrap_or(sub_cid);
             let sub_projs = load_cluster_member_projects(store, sub.nid, parsers);
             for p in &sub_projs {
                 if visible_by_id.insert(p.id.clone()) {
                     nid_to_visible_id.insert(p.nid, p.id.clone());
                     expanded_proj_nids.insert(p.nid);
                     expanded_visible_ids.insert(p.id.clone());
-                    visible_nodes.push(project_row_to_topo_node(
-                        p,
-                        Some(domain_id),
-                        Some(domain_disp),
-                    ));
+                    let mut node = project_row_to_topo_node(p, Some(sub_cid), Some(sub_disp));
+                    node.props.insert("parent_cluster_id".into(), sub_cid.to_owned());
+                    node.props.insert("clusterId".into(), sub_cid.to_owned());
+                    visible_nodes.push(node);
                 }
             }
         } else {
@@ -756,11 +763,10 @@ fn expand_cluster_children(
                 nid_to_visible_id.insert(p.nid, p.id.clone());
                 expanded_proj_nids.insert(p.nid);
                 expanded_visible_ids.insert(p.id.clone());
-                visible_nodes.push(project_row_to_topo_node(
-                    p,
-                    Some(domain_id),
-                    Some(domain_disp),
-                ));
+                let mut node = project_row_to_topo_node(p, Some(domain_id), Some(domain_disp));
+                node.props.insert("parent_cluster_id".into(), domain_id.to_owned());
+                node.props.insert("clusterId".into(), domain_id.to_owned());
+                visible_nodes.push(node);
             }
         }
     }
@@ -1004,10 +1010,100 @@ fn build_project_to_visible_owner_map(
         }
     }
 
+    for (&snid, &pnid) in &sub_to_parent {
+        if let Some(vis) = nid_to_visible_id.get(&snid) {
+            map.insert(snid, vis.clone());
+        } else if !expanded_cluster_nids.contains(&pnid)
+            && let Some(vis) = nid_to_visible_id.get(&pnid)
+        {
+            map.insert(snid, vis.clone());
+        }
+    }
+
     for (&nid, vis) in nid_to_visible_id {
         map.entry(nid).or_insert_with(|| vis.clone());
     }
     map
+}
+
+fn augment_role_nids_for_visible_projects(
+    store: &GraphStore,
+    nid_to_visible_id: &mut HashMap<i64, String>,
+    proj_to_visible: &mut HashMap<i64, String>,
+    expanded_proj_nids: &mut HashSet<i64>,
+) {
+    let empty = BTreeMap::new();
+    let role_kinds = node_kinds_in_sql(&[
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::CliTool,
+        NodeKind::Library,
+        NodeKind::SharedLibrary,
+        NodeKind::TestSuite,
+    ]);
+    let rels = rel_kinds_in_sql(&[
+        RelationshipKind::BelongsTo,
+        RelationshipKind::ImplementedBy,
+    ]);
+    let sql = format!(
+        "SELECT e.from_id, e.to_id FROM edges e \
+         JOIN nodes r ON r.nid = e.from_id \
+         JOIN nodes p ON p.nid = e.to_id \
+         WHERE r.kind IN ({role_kinds}) AND p.kind = {} AND e.kind IN ({rels})",
+        NodeKind::Project.id()
+    );
+    let Ok(res) = store.execute_sql(&sql, &empty) else {
+        return;
+    };
+    let mut extra_vis: Vec<(i64, String)> = Vec::new();
+    let mut extra_owner: Vec<(i64, String)> = Vec::new();
+    let mut extra_exp: Vec<i64> = Vec::new();
+    for row in &res.rows {
+        let (Some(rnid), Some(pnid)) = (
+            row.first().and_then(Value::as_i64),
+            row.get(1).and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        if let Some(vis) = nid_to_visible_id.get(&pnid) {
+            extra_vis.push((rnid, vis.clone()));
+        }
+        if let Some(owner) = proj_to_visible.get(&pnid) {
+            extra_owner.push((rnid, owner.clone()));
+        }
+        if expanded_proj_nids.contains(&pnid) {
+            extra_exp.push(rnid);
+        }
+    }
+    for (rnid, vis) in extra_vis {
+        nid_to_visible_id.entry(rnid).or_insert(vis);
+    }
+    for (rnid, owner) in extra_owner {
+        proj_to_visible.entry(rnid).or_insert(owner);
+    }
+    expanded_proj_nids.extend(extra_exp);
+}
+
+fn is_cluster_visible_id(id: &str) -> bool {
+    id.starts_with("cluster:") || id.starts_with("subcluster:")
+}
+
+fn record_visible_edge(
+    map: &mut BTreeMap<(String, String, RelationshipKind), u32>,
+    src_id: &str,
+    dst_id: &str,
+    rk: RelationshipKind,
+    cnt: u32,
+) {
+    let key = (src_id.to_owned(), dst_id.to_owned(), rk);
+    if is_cluster_visible_id(src_id) {
+        *map.entry(key).or_insert(0) += cnt;
+    } else {
+        map.entry(key)
+            .and_modify(|v| *v = (*v).max(cnt))
+            .or_insert(cnt);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1097,29 +1193,34 @@ fn collect_visible_edges_and_infra(
                     .entry(tid.to_owned())
                     .or_default()
                     .insert(src_id.clone());
-                *infra_edges
-                    .entry((src_id.clone(), tid.to_owned(), rk))
-                    .or_insert(0) += cnt;
+                record_visible_edge(&mut infra_edges, src_id, tid, rk, cnt);
             } else if tk == NodeKind::Cluster {
-                if let Some(dst_id) = nid_to_visible_id.get(&tnid)
+                if let Some(dst_id) = nid_to_visible_id
+                    .get(&tnid)
+                    .or_else(|| proj_to_visible.get(&tnid))
                     && dst_id != src_id
                 {
-                    *entity_edges
-                        .entry((src_id.clone(), dst_id.clone(), rk))
-                        .or_insert(0) += cnt;
+                    record_visible_edge(&mut entity_edges, src_id, dst_id, rk, cnt);
                 }
-            } else if tk == NodeKind::Project
-                && let Some(dst_id) = proj_to_visible.get(&tnid)
+            } else if matches!(
+                tk,
+                NodeKind::Project
+                    | NodeKind::Service
+                    | NodeKind::App
+                    | NodeKind::Worker
+                    | NodeKind::CliTool
+                    | NodeKind::Library
+                    | NodeKind::SharedLibrary
+                    | NodeKind::TestSuite
+            ) && let Some(dst_id) = proj_to_visible.get(&tnid)
                 && dst_id != src_id
             {
-                *entity_edges
-                    .entry((src_id.clone(), dst_id.clone(), rk))
-                    .or_insert(0) += cnt;
+                record_visible_edge(&mut entity_edges, src_id, dst_id, rk, cnt);
             }
         }
     }
 
-    // Include incoming project-level edges targeting expanded cluster members.
+    // Include incoming project- and role-level edges targeting expanded cluster members.
     if !expanded_proj_nids.is_empty() {
         let exp_vec: Vec<i64> = expanded_proj_nids.iter().copied().collect();
         let exp_csv = join_i64_csv(&exp_vec);
@@ -1128,12 +1229,21 @@ fn collect_visible_edges_and_infra(
             RelationshipKind::DependsOn,
             RelationshipKind::IntegratesWith,
         ]);
+        let src_kinds = node_kinds_in_sql(&[
+            NodeKind::Project,
+            NodeKind::Service,
+            NodeKind::App,
+            NodeKind::Worker,
+            NodeKind::CliTool,
+            NodeKind::Library,
+            NodeKind::SharedLibrary,
+            NodeKind::TestSuite,
+        ]);
         let inc_sql = format!(
             "SELECT e.from_id, e.to_id, e.kind, \
              coalesce(json_extract(e.properties, '$.evidence_count'), 1) \
              FROM edges e JOIN nodes s ON s.nid = e.from_id \
-             WHERE e.to_id IN ({exp_csv}) AND s.kind = {} AND e.kind IN ({inc_rels})",
-            NodeKind::Project.id()
+             WHERE e.to_id IN ({exp_csv}) AND s.kind IN ({src_kinds}) AND e.kind IN ({inc_rels})"
         );
         if let Ok(res) = store.execute_sql(&inc_sql, &empty) {
             for row in &res.rows {
@@ -1153,15 +1263,17 @@ fn collect_visible_edges_and_infra(
                     let cnt = row.get(3).and_then(Value::as_i64).unwrap_or(1).max(1) as u32;
                     entity_edges
                         .entry((src_id.clone(), dst_id.clone(), rk))
+                        .and_modify(|v| *v = (*v).max(cnt))
                         .or_insert(cnt);
                 }
             }
         }
     }
 
-    // Filter infra nodes: shared (`owners >= 2`) or touched by an expanded member.
-    // Group >= 2 unexpanded shared infra nodes of the same kind into collapsible
-    // Shared Databases / Shared Topics / External Services cluster nodes (matching By Domain).
+    // Filter infra nodes: in By Role, a single role bucket (`Services`) can encompass every
+    // microservice in the workspace, so infra touched by even 1 role cluster must stay visible
+    // (grouped into collapsible Shared Databases / Shared Topics / External Services nodes).
+    // Only `shared_databases_only` restricts to DBs touched by >= 2 distinct visible owners.
     let mut infra_id_remap: HashMap<String, String> = HashMap::new();
     let mut infra_nodes: Vec<TopoNode> = Vec::new();
     let mut shared_buckets: BTreeMap<SharedInfraKind, Vec<TopoNode>> = BTreeMap::new();
@@ -1177,7 +1289,7 @@ fn collect_visible_edges_and_infra(
         let keep = if shared_databases_only {
             owner_count >= 2
         } else {
-            owner_count >= 2 || touches_expanded
+            owner_count >= 1 || touches_expanded
         };
         if !keep {
             continue;
@@ -1418,10 +1530,12 @@ fn infra_info_to_topo_node(info: &InfraInfo) -> TopoNode {
 
 fn build_l5_topo_edge(src: &str, dst: &str, rk: RelationshipKind, count: u32) -> TopoEdge {
     let category = match rk {
-        RelationshipKind::ServiceCall => "call",
+        RelationshipKind::ServiceCall => "service_call",
         RelationshipKind::UsesDb => "data",
         RelationshipKind::PublishesTo | RelationshipKind::SubscribesTo => "messaging",
-        _ => "dependency",
+        RelationshipKind::IntegratesWith | RelationshipKind::UsesApi => "external",
+        RelationshipKind::DependsOn => "library",
+        _ => "library",
     };
     let mut props = BTreeMap::new();
     props.insert("count".into(), count.to_string());
@@ -1435,6 +1549,15 @@ fn build_l5_topo_edge(src: &str, dst: &str, rk: RelationshipKind, count: u32) ->
         is_inferred: false,
         props,
     }
+}
+
+fn is_infra_lang(lang: &str) -> bool {
+    let trimmed = lang.trim();
+    ce_semantics::typed_bridge::is_infra_service_ecosystem(trimmed)
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "infra" | "hcl" | "helm" | "kubernetes" | "docker"
+        )
 }
 
 fn is_code_lang(lang: &str, parsers: &ce_parser_sdk::ParserRegistry) -> bool {

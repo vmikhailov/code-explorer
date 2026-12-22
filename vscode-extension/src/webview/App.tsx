@@ -545,7 +545,7 @@ export const App: React.FC = () => {
       const prev = expandedClustersRef.current;
       const next = prev.filter((x) => {
         const lx = x.toLowerCase();
-        return lx !== cleanId && !lx.startsWith(`${cleanId}-`);
+        return lx !== cleanId && !lx.startsWith(`${cleanId}-`) && !lx.startsWith(`${cleanId}:`);
       });
       expandedClustersRef.current = next;
       setExpandedClusters(next);
