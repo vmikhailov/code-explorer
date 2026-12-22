@@ -24,28 +24,27 @@ Versions strictly follow the format: `MAJOR.MINOR.PATCH` (e.g. `1.44.0`).
 - **Action**: commit to `main` without bumping versions, without changelog release sections, and without a release tag. Website changes are deployed separately via `site/deploy.sh`.
 - **Rule**: website and benchmark work **never** justifies a MINOR bump, even when it is large or user-visible on `code-explorer.app`.
 
-### 1.1. Patch Version (`MAJOR.MINOR.PATCH` -> `MAJOR.MINOR.(PATCH + 1)`)
-- **When to use** (shipped code changed, but no new capability):
-  - Fixing bugs or crashes.
-  - Fixing regressions or edge-case parsing anomalies.
-  - Improving error handling, diagnostics, or logging.
-  - Internal refactoring, project/module extraction, or performance work that does not add a new capability (even if it is architecturally large).
-  - Build, packaging, or target framework changes (e.g. multi-targeting).
-  - Maintenance, dependency bumps without breaking changes, or test suite additions.
-- **Action**: Increment ONLY the last digit (`PATCH`). `MAJOR` and `MINOR` remain unchanged.
-- **Example**: `1.44.0` -> `1.44.1`.
+### 1.1. Patch Version (`MAJOR.MINOR.PATCH` -> `MAJOR.MINOR.(PATCH + 1)`) — Default for Shipped Changes
+- **When to use** (default for all fixes, tweaks, and incremental improvements in shipped code):
+  - Fixing bugs, crashes, regressions, or edge-case parsing anomalies.
+  - UI/UX tweaks, visual polish, layout adjustments, limit/threshold tuning, and small quality-of-life improvements.
+  - Minor CLI flags, options, output formatting improvements, error handling, diagnostics, or logging enhancements.
+  - Incremental parser/extractor/detector improvements or small rule additions.
+  - Internal refactoring, project/module extraction, or performance work (even if architecturally large).
+  - Build, packaging, maintenance, dependency bumps without breaking changes, or test suite additions.
+- **Action**: Increment ONLY the third digit (`PATCH`). `MAJOR` and `MINOR` remain unchanged.
+- **Example**: `2.5.0` -> `2.5.1`.
 
-### 1.2. Minor Version (`MAJOR.MINOR.PATCH` -> `MAJOR.(MINOR + 1).0`)
-- **When to use**: **ONLY** when at least one **new user-facing feature** ships in the CLI, MCP server, SDK, or VS Code extension:
-  - New CLI verbs, commands, or flags (e.g., `ce test`, `ce coverage`, `ce gate check --since`).
-  - New MCP tools or new tool parameters.
-  - New language parsers, ecosystem/library extractors, or new graph node/edge kinds users can query.
-  - New built-in gates or gate capabilities (e.g., ratchet, new output formats).
-  - New UI views, panels, graph layouts, or filters in the VS Code extension.
-- **Not a MINOR**: refactors, performance improvements, fixes, packaging, docs, website, or benchmarks (use PATCH or no bump).
-- **Test before bumping**: name the new feature in one sentence from the user's point of view (*"You can now run X"*). If you cannot, it is not a MINOR.
+### 1.2. Minor Version (`MAJOR.MINOR.PATCH` -> `MAJOR.(MINOR + 1).0`) — Big Headline Features Only
+- **When to use**: **ONLY** when shipping a **major, headline user-facing feature** (something substantial enough to warrant a new minor release series):
+  - Major new workflows or subsystems (e.g., `ce xray`, Business Domain Identification, `ce review` + GitHub Action, auto-installer `ce install`).
+  - Major new MCP capabilities, query engine features, or gate paradigms (e.g., ratchet baselines, new ontology layers).
+  - Entirely new language families / major ecosystem support packs.
+  - Major new VS Code extension views, studios, or visualization paradigms.
+- **Not a MINOR (use PATCH instead)**: tweaks, small enhancements, single helper flags/options, UI polish, refactors, performance improvements, bug fixes, or incremental parser tweaks.
+- **Test before bumping**: ask *"Is this a big, standalone headline feature rather than a tweak or incremental improvement?"* If in doubt, always use **PATCH**.
 - **Action**: Increment the middle digit (`MINOR`) and reset `PATCH` to `0`.
-- **Example**: `1.44.0` -> `1.45.0`.
+- **Example**: `2.5.3` -> `2.6.0`.
 
 ### 1.3. Major Version (`MAJOR.0.0` -> `(MAJOR + 1).0.0`)
 - **When to use**:
@@ -64,12 +63,12 @@ Versions strictly follow the format: `MAJOR.MINOR.PATCH` (e.g. `1.44.0`).
 
 When updating the version, all of the following files **must** be updated simultaneously:
 
-1. **`cli/Directory.Build.props`**:
-   ```xml
-   <!-- Versioning -->
-   <Version Condition="'$(Version)' == ''">MAJOR.MINOR.PATCH</Version>
+1. **`cli/Cargo.toml` & `cli/Cargo.lock`**:
+   ```toml
+   [workspace.package]
+   version = "MAJOR.MINOR.PATCH"
    ```
-   *(All assembly, file, informational, and NuGet package versions automatically inherit `$(Version)`)*.
+   *(All workspace crates inherit `version.workspace = true`)*.
 
 2. **`vscode-extension/package.json`**:
    ```json

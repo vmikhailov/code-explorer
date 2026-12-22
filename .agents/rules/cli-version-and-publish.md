@@ -11,8 +11,8 @@ Whenever fixes or features are made to CodeExplorer's shipped code (CLI, MCP ser
 
 1. **Increment Version via SemVer (Skill: `versioning`)**:
    - Always follow the `versioning` skill ([.agents/skills/versioning/SKILL.md](../../.agents/skills/versioning/SKILL.md)):
-     - **Bug Fixes, Refactors, Performance, Packaging (PATCH)**: Increment only the last digit (`MAJOR.MINOR.(PATCH + 1)`). Example: `1.44.0` -> `1.44.1`.
-     - **New User-Facing Features ONLY (MINOR)**: Increment the second digit (`MAJOR.(MINOR + 1).0`), resetting PATCH to `0`, **only** when a new capability ships (new CLI command/flag, MCP tool/parameter, parser/extractor, queryable graph kind, gate capability, or extension view). If you cannot describe it as *"You can now ..."*, use PATCH. Example: `1.44.0` -> `1.45.0`.
+     - **Bug Fixes, Tweaks, Polish & Incremental Improvements (PATCH — default)**: Increment only the third digit (`MAJOR.MINOR.(PATCH + 1)`). Use PATCH for bug fixes, UI/UX tweaks, limit/threshold adjustments, minor flags/options, incremental parser/detector improvements, performance work, refactors, and packaging. Example: `2.5.0` -> `2.5.1`.
+     - **Big Headline Features ONLY (MINOR)**: Increment the second digit (`MAJOR.(MINOR + 1).0`), resetting PATCH to `0`, **only** when shipping a major, standalone user-facing feature or subsystem (e.g., `ce xray`, Business Domain Identification, new ontology layer, new VS Code studio/view paradigm). Tweaks and small improvements are always PATCH; when in doubt, use PATCH. Example: `2.5.3` -> `2.6.0`.
      - **Fundamental Paradigm Shift (MAJOR)**: Increment the first digit (`(MAJOR + 1).0.0`), resetting MINOR and PATCH to `0`. **STRICT REQUIREMENT**: Bumping MAJOR is forbidden without explicit prior user consent/approval.
    - Synchronize across all version-bearing and changelog files:
      - `version` under `[workspace.package]` in [cli/Cargo.toml](../../cli/Cargo.toml) (and workspace entries in `cli/Cargo.lock`).
