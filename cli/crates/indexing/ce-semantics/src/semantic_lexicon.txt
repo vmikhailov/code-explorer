@@ -601,6 +601,11 @@ contains password SecretOrHeader
 contains cachekey CacheKey
 
 [entrypoint_roles]
+exact react_root FrontendApp
+exact vue_root FrontendApp
+exact angular_bootstrap FrontendApp
+exact frontend_mount FrontendApp
+exact vite_config FrontendApp
 contains bootstrap ServiceBootstrap
 contains server ServiceBootstrap
 contains http ServiceBootstrap

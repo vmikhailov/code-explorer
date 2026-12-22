@@ -1504,15 +1504,38 @@ fn apply_ts_call_semantics<'a>(
                 RelationshipKind::HasEntrypoint,
             ));
         } else if call.method == "defineConfig" {
+            let file_lower = ctx.file_path.replace('\\', "/").to_ascii_lowercase();
+            let base = file_lower.rsplit('/').next().unwrap_or(&file_lower);
+            let is_vite = base.starts_with("vite.config.")
+                || out.imports.iter().any(|i| {
+                    let l = i.trim().to_ascii_lowercase();
+                    l == "vite" || l.starts_with("vite/")
+                });
+            let is_vite_lib = is_vite
+                && (out
+                    .imports
+                    .iter()
+                    .any(|i| i.trim().eq_ignore_ascii_case("vite-plugin-dts"))
+                    || ctx.source.contains("lib:")
+                    || ctx.source.contains("\"lib\":")
+                    || ctx.source.contains("'lib':")
+                    || ctx.source.contains("build.lib"));
+            let ep_kind = if is_vite && !is_vite_lib {
+                "vite_config"
+            } else {
+                "build_config"
+            };
             let eid = ids::entrypoint_id(project_name, "Build", "Config");
             if seen_nodes.insert(eid.clone()) {
-                out.parsed.add_node(
-                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Config")
-                        .with_path(ctx.file_path)
-                        .with_file_path(ctx.file_path)
-                        .with_prop("entrypoint_kind", json!("build_config"))
-                        .with_line_range(call.line, call.line),
-                );
+                let mut node = ExtractedNode::new(&eid, NodeKind::EntryPoint, "Config")
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_prop("entrypoint_kind", json!(ep_kind))
+                    .with_line_range(call.line, call.line);
+                if is_vite {
+                    node = node.with_prop("framework", json!("vite"));
+                }
+                out.parsed.add_node(node);
             }
             out.parsed.add_edge(ExtractedEdge::new(
                 file_id,

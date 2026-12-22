@@ -158,10 +158,52 @@ impl GraphPass for SymbolResolutionPass {
                 let src_file = ctx.graph.owner_file(uref.source).or_else(|| {
                     (ctx.graph.node(uref.source).kind() == NodeKind::File).then_some(uref.source)
                 });
+                let target_kind = ctx.graph.node(target_idx).kind();
                 if let Some(src_file) = src_file
-                    && ctx.graph.node(target_idx).kind() == NodeKind::File
+                    && target_kind == NodeKind::File
                 {
                     table.record_file_import(src_file, target_idx);
+                } else if matches!(target_kind, NodeKind::Package | NodeKind::Project)
+                    && let Some(src_proj) = ctx.graph.owner_project(uref.source)
+                    && src_proj != target_idx
+                {
+                    let clean_spec = uref
+                        .target_name
+                        .trim()
+                        .trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>'))
+                        .replace('\\', "/");
+                    let clean_spec = clean_spec.trim_start_matches("./").trim_start_matches('/');
+                    if let Some((anc_proj, anc_target)) =
+                        table.resolve_ancestor_dependency(src_proj, clean_spec)
+                        && anc_target == target_idx
+                        && !table.has_direct_dep(src_proj, target_idx)
+                    {
+                        let (version, mut scope) = table
+                            .project_package_meta
+                            .get(&(anc_proj, target_idx))
+                            .cloned()
+                            .unwrap_or((None, None));
+                        if src_file.is_some_and(|sf| node_is_test(ctx.graph, sf)) {
+                            scope = Some("test".to_owned());
+                        }
+                        if ctx
+                            .graph
+                            .add_edge(
+                                src_proj,
+                                target_idx,
+                                RelationshipKind::DependsOn,
+                                EdgeData::Dependency(ce_ontology::DependencyEdgeProps {
+                                    version,
+                                    scope,
+                                    is_workspace_inherited: true,
+                                    ..Default::default()
+                                }),
+                            )
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                    }
                 }
             }
         }
@@ -883,6 +925,12 @@ struct SymbolIndex {
     files_by_dir_index: FxHashMap<String, Vec<NodeIdx>>,
     /// `(project_idx, normalized_pkg_name)` -> `Package` node for external `use`/`import` resolution.
     project_packages: FxHashMap<(NodeIdx, String), NodeIdx>,
+    /// `child_project_idx -> parent_project_idx` from Layer 2 `Project -[:CONTAINS]-> Project`.
+    parent_project: FxHashMap<NodeIdx, NodeIdx>,
+    /// `(project_idx, normalized_dep_pkg_or_name)` -> local `Project` node from `Project -[:DEPENDS_ON]-> Project`.
+    project_dep_by_pkg: FxHashMap<(NodeIdx, String), NodeIdx>,
+    /// `(project_idx, target_pkg_or_proj_idx)` -> `(version, scope)` for preserving metadata on inherited edges.
+    project_package_meta: FxHashMap<(NodeIdx, NodeIdx), (Option<String>, Option<String>)>,
     /// Workspace-wide `normalized_pkg_name -> Package` fallback for hoisted monorepo packages.
     global_packages: FxHashMap<String, NodeIdx>,
     /// `src_file -> explicitly imported target files` populated during Pass 1.
@@ -1280,6 +1328,10 @@ impl SymbolIndex {
 
         let mut direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
         let mut project_packages: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut parent_project: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        let mut project_dep_by_pkg: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut project_package_meta: FxHashMap<(NodeIdx, NodeIdx), (Option<String>, Option<String>)> =
+            FxHashMap::default();
         let mut global_packages: FxHashMap<String, NodeIdx> = FxHashMap::default();
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
@@ -1312,13 +1364,63 @@ impl SymbolIndex {
                 match graph.node(e.to).kind() {
                     NodeKind::Project => {
                         direct_proj_deps.entry(pidx).or_default().insert(e.to);
-                        if e.kind == RelationshipKind::DependsOn
-                            && let Some(eco) = src_eco
-                        {
-                            strict_ecosystems.insert(eco.to_ascii_lowercase());
+                        if e.kind == RelationshipKind::Contains {
+                            let new_len = graph
+                                .node(pidx)
+                                .path
+                                .as_deref()
+                                .map_or(0, str::len);
+                            parent_project
+                                .entry(e.to)
+                                .and_modify(|cur| {
+                                    let cur_len = graph
+                                        .node(*cur)
+                                        .path
+                                        .as_deref()
+                                        .map_or(0, str::len);
+                                    if new_len > cur_len {
+                                        *cur = pidx;
+                                    }
+                                })
+                                .or_insert(pidx);
+                        }
+                        if e.kind == RelationshipKind::DependsOn {
+                            if let Some(eco) = src_eco {
+                                strict_ecosystems.insert(eco.to_ascii_lowercase());
+                            }
+                            if let EdgeData::Dependency(d) = &e.data {
+                                project_package_meta
+                                    .entry((pidx, e.to))
+                                    .or_insert_with(|| (d.version.clone(), d.scope.clone()));
+                            }
+                            let dep_name = graph.node(e.to).name.to_ascii_lowercase();
+                            if !dep_name.is_empty() {
+                                project_dep_by_pkg.insert((pidx, dep_name.clone()), e.to);
+                                let under = dep_name.replace('-', "_");
+                                if under != dep_name {
+                                    project_dep_by_pkg.insert((pidx, under), e.to);
+                                }
+                            }
+                            if let NodeData::Project(dp) = graph.data(e.to)
+                                && let Some(ref dpkg) = dp.package_name
+                            {
+                                let dpkg_low = dpkg.to_ascii_lowercase();
+                                if !dpkg_low.is_empty() {
+                                    project_dep_by_pkg.insert((pidx, dpkg_low.clone()), e.to);
+                                    let under = dpkg_low.replace('-', "_");
+                                    if under != dpkg_low {
+                                        project_dep_by_pkg.insert((pidx, under), e.to);
+                                    }
+                                }
+                            }
                         }
                     }
                     NodeKind::Package => {
+                        if let EdgeData::Dependency(d) = &e.data {
+                            project_package_meta
+                                .entry((pidx, e.to))
+                                .or_insert_with(|| (d.version.clone(), d.scope.clone()));
+                        }
                         let pkg_low = graph.node(e.to).name.to_ascii_lowercase();
                         project_packages.insert((pidx, pkg_low.clone()), e.to);
                         global_packages
@@ -1412,6 +1514,9 @@ impl SymbolIndex {
             files_by_filename,
             files_by_dir_index,
             project_packages,
+            parent_project,
+            project_dep_by_pkg,
+            project_package_meta,
             global_packages,
             imported_files: FxHashMap::default(),
             imported_namespaces: FxHashMap::default(),
@@ -2985,13 +3090,17 @@ impl SymbolIndex {
             }
         }
 
-        // 3. External package dependency resolution (`File -[:DEPENDS_ON]-> Package`) BEFORE
-        // fuzzy stem/tail fallback so `use serde_json::json;` resolves to external `serde_json`
-        // rather than colliding with an unrelated crate's `json.rs`.
-        if let Some(proj) = src_proj
-            && let Some(hit) = self.resolve_external_package(proj, clean)
-        {
-            return Some(hit);
+        // 3. External package & ancestor-hoisted dependency resolution (`File -[:DEPENDS_ON]-> Package | Project`)
+        // BEFORE fuzzy stem/tail fallback so `use serde_json::json;` resolves to external `serde_json`
+        // rather than colliding with an unrelated crate's `json.rs`, and nested sub-projects importing
+        // hoisted parent dependencies inherit only the packages/projects their source files import.
+        if let Some(proj) = src_proj {
+            if let Some(hit) = self.resolve_external_package(proj, clean) {
+                return Some(hit);
+            }
+            if let Some((_, hit)) = self.resolve_ancestor_dependency(proj, clean) {
+                return Some(hit);
+            }
         }
 
         // 3b. Multi-segment backslash namespace imports (e.g. PHP PSR-4 `use Illuminate\Database\Eloquent\Model;`)
@@ -3194,28 +3303,40 @@ impl SymbolIndex {
     }
 
     fn resolve_external_package(&self, proj: NodeIdx, spec: &str) -> Option<NodeIdx> {
+        Self::lookup_scoped_dep(&self.project_packages, proj, spec)
+    }
+
+    fn resolve_project_dep_by_spec(&self, proj: NodeIdx, spec: &str) -> Option<NodeIdx> {
+        Self::lookup_scoped_dep(&self.project_dep_by_pkg, proj, spec)
+    }
+
+    fn lookup_scoped_dep(
+        map: &FxHashMap<(NodeIdx, String), NodeIdx>,
+        proj: NodeIdx,
+        spec: &str,
+    ) -> Option<NodeIdx> {
         let low = spec.to_ascii_lowercase();
-        if let Some(&pkg) = self.project_packages.get(&(proj, low.clone())) {
-            return Some(pkg);
+        if let Some(&hit) = map.get(&(proj, low.clone())) {
+            return Some(hit);
         }
         // Scoped packages (`@scope/pkg/subpath` -> `@scope/pkg`).
         if low.starts_with('@') {
             let mut parts = low.split('/');
             if let (Some(scope), Some(name)) = (parts.next(), parts.next()) {
                 let scoped = format!("{scope}/{name}");
-                if let Some(&pkg) = self.project_packages.get(&(proj, scoped)) {
-                    return Some(pkg);
+                if let Some(&hit) = map.get(&(proj, scoped)) {
+                    return Some(hit);
                 }
             }
         }
-        // Subpath module prefix walk for Go (`k8s.io/apimachinery/pkg/labels` -> `k8s.io/apimachinery`).
+        // Subpath module prefix walk (`k8s.io/apimachinery/pkg/labels` -> `k8s.io/apimachinery`).
         let mut prefix = low.as_str();
         while let Some((head, _)) = prefix.rsplit_once('/') {
             if head.is_empty() {
                 break;
             }
-            if let Some(&pkg) = self.project_packages.get(&(proj, head.to_owned())) {
-                return Some(pkg);
+            if let Some(&hit) = map.get(&(proj, head.to_owned())) {
+                return Some(hit);
             }
             prefix = head;
         }
@@ -3228,11 +3349,46 @@ impl SymbolIndex {
             .next()
             .unwrap_or(&low);
         if !root.is_empty()
-            && let Some(&pkg) = self.project_packages.get(&(proj, root.to_owned()))
+            && let Some(&hit) = map.get(&(proj, root.to_owned()))
         {
-            return Some(pkg);
+            return Some(hit);
         }
         None
+    }
+
+    fn resolve_ancestor_dependency(
+        &self,
+        proj: NodeIdx,
+        spec: &str,
+    ) -> Option<(NodeIdx, NodeIdx)> {
+        let mut cur = proj;
+        let mut depth = 0u8;
+        while depth < 8
+            && let Some(&anc) = self.parent_project.get(&cur)
+        {
+            if anc == proj || anc == cur {
+                break;
+            }
+            if let Some(dep_proj) = self.resolve_project_dep_by_spec(anc, spec)
+                && dep_proj != proj
+            {
+                return Some((anc, dep_proj));
+            }
+            if let Some(pkg) = self.resolve_external_package(anc, spec) {
+                return Some((anc, pkg));
+            }
+            cur = anc;
+            depth += 1;
+        }
+        None
+    }
+
+    fn has_direct_dep(&self, proj: NodeIdx, target: NodeIdx) -> bool {
+        self.project_package_meta.contains_key(&(proj, target))
+            || self
+                .direct_proj_deps
+                .get(&proj)
+                .is_some_and(|deps| deps.contains(&target))
     }
 
     fn resolve_external_package_any(&self, spec: &str) -> Option<NodeIdx> {
@@ -4859,6 +5015,152 @@ mod tests {
         assert!(
             deps.contains(&f_relation),
             "expected PSR-4 backslash import to resolve across undeclared sibling composer manifest"
+        );
+    }
+
+    #[test]
+    fn nested_subproject_inherits_only_imported_ancestor_packages_and_workspace_projects() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (p_parent, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:root-app",
+                "root-shell",
+                NodeData::Project(ProjectProps {
+                    language: Some("typescript".into()),
+                    ecosystem: "js".into(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("root-app"),
+        );
+        let (p_child, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:driver",
+                "sub-driver",
+                NodeData::Project(ProjectProps {
+                    language: Some("typescript".into()),
+                    ecosystem: "js".into(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("root-app/apps/sub-driver"),
+        );
+        let (p_utils, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:utils",
+                "shared-utilities",
+                NodeData::Project(ProjectProps {
+                    language: Some("typescript".into()),
+                    ecosystem: "js".into(),
+                    package_name: Some("@acme/shared-utilities".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("shared-utils"),
+        );
+        let (pkg_vite, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:vite",
+            "vite",
+            NodeData::Package(ce_ontology::PackageProps::default()),
+        ));
+        let (pkg_unused, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:chartlib",
+            "chartlib",
+            NodeData::Package(ce_ontology::PackageProps::default()),
+        ));
+
+        // Parent contains child and declares dependencies on `vite`, `chartlib`, and workspace `shared-utilities`.
+        g.add_edge(p_parent, p_child, RelationshipKind::Contains, EdgeData::None);
+        g.add_edge(
+            p_parent,
+            pkg_vite,
+            RelationshipKind::DependsOn,
+            EdgeData::Dependency(ce_ontology::DependencyEdgeProps {
+                version: Some("^7.0.0".into()),
+                scope: Some("dev".into()),
+                ..Default::default()
+            }),
+        );
+        g.add_edge(
+            p_parent,
+            pkg_unused,
+            RelationshipKind::DependsOn,
+            EdgeData::Dependency(ce_ontology::DependencyEdgeProps {
+                version: Some("^11.0.0".into()),
+                scope: Some("runtime".into()),
+                ..Default::default()
+            }),
+        );
+        g.add_edge(p_parent, p_utils, RelationshipKind::DependsOn, EdgeData::None);
+
+        let (f_cfg, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:driver/vite.config.ts",
+                "vite.config.ts",
+                NodeData::File(FileProps {
+                    language: Some("typescript".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("root-app/apps/sub-driver/vite.config.ts"),
+        );
+        g.set_owner(f_cfg, Some(f_cfg), Some(p_child), 2);
+        let (f_app, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:driver/src/App.tsx",
+                "App.tsx",
+                NodeData::File(FileProps {
+                    language: Some("typescript".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("root-app/apps/sub-driver/src/App.tsx"),
+        );
+        g.set_owner(f_app, Some(f_app), Some(p_child), 2);
+
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: f_cfg,
+            target_name: "vite".into(),
+            receiver: None,
+            kind: RelationshipKind::DependsOn,
+            line: Some(1),
+            col: None,
+            runtime_family: 2,
+        });
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: f_app,
+            target_name: "@acme/shared-utilities/pubsub".into(),
+            receiver: None,
+            kind: RelationshipKind::DependsOn,
+            line: Some(1),
+            col: None,
+            runtime_family: 2,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        let child_proj_deps: Vec<(NodeIdx, bool, Option<String>)> = g
+            .out_edges(p_child)
+            .filter(|e| e.kind == RelationshipKind::DependsOn)
+            .map(|e| match &e.data {
+                EdgeData::Dependency(d) => (e.to, d.is_workspace_inherited, d.scope.clone()),
+                _ => (e.to, false, None),
+            })
+            .collect();
+
+        assert!(
+            child_proj_deps.contains(&(pkg_vite, true, Some("dev".into()))),
+            "child project must inherit imported ancestor package `vite` with preserved scope"
+        );
+        assert!(
+            child_proj_deps.iter().any(|(to, inh, _)| *to == p_utils && *inh),
+            "child project must inherit imported ancestor workspace project `@acme/shared-utilities`"
+        );
+        assert!(
+            !child_proj_deps.iter().any(|(to, _, _)| *to == pkg_unused),
+            "unimported ancestor package `chartlib` must NOT be inherited"
         );
     }
 }

@@ -235,6 +235,7 @@ impl GraphPass for AttributionPass {
             let mut has_exec_entrypoint = false;
             let mut has_main_entrypoint = false;
             let mut has_cli_entrypoint = false;
+            let mut has_frontend_entrypoint = false;
             let mut has_service_bootstrap = false;
             let mut has_worker_activity = false;
             let mut has_worker_pkg = false;
@@ -294,6 +295,7 @@ impl GraphPass for AttributionPass {
                                     if !matches!(
                                         ep_role,
                                         ce_semantics::typed_bridge::EntryPointRole::Cli
+                                            | ce_semantics::typed_bridge::EntryPointRole::FrontendApp
                                     ) {
                                         has_main_entrypoint = true;
                                     }
@@ -301,6 +303,9 @@ impl GraphPass for AttributionPass {
                                 match ep_role {
                                     ce_semantics::typed_bridge::EntryPointRole::ServiceBootstrap => {
                                         has_service_bootstrap = true;
+                                    }
+                                    ce_semantics::typed_bridge::EntryPointRole::FrontendApp => {
+                                        has_frontend_entrypoint = true;
                                     }
                                     ce_semantics::typed_bridge::EntryPointRole::Worker => {
                                         has_worker_activity = true;
@@ -383,7 +388,9 @@ impl GraphPass for AttributionPass {
                 })
                 .count();
 
-            let has_ui_renders = has_frontend_pkg || projs_with_ui_renders.contains(&pidx);
+            let has_ui_renders = has_frontend_pkg
+                || has_frontend_entrypoint
+                || projs_with_ui_renders.contains(&pidx);
 
             let layer = if has_http_endpoints || has_service_bootstrap || has_worker_activity {
                 ProjectLayer::ServicesBackend
@@ -450,6 +457,11 @@ impl GraphPass for AttributionPass {
                                 NodeKind::Service
                             } else if has_worker_pkg && !has_http_endpoints {
                                 NodeKind::Worker
+                            } else if has_frontend_pkg
+                                && has_frontend_entrypoint
+                                && !has_http_endpoints
+                            {
+                                NodeKind::App
                             } else {
                                 NodeKind::CliTool
                             }
@@ -765,6 +777,102 @@ mod tests {
                 .into_iter()
                 .any(|idx| graph.node(idx).name == "scaffolding-components"),
             "imported UI package must not also create an App node"
+        );
+    }
+
+    #[test]
+    fn frontend_entrypoint_promotes_hoisted_subapp_and_cli_shell_to_app() {
+        let mut graph = WorkGraph::new();
+        let _ = graph.add_node_or_get(GraphNode::new(
+            ids::SEMANTIC_STRUCT_ID,
+            "SemanticStructure",
+            NodeData::SemanticStructure,
+        ));
+
+        let (sub_app, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:sub-driver",
+                "sub-driver",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "js".to_owned(),
+                    project_type: "typescript".to_owned(),
+                    role: "Service".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("apps/sub-driver"),
+        );
+        let (ep_idx, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "ep:sub-driver:vite",
+                "Config",
+                NodeData::EntryPoint(ce_ontology::EntryPointProps {
+                    kind: "vite_config".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("apps/sub-driver/vite.config.ts"),
+        );
+        graph.add_edge(sub_app, ep_idx, RelationshipKind::HasEntrypoint, EdgeData::None);
+
+        let (shell_app, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:web-shell",
+                "web-shell",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "js".to_owned(),
+                    project_type: "typescript".to_owned(),
+                    role: "CliTool".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("web-shell"),
+        );
+        let (react_root, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "ep:web-shell:root",
+                "Root",
+                NodeData::EntryPoint(ce_ontology::EntryPointProps {
+                    kind: "react_root".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("web-shell/src/index.tsx"),
+        );
+        let (react_dom, _) = graph.add_node_or_get(GraphNode::new(
+            "pkg:react-dom",
+            "react-dom",
+            NodeData::Package(PackageProps::default()),
+        ));
+        graph.add_edge(shell_app, react_root, RelationshipKind::HasEntrypoint, EdgeData::None);
+        graph.add_edge(shell_app, react_dom, RelationshipKind::DependsOn, EdgeData::None);
+
+        let mut scratch = AnalysisScratch::default();
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut graph,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        AttributionPass.run(&mut ctx);
+
+        assert!(
+            graph
+                .nodes_of_kind(NodeKind::App)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "sub-driver"),
+            "sub-app with vite_config entrypoint must be attributed as App"
+        );
+        assert!(
+            graph
+                .nodes_of_kind(NodeKind::App)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "web-shell"),
+            "frontend app with react-dom + react_root + helper bin must be attributed as App"
         );
     }
 }

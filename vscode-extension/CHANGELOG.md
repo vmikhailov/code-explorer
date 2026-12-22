@@ -5,6 +5,22 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.5] - 2026-12-22
+
+### Added
+- **Import-Driven Ancestor Dependency Inheritance (`ce-indexing`)**:
+  - Extended `SymbolResolutionPass` with language-agnostic ancestor walk-up over Layer 2 `Project -[:CONTAINS]-> Project` hierarchies so nested sub-projects with hoisted manifests inherit only the ancestor `Package` and workspace `Project` dependencies their source files actually import (`is_workspace_inherited: true`, preserving `version` and `scope` and tagging test-file imports as `scope: "test"`).
+- **Frontend Application Entrypoint Signals (`ce-semantics`, `ce-parser-js`, `ce-indexing`)**:
+  - Added `EntryPointRole::FrontendApp` (`react_root`, `vue_root`, `angular_bootstrap`, `frontend_mount`, `vite_config`) to the semantic lexicon and typed bridge, fixing `angular_bootstrap` misattribution as `ServiceBootstrap`.
+  - Distinguished Vite app configs (`vite_config`, `framework: "vite"`) from Vite library mode (`lib:` / `build.lib` / `vite-plugin-dts`) and non-Vite `defineConfig` configs (`vitest.config.*`, `eslint.config.*`), which stay `build_config`.
+  - Detected frontend bundler CLI scripts (`vite`, `next`, `nuxt`, `astro`, `react-scripts`, `webpack-dev-server`, `svelte-kit`, `expo`, `ng`) in `package.json` `scripts` when local dependencies are hoisted to an ancestor workspace.
+
+### Fixed
+- **L4 `App` Role Attribution (`ce-indexing`, `ce-parser-js`, `ce-http-server`)**:
+  - Moved final `App` vs `Library` / `Service` / `CliTool` attribution to Layer 4 `AttributionPass` combining manifest hints, inherited/direct frontend packages, `EntryPointRole::FrontendApp` entrypoints, and incoming dependency counts—correctly attributing hoisted nested frontend sub-apps and frontend shell apps that also expose helper `bin` scripts as `App` (`UiPresentation`) without misclassifying UI libraries or backend services.
+- **Webview Outline Control Icons (`vscode-extension`)**:
+  - Completed migration of toolbar, header, and view control icons across webview panels (`C1SystemContextView`, `BoundedContextMapView`, `MermaidDiagramView`, `DomainIdentifierView`, `SettingsView`, `Icons.tsx`) to consistent monochrome outline SVG icons.
+
 ## [2.5.4] - 2026-12-22
 
 ### Added

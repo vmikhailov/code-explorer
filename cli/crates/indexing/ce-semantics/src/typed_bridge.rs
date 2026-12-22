@@ -2398,6 +2398,7 @@ pub fn is_worker_project_type(project_type: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryPointRole {
     ServiceBootstrap,
+    FrontendApp,
     Worker,
     Cli,
     Other,
@@ -2408,6 +2409,7 @@ pub fn classify_entrypoint_role(kind: &str) -> EntryPointRole {
     let low = kind.trim().to_ascii_lowercase();
     match crate::lexicon::first_rule_match(crate::lexicon::bridge_role().entrypoint_roles, &low) {
         Some("ServiceBootstrap") => EntryPointRole::ServiceBootstrap,
+        Some("FrontendApp") => EntryPointRole::FrontendApp,
         Some("Worker") => EntryPointRole::Worker,
         Some("Cli") => EntryPointRole::Cli,
         _ => EntryPointRole::Other,

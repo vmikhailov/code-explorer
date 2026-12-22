@@ -507,8 +507,23 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
 
     let has_workspaces = !extract_workspace_globs(val).is_empty();
     let has_frontend_runtime = has_any_dep(val, &["dependencies"], FRONTEND_APP_DEPS);
-    let has_frontend_bundler =
-        has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_BUNDLER_DEPS);
+    let has_frontend_bundler_script = val
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|m| {
+            ["dev", "start", "serve", "preview", "build"]
+                .iter()
+                .any(|k| {
+                    m.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(is_frontend_bundler_script)
+                })
+        });
+    let has_frontend_bundler = has_any_dep(
+        val,
+        &["dependencies", "devDependencies"],
+        FRONTEND_BUNDLER_DEPS,
+    ) || has_frontend_bundler_script;
     let has_frontend = has_frontend_runtime || has_frontend_bundler;
     let has_web = has_any_dep(val, &["dependencies"], WEB_DEPS);
     let has_e2e = has_any_dep(val, &["dependencies", "devDependencies"], E2E_DEPS);
@@ -646,17 +661,38 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     (ProjectRoleHint::Service, false)
 }
 
-fn is_library_watch_script(cmd: &str) -> bool {
-    let first = cmd
-        .split(['&', ';', '|'])
-        .next()
-        .unwrap_or(cmd)
-        .split_whitespace()
-        .find(|tok| !tok.contains('='))
-        .unwrap_or("")
-        .to_ascii_lowercase();
+fn first_script_command(cmd: &str) -> String {
+    let segment = cmd.split(['&', ';', '|']).next().unwrap_or(cmd);
+    let mut tokens = segment.split_whitespace().peekable();
+    while let Some(&tok) = tokens.peek() {
+        let low = tok.to_ascii_lowercase();
+        if tok.contains('=') || matches!(low.as_str(), "npx" | "pnpx" | "yarn" | "pnpm" | "cross-env") {
+            tokens.next();
+            continue;
+        }
+        return low;
+    }
+    String::new()
+}
+
+fn is_frontend_bundler_script(cmd: &str) -> bool {
     matches!(
-        first.as_str(),
+        first_script_command(cmd).as_str(),
+        "vite"
+            | "next"
+            | "nuxt"
+            | "astro"
+            | "react-scripts"
+            | "webpack-dev-server"
+            | "svelte-kit"
+            | "expo"
+            | "ng"
+    )
+}
+
+fn is_library_watch_script(cmd: &str) -> bool {
+    matches!(
+        first_script_command(cmd).as_str(),
         "tsc"
             | "tsup"
             | "rollup"
@@ -840,6 +876,15 @@ mod tests {
             role_of(
                 "apps/portal/package.json",
                 r#"{"name": "plat-lui-portal-dashboard-mfe", "private": true, "dependencies": {"react": "^18.0.0", "react-dom": "^18.0.0"}, "scripts": {"dev": "vite"}}"#
+            ),
+            Some(ProjectRoleHint::Frontend)
+        );
+
+        // 4. Nested Vite sub-app with hoisted deps (no local dependencies) and vite dev script -> Frontend
+        assert_eq!(
+            role_of(
+                "apps/sub-driver/package.json",
+                r#"{"name": "@acme/sub-driver", "private": true, "type": "module", "scripts": {"dev": "vite --config vite.config.ts --port 3020", "build": "vite --config vite.config.ts build"}}"#
             ),
             Some(ProjectRoleHint::Frontend)
         );

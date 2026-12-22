@@ -389,6 +389,12 @@ fn typed_bridge_auxiliary_classifiers_cover_sensitivity_packages_and_roles() {
     assert!(!is_worker_project_type("ClassLibrary"));
 
     assert_eq!(classify_entrypoint_role("http-server"), EntryPointRole::ServiceBootstrap);
+    assert_eq!(classify_entrypoint_role("react_root"), EntryPointRole::FrontendApp);
+    assert_eq!(classify_entrypoint_role("vue_root"), EntryPointRole::FrontendApp);
+    assert_eq!(classify_entrypoint_role("angular_bootstrap"), EntryPointRole::FrontendApp);
+    assert_eq!(classify_entrypoint_role("frontend_mount"), EntryPointRole::FrontendApp);
+    assert_eq!(classify_entrypoint_role("vite_config"), EntryPointRole::FrontendApp);
+    assert_eq!(classify_entrypoint_role("build_config"), EntryPointRole::Other);
     assert_eq!(classify_entrypoint_role("scheduled-job"), EntryPointRole::Worker);
     assert_eq!(classify_entrypoint_role("main-method"), EntryPointRole::Cli);
     assert_eq!(classify_entrypoint_role("library-init"), EntryPointRole::Other);
