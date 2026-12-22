@@ -957,19 +957,16 @@ fn emit_topic_edge(
     topic: &str,
     is_publish: bool,
 ) {
-    let tid = ids::topic_id(broker, topic);
-    if !out.parsed.nodes.iter().any(|n| n.id == tid) {
-        out.parsed.add_node(
-            ExtractedNode::new(&tid, NodeKind::Topic, topic).with_prop("broker", json!(broker)),
-        );
-    }
-    let rel = if is_publish {
-        RelationshipKind::Publishes
-    } else {
-        RelationshipKind::Consumes
-    };
-    out.parsed
-        .add_edge(ExtractedEdge::new(owner_id, &tid, rel));
+    crate::semantics_structural::emit_messaging_node(
+        &mut out.parsed,
+        owner_id,
+        broker,
+        topic,
+        is_publish,
+        None,
+        None,
+        None,
+    );
 }
 
 fn apply_csharp_library_expansion_enhancements<'a>(
@@ -993,7 +990,7 @@ fn apply_csharp_library_expansion_enhancements<'a>(
     let has_otel = has_imp("OpenTelemetry");
     let has_sk = has_imp("Microsoft.SemanticKernel");
     let has_cosmos = has_imp("Microsoft.Azure.Cosmos");
-    let has_marten = has_imp("Marten");
+    let _has_marten = has_imp("Marten");
     let has_mongo = has_imp("MongoDB");
 
     let mut fn_id_by_name_line: FxHashMap<(String, u32), String> = FxHashMap::default();
@@ -1370,17 +1367,9 @@ fn apply_csharp_library_expansion_enhancements<'a>(
                 suppress_call_lines.insert(c.line);
             }
         }
-        if has_marten
-            && matches!(c.method, "Append" | "AppendOptimistic" | "StartStream")
-            && recv_low.contains("events")
-        {
-            new_topics.push((
-                c.enclosing_id.clone(),
-                "marten-events",
-                c.method.to_owned(),
-                true,
-            ));
-        }
+        // Note: Marten `session.Events.Append/StartStream` writes to PostgreSQL (`mt_events`),
+        // which is already modeled as a database query in `catalog_1b.rs` — never emit method
+        // names `"Append"` / `"StartStream"` as message broker `Topic` nodes.
         if has_hangfire
             && matches!(c.method, "Enqueue" | "Schedule" | "AddOrUpdate")
             && generic_hangfire_lines.contains(&c.line)

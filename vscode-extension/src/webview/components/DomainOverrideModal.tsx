@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { TagIcon, PlusIcon, FileTextIcon, RotateCcwIcon, SaveIcon, XIcon } from './Icons';
 
 export interface DomainOverrideModalProps {
   isOpen: boolean;
@@ -83,8 +84,9 @@ export const DomainOverrideModal: React.FC<DomainOverrideModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--vscode-editor-foreground, #fff)', fontWeight: 600 }}>
-            🏷️ Override Service Domain
+          <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--vscode-editor-foreground, #fff)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <TagIcon size={16} />
+            <span>Override Service Domain</span>
           </h3>
           <button
             onClick={onClose}
@@ -97,7 +99,7 @@ export const DomainOverrideModal: React.FC<DomainOverrideModalProps> = ({
               lineHeight: 1,
             }}
           >
-            ✕
+            <XIcon size={16} />
           </button>
         </div>
 
@@ -162,7 +164,11 @@ export const DomainOverrideModal: React.FC<DomainOverrideModalProps> = ({
                 whiteSpace: 'nowrap',
               }}
             >
-              {isCustom ? '📋 Existing' : '➕ New'}
+              {isCustom ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><FileTextIcon size={13} /><span>Existing</span></span>
+              ) : (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><PlusIcon size={13} /><span>New</span></span>
+              )}
             </button>
           </div>
         </div>
@@ -203,7 +209,7 @@ export const DomainOverrideModal: React.FC<DomainOverrideModalProps> = ({
               fontSize: '0.84rem',
             }}
           >
-            ↩️ Reset to Default
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><RotateCcwIcon size={13} /><span>Reset to Default</span></span>
           </button>
           <div style={{ display: 'flex', gap: '10px' }}>
             <button
@@ -234,7 +240,7 @@ export const DomainOverrideModal: React.FC<DomainOverrideModalProps> = ({
                 fontWeight: 600,
               }}
             >
-              💾 Save Override
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><SaveIcon size={13} /><span>Save Override</span></span>
             </button>
           </div>
         </div>

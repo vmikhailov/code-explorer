@@ -145,6 +145,7 @@ pub fn run_layer2_projects(
         || "Classifying project languages and roles...".to_owned(),
     );
     synthesize_hierarchical_parent_roots(options, discovery, parsers, &mut snapshots);
+    super::terraform_tree::aggregate_plain_terraform_trees(discovery, &mut snapshots);
     synthesize_structural_projects(discovery, &mut snapshots);
     enrich_manifest_languages_and_roles(discovery, parsers, &mut snapshots);
     promote_manifestless_and_clean_vendor_subdirs(discovery, parsers, &mut snapshots);

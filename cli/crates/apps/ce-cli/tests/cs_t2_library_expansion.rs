@@ -596,9 +596,11 @@ public class OrderRepo
         cs.nodes,
         cs.unresolved_refs
     );
+    // Marten `session.Events.Append` writes to PostgreSQL (`mt_events`) and must not emit
+    // method names like `"Append"` as bogus message-broker Topic nodes.
     assert!(
-        has_ref(&cs, RelationshipKind::PublishesTo, "marten-events:Append"),
-        "cs refs: {:?}",
+        !has_ref(&cs, RelationshipKind::PublishesTo, "marten-events:Append"),
+        "cs refs should not emit method name as Topic: {:?}",
         cs.unresolved_refs
     );
 

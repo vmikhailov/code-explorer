@@ -2235,8 +2235,9 @@ fn consolidate_synthetic_engine_project_dbs(ctx: &mut PassContext<'_>, stats: &m
         .collect();
 
     let dbs = ctx.graph.collect_kind(NodeKind::Database);
-    let mut non_synthetic_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
+    let mut concrete_named_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
         FxHashMap::default();
+    let mut placeholder_dbs: Vec<(NodeIdx, ce_ontology::DatabaseEngineKind)> = Vec::new();
     let mut synthetic_dbs: Vec<(NodeIdx, ce_ontology::DatabaseEngineKind)> = Vec::new();
 
     for &db_idx in &dbs {
@@ -2255,17 +2256,22 @@ fn consolidate_synthetic_engine_project_dbs(ctx: &mut PassContext<'_>, stats: &m
             && proj_names.contains(&name[prefix.len()..].to_ascii_lowercase());
         if is_synthetic_proj_db {
             synthetic_dbs.push((db_idx, eng));
+        } else if !has_conn && is_engine_or_driver_placeholder_db_name(name, eng) {
+            placeholder_dbs.push((db_idx, eng));
         } else {
-            non_synthetic_by_engine.entry(eng).or_default().push(db_idx);
+            concrete_named_by_engine.entry(eng).or_default().push(db_idx);
         }
     }
 
-    // 1. Merge synthetic `{Engine}.{Project}` DBs into the unique non-synthetic canonical DB
-    //    of the same engine when one exists in the workspace.
-    let mut remaining_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
-        FxHashMap::default();
-    for (db_idx, eng) in synthetic_dbs {
-        if let Some(canon_list) = non_synthetic_by_engine.get(&eng)
+    // 1. Merge engine-only / driver-qualified placeholders (`PostgreSQL`, `marten:postgres`, etc.)
+    //    and synthetic `{Engine}.{Project}` DBs into the unique concrete named DB of the same
+    //    engine when one exists in the workspace.
+    let mut remaining_placeholders_by_engine: FxHashMap<
+        ce_ontology::DatabaseEngineKind,
+        Vec<NodeIdx>,
+    > = FxHashMap::default();
+    for (db_idx, eng) in placeholder_dbs {
+        if let Some(canon_list) = concrete_named_by_engine.get(&eng)
             && canon_list.len() == 1
         {
             let target = canon_list[0];
@@ -2275,7 +2281,51 @@ fn consolidate_synthetic_engine_project_dbs(ctx: &mut PassContext<'_>, stats: &m
             {
                 stats.nodes_pruned += 1;
             }
-        } else if non_synthetic_by_engine
+        } else {
+            remaining_placeholders_by_engine
+                .entry(eng)
+                .or_default()
+                .push(db_idx);
+        }
+    }
+
+    // When multiple placeholders of the same engine remain (e.g. `PostgreSQL` + `marten:postgres`)
+    // with no unique concrete named DB, coalesce them into a single engine placeholder.
+    for (eng, mut plist) in remaining_placeholders_by_engine {
+        if plist.len() <= 1 {
+            continue;
+        }
+        plist.sort_by_key(|d| d.0);
+        let canonical = plist
+            .iter()
+            .copied()
+            .find(|&d| ctx.graph.node(d).name.eq_ignore_ascii_case(eng.as_str()))
+            .unwrap_or(plist[0]);
+        for db_idx in plist {
+            if db_idx != canonical
+                && ctx.graph.is_alive(db_idx)
+                && ctx.graph.is_alive(canonical)
+                && ctx.graph.merge_and_tombstone(db_idx, canonical)
+            {
+                stats.nodes_pruned += 1;
+            }
+        }
+    }
+
+    let mut remaining_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
+        FxHashMap::default();
+    for (db_idx, eng) in synthetic_dbs {
+        if let Some(canon_list) = concrete_named_by_engine.get(&eng)
+            && canon_list.len() == 1
+        {
+            let target = canon_list[0];
+            if target != db_idx
+                && ctx.graph.is_alive(target)
+                && ctx.graph.merge_and_tombstone(db_idx, target)
+            {
+                stats.nodes_pruned += 1;
+            }
+        } else if concrete_named_by_engine
             .get(&eng)
             .is_none_or(Vec::is_empty)
         {
@@ -2454,6 +2504,13 @@ fn normalize_and_merge_databases(ctx: &mut PassContext<'_>, stats: &mut PassStat
         }
     }
 
+    for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+        let name = ctx.graph.node(db_idx).name.trim();
+        if is_unresolved_template_db_name(name) && ctx.graph.tombstone_node(db_idx) {
+            stats.nodes_pruned += 1;
+        }
+    }
+
     let mut canonical_by_low: FxHashMap<String, NodeIdx> = FxHashMap::default();
     for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
         let low = canonical_db_merge_key(&ctx.graph.node(db_idx).name);
@@ -2465,6 +2522,43 @@ fn normalize_and_merge_databases(ctx: &mut PassContext<'_>, stats: &mut PassStat
             canonical_by_low.insert(low, db_idx);
         }
     }
+}
+
+fn is_unresolved_template_db_name(name: &str) -> bool {
+    let t = name.trim();
+    if t.is_empty() {
+        return true;
+    }
+    (t.starts_with('%') && t.ends_with('%') && t.len() >= 3)
+        || (t.starts_with("${") && t.ends_with('}'))
+        || (t.starts_with("{{") && t.ends_with("}}"))
+        || (t.starts_with('<') && t.ends_with('>') && t.len() >= 3)
+}
+
+fn is_engine_or_driver_placeholder_db_name(
+    name: &str,
+    eng: ce_ontology::DatabaseEngineKind,
+) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    if low == eng.as_str().to_ascii_lowercase()
+        || ce_ontology::DatabaseEngineKind::from_label(&low).is_some()
+    {
+        return true;
+    }
+    if ce_semantics::typed_bridge::is_generic_orm_database_name(&low) {
+        return true;
+    }
+    // Driver/ORM-qualified engine placeholders such as `marten:postgres`, `ef:postgresql`, `prisma:mysql`
+    if let Some((_, suffix)) = low.split_once(':')
+        && (suffix == eng.as_str().to_ascii_lowercase()
+            || ce_ontology::DatabaseEngineKind::from_label(suffix).is_some())
+    {
+        return true;
+    }
+    false
 }
 
 #[inline]
@@ -2664,7 +2758,7 @@ fn is_collection_type_expr(
     if semantics.ce_profile_for_language(lang).is_orm_collection_type(t) {
         return true;
     }
-    lang.is_empty() && semantics.ce_profile_for_language("csharp").is_orm_collection_type(t)
+    lang.is_empty() && ce_semantics::typed_bridge::is_orm_collection_type_any(t)
 }
 
 fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {

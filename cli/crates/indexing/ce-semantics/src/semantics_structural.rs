@@ -382,16 +382,16 @@ pub(crate) fn apply_base_type_rules(
                             if is_generic_or_primitive {
                                 continue;
                             }
-                            let tid = ids::topic_id(broker, &topic);
-                            pf.add_node(
-                                ExtractedNode::new(&tid, NodeKind::Topic, &topic)
-                                    .with_prop("broker", json!(broker)),
-                            );
-                            pf.add_edge(ExtractedEdge::new(
+                            crate::semantics_structural::emit_messaging_node(
+                                pf,
                                 &bt.type_id,
-                                &tid,
-                                RelationshipKind::Consumes,
-                            ));
+                                broker,
+                                &topic,
+                                false,
+                                None,
+                                None,
+                                None,
+                            );
                         }
                     }
                     BaseTypeTarget::CqrsEndpoint {
@@ -789,6 +789,83 @@ pub(crate) fn emit_space_endpoint(
     }
 }
 
+fn infer_in_proc_message_role(name: &str) -> ce_ontology::CqrsMessageRole {
+    if name.ends_with("Query") {
+        ce_ontology::CqrsMessageRole::Query
+    } else if name.ends_with("Event") || name.ends_with("Notification") {
+        ce_ontology::CqrsMessageRole::Event
+    } else {
+        ce_ontology::CqrsMessageRole::Command
+    }
+}
+
+/// Canonical L4 messaging emitter that separates in-process CQRS/event-bus `Message` nodes
+/// from out-of-process broker `Topic` nodes by construction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_messaging_node(
+    pf: &mut ParsedFile,
+    from_id: &str,
+    broker: &str,
+    name: &str,
+    is_publish: bool,
+    file_path: Option<&str>,
+    line: Option<u32>,
+    target_kind: Option<ce_ontology::TargetRefKind>,
+) {
+    let clean = name.trim();
+    if clean.is_empty() {
+        return;
+    }
+    if ce_ontology::BrokerKind::is_in_process_label(broker) {
+        let role = infer_in_proc_message_role(clean);
+        let mid = ids::message_id(role.as_str(), clean);
+        if !pf.nodes.iter().any(|n| n.id == mid) {
+            let mut mnode = ExtractedNode::new(&mid, NodeKind::Message, clean)
+                .with_prop("role", json!(role.as_str()))
+                .with_prop("type_name", json!(clean))
+                .with_prop("broker", json!(broker));
+            if let Some(fp) = file_path {
+                mnode = mnode.with_path(fp).with_file_path(fp);
+            }
+            if let Some(ln) = line {
+                mnode = mnode.with_prop("line", json!(ln));
+            }
+            pf.add_node(mnode);
+        }
+        let rel = if is_publish {
+            RelationshipKind::PublishesTo
+        } else {
+            role.handles_rel()
+        };
+        pf.add_edge(ExtractedEdge::new(from_id, &mid, rel));
+        return;
+    }
+
+    let tid = ids::topic_id(broker, clean);
+    if !pf.nodes.iter().any(|n| n.id == tid) {
+        let mut tnode =
+            ExtractedNode::new(&tid, NodeKind::Topic, clean).with_prop("broker", json!(broker));
+        if let Some(fp) = file_path {
+            tnode = tnode.with_path(fp).with_file_path(fp);
+        }
+        if let Some(ln) = line {
+            tnode = tnode.with_prop("line", json!(ln));
+        }
+        if let Some(tk) = target_kind
+            && !tk.is_concrete()
+        {
+            tnode = tnode.with_prop("target_kind", json!(tk.as_str()));
+        }
+        pf.add_node(tnode);
+    }
+    let rel = if is_publish {
+        RelationshipKind::Publishes
+    } else {
+        RelationshipKind::Consumes
+    };
+    pf.add_edge(ExtractedEdge::new(from_id, &tid, rel));
+}
+
 pub(crate) fn emit_topic_edge(
     pf: &mut ParsedFile,
     from_id: &str,
@@ -797,22 +874,16 @@ pub(crate) fn emit_topic_edge(
     is_publish: bool,
     line: u32,
 ) {
-    let clean = topic.trim();
-    if clean.is_empty() {
-        return;
-    }
-    let tid = ids::topic_id(broker, clean);
-    pf.add_node(
-        ExtractedNode::new(&tid, NodeKind::Topic, clean)
-            .with_prop("broker", json!(broker))
-            .with_prop("line", json!(line)),
+    emit_messaging_node(
+        pf,
+        from_id,
+        broker,
+        topic,
+        is_publish,
+        None,
+        Some(line),
+        None,
     );
-    let rel = if is_publish {
-        RelationshipKind::Publishes
-    } else {
-        RelationshipKind::Consumes
-    };
-    pf.add_edge(ExtractedEdge::new(from_id, &tid, rel));
 }
 
 #[allow(clippy::too_many_arguments)]

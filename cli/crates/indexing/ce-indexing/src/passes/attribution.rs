@@ -430,10 +430,11 @@ impl GraphPass for AttributionPass {
                 let is_infra_svc =
                     ce_semantics::typed_bridge::is_infra_service_ecosystem(&props.ecosystem);
                 let is_docs_or_config_pkg = is_docs_script_or_config_project(&proj_path, &lower);
-                let is_cargo_lib_only = (props.ecosystem.eq_ignore_ascii_case("rust")
-                    || props.ecosystem.eq_ignore_ascii_case("cargo"))
-                    && !has_exec_entrypoint;
-                let role_kind = if is_docs_or_config_pkg || is_cargo_lib_only {
+                let is_lib_without_entrypoint =
+                    ce_semantics::typed_bridge::requires_exec_entrypoint_for_workload(
+                        &props.ecosystem,
+                    ) && !has_exec_entrypoint;
+                let role_kind = if is_docs_or_config_pkg || is_lib_without_entrypoint {
                     NodeKind::Library
                 } else {
                     match manifest_role {

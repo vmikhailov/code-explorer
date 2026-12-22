@@ -499,10 +499,11 @@ public class CreateInvoiceHandler : IRequestHandler<CreateInvoiceCommand>
         .nodes
         .iter()
         .any(|n| n.kind == NodeKind::Topic && n.name == "OrderPlacedEvent"));
+    // MediatR is an in-process mediator (SIG-RS-B-009) and emits `Message`, not broker `Topic`.
     assert!(parsed
         .nodes
         .iter()
-        .any(|n| n.kind == NodeKind::Topic && n.name == "CreateInvoiceCommand"));
+        .any(|n| n.kind == NodeKind::Message && n.name == "CreateInvoiceCommand"));
     assert!(parsed
         .nodes
         .iter()
@@ -510,7 +511,7 @@ public class CreateInvoiceHandler : IRequestHandler<CreateInvoiceCommand>
     assert!(parsed
         .nodes
         .iter()
-        .any(|n| n.kind == NodeKind::Topic && n.name == "create-invoice"));
+        .any(|n| n.kind == NodeKind::Message && n.name == "create-invoice"));
     assert!(parsed
         .edges
         .iter()

@@ -1191,6 +1191,19 @@ fn build_container_props(node: &ExtractedNode) -> ContainerProps {
         stage: prop_str(node, "stage")
             .or_else(|| prop_str(node, "resource_type"))
             .map(str::to_owned),
+        build_context: prop_str(node, "build_context").map(str::to_owned),
+        dockerfile: prop_str(node, "dockerfile").map(str::to_owned),
+        env_service_hosts: node
+            .properties
+            .iter()
+            .find(|(k, _)| k == "env_service_hosts")
+            .and_then(|(_, v)| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -2456,6 +2469,12 @@ pub mod default_vocab {
         "QueryHandler",
         "EventHandler",
     ];
+    pub const CQRS_MARKER_TYPES: &[&str] = &[
+        "INotification",
+        "IRequest",
+        "IBaseRequest",
+        "IStreamRequest",
+    ];
     pub const DB_CONTEXT_BASES: &[&str] = &["DbContext", "IdentityDbContext"];
     pub const ENTITY_SET_WRAPPERS: &[&str] = &["DbSet"];
     pub const SQL_SINK_METHODS: &[&str] = &[
@@ -2608,6 +2627,61 @@ pub fn is_infra_service_ecosystem(ecosystem: &str) -> bool {
         ecosystem.to_ascii_lowercase().as_str(),
         "terraform" | "terragrunt"
     )
+}
+
+/// Returns `true` for ecosystems where a package/crate without an executable entrypoint
+/// must be classified strictly as `Library` rather than inferred as a runnable workload.
+pub fn requires_exec_entrypoint_for_workload(ecosystem: &str) -> bool {
+    matches!(ecosystem.to_ascii_lowercase().as_str(), "rust" | "cargo")
+}
+
+/// Returns `true` for ecosystems whose project manifest declares a module-path import root
+/// mapped directly onto workspace-relative package directories (e.g. Go `go.mod`).
+pub fn uses_module_path_import_roots(ecosystem: &str) -> bool {
+    ecosystem.eq_ignore_ascii_case("go")
+}
+
+/// Returns `true` for languages whose source files within the same package directory share
+/// a single package-level visibility scope without explicit intra-directory imports (e.g. Go).
+pub fn has_package_dir_shared_scope(language: Option<&str>) -> bool {
+    language.is_some_and(|l| l.eq_ignore_ascii_case("go"))
+}
+
+/// Strips conventional framework route-container suffixes (`Router`, `Routes`, `Controller`)
+/// so router mount hints match endpoint file stems uniformly across frameworks.
+pub fn strip_route_container_suffix(raw: &str) -> &str {
+    raw.trim_end_matches("Router")
+        .trim_end_matches("Routes")
+        .trim_end_matches("Controller")
+}
+
+/// Returns `true` when a lowercase policy name is a bare built-in auth annotation name
+/// (e.g. `authorize`, `authenticated`) rather than a custom named policy or guard type.
+pub fn is_generic_auth_policy_name(name_low: &str) -> bool {
+    default_vocab::AUTH_ANNOTATIONS
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(name_low))
+}
+
+/// Strips a language-standard runtime type-name reflection property suffix
+/// (Python `.__name__`, ECMAScript/TypeScript `.name`) from a trimmed expression.
+pub fn strip_type_name_reflection_suffix<'a>(trimmed: &'a str, lang: Option<&str>) -> Option<&'a str> {
+    let low = lang.map(str::to_ascii_lowercase);
+    match low.as_deref() {
+        Some("python") => trimmed.strip_suffix(".__name__"),
+        Some("typescript" | "javascript" | "tsx" | "jsx") | None => trimmed
+            .strip_suffix(".name")
+            .or_else(|| trimmed.strip_suffix(".__name__")),
+        _ => None,
+    }
+}
+
+/// Fallback ORM collection-type check across all registered language profiles when a node's
+/// language property is empty.
+pub fn is_orm_collection_type_any(type_expr: &str) -> bool {
+    ALL_LANGUAGE_PROFILES
+        .iter()
+        .any(|p| p.is_orm_collection_type(type_expr))
 }
 
 /// Returns `true` when an annotation/decorator designates a background or scheduled `Job`.

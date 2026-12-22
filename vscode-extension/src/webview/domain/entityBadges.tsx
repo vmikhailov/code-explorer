@@ -4,7 +4,6 @@ import {
   ENTITY_ICON_SPECS,
   EntityBadgeSpec,
   HEXAGON_ASPECT_RATIO,
-  HEXAGON_INNER_DASHED_PATH,
   HEXAGON_OUTER_PATH,
   HEXAGON_VIEWBOX_HEIGHT,
   HEXAGON_VIEWBOX_WIDTH,
@@ -56,45 +55,48 @@ export function getNodeBadgeSvgDataUri(
 
   const meta = getEntityBadgeMeta(kind);
   const isHex = isGroup || meta.shape === 'round-hexagon';
-  const clusterRing = isHex
-    ? `<path d="${HEXAGON_INNER_DASHED_PATH}" fill="none" stroke="rgba(255,255,255,0.68)" stroke-width="1.65" stroke-dasharray="4 2" />`
-    : '';
-
-  let bottomText = '';
-  if (contentMode === 'icon-code') {
-    bottomText = isGroup && count && count > 0 ? `${meta.code} ×${count}` : meta.code;
-  } else if (contentMode === 'metric') {
-    if (isGroup && count && count > 0) {
-      bottomText = `×${count}`;
-    } else {
-      bottomText = metricText;
-    }
-  } else {
-    // 'icon' mode: clean centered icon, only show ×N badge if it's a collapsed group
-    if (isGroup && count && count > 0) {
-      bottomText = `×${count}`;
-    }
-  }
 
   const vbW = isHex ? HEXAGON_VIEWBOX_WIDTH : 64;
   const vbH = isHex ? HEXAGON_VIEWBOX_HEIGHT : 64;
   const cx = vbW / 2;
 
   let rawSvg: string;
-  if (!bottomText) {
-    const iconScale = isHex ? 1.12 : 1.26;
-    rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">${clusterRing}<g transform="translate(${cx}, 32) scale(${iconScale}) translate(-32, -24.5)" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.96">${meta.rawIconSvg.trim()}</g></svg>`;
-  } else if (isGroup) {
-    const fontSize = bottomText.length > 5 ? '8.8' : '10.8';
-    const letterSpacing = bottomText.length > 5 ? '0.3' : '0.6';
-    const pillW = Math.min(42, Math.max(25, Math.round(bottomText.length * 6.0 + 10)));
-    const pillX = ((vbW - pillW) / 2).toFixed(1);
-    rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">${clusterRing}<g transform="translate(${cx}, 22.5) scale(0.92) translate(-32, -24.5)" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.97">${meta.rawIconSvg.trim()}</g><rect x="${pillX}" y="38.5" width="${pillW}" height="13.5" rx="6.75" fill="rgba(9, 13, 22, 0.80)" stroke="rgba(255, 255, 255, 0.52)" stroke-width="1" /><text x="${cx}" y="48.5" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="${fontSize}" font-weight="800" letter-spacing="${letterSpacing}">${bottomText}</text></svg>`;
+  if (contentMode === 'code') {
+    const centerText = isGroup && count && count > 0 ? `×${count}` : meta.code;
+    const len = centerText.length;
+    const fontSize = len <= 2 ? '18' : len === 3 ? '16' : len === 4 ? '13.5' : '11.5';
+    const letterSpacing = len <= 2 ? '0.8' : len === 3 ? '0.6' : '0.3';
+    rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}"><text x="${cx}" y="32.5" text-anchor="middle" dominant-baseline="central" fill="rgba(255, 255, 255, 0.96)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="${fontSize}" font-weight="600" letter-spacing="${letterSpacing}">${centerText}</text></svg>`;
   } else {
-    const fontSize = bottomText.length > 5 ? '9.5' : '11.5';
-    const letterSpacing = bottomText.length > 5 ? '0.4' : '0.8';
-    const iconTranslate = isHex ? ` transform="translate(${cx - 32}, 0)"` : '';
-    rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}">${clusterRing}<g${iconTranslate} stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.95">${meta.rawIconSvg.trim()}</g><text x="${cx}" y="50" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="${fontSize}" font-weight="800" letter-spacing="${letterSpacing}">${bottomText}</text></svg>`;
+    let bottomText = '';
+    if (contentMode === 'icon-code') {
+      bottomText = isGroup && count && count > 0 ? `${meta.code} ×${count}` : meta.code;
+    } else if (contentMode === 'metric') {
+      if (isGroup && count && count > 0) {
+        bottomText = `×${count}`;
+      } else {
+        bottomText = metricText;
+      }
+    } else {
+      // 'icon' mode ("Icon Only"): pure centered icon with no metric or ×N count badge
+      bottomText = '';
+    }
+
+    if (!bottomText) {
+      const iconScale = isHex ? 1.04 : 1.16;
+      rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}"><g transform="translate(${cx}, 32) scale(${iconScale}) translate(-32, -24.5)" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">${meta.rawIconSvg.trim()}</g></svg>`;
+    } else if (isGroup) {
+      const fontSize = bottomText.length > 5 ? '8.6' : '10.2';
+      const letterSpacing = bottomText.length > 5 ? '0.2' : '0.4';
+      const pillW = Math.min(40, Math.max(24, Math.round(bottomText.length * 5.6 + 10)));
+      const pillX = ((vbW - pillW) / 2).toFixed(1);
+      rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}"><g transform="translate(${cx}, 23) scale(0.86) translate(-32, -24.5)" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">${meta.rawIconSvg.trim()}</g><rect x="${pillX}" y="39" width="${pillW}" height="12.5" rx="6.25" fill="rgba(9, 13, 22, 0.56)" /><text x="${cx}" y="48.2" text-anchor="middle" fill="rgba(255, 255, 255, 0.92)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="${fontSize}" font-weight="500" letter-spacing="${letterSpacing}">${bottomText}</text></svg>`;
+    } else {
+      const fontSize = bottomText.length > 5 ? '9.2' : '10.8';
+      const letterSpacing = bottomText.length > 5 ? '0.3' : '0.5';
+      const iconTranslate = isHex ? ` transform="translate(${cx - 32}, 0)"` : '';
+      rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}"><g${iconTranslate} stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">${meta.rawIconSvg.trim()}</g><text x="${cx}" y="50" text-anchor="middle" fill="rgba(255, 255, 255, 0.92)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="${fontSize}" font-weight="500" letter-spacing="${letterSpacing}">${bottomText}</text></svg>`;
+    }
   }
 
   const uri = `data:image/svg+xml;utf8,${encodeURIComponent(rawSvg.replace(/\s+/g, ' '))}`;
@@ -153,25 +155,18 @@ export const EntityNodeBadge: React.FC<EntityNodeBadgeProps> = ({
       >
         <svg viewBox="0 0 74 64" width={size} height={size} style={{ display: 'block' }}>
           <path d={HEXAGON_OUTER_PATH} fill={meta.bgColor} stroke={hexBorder} strokeWidth={strokeW} />
-          <path
-            d={HEXAGON_INNER_DASHED_PATH}
-            fill="none"
-            stroke="rgba(255,255,255,0.62)"
-            strokeWidth={size <= 20 ? 2.1 : 1.65}
-            strokeDasharray="4 2"
-          />
           <g
             transform={
               showCode
-                ? 'translate(37, 22.5) scale(0.92) translate(-32, -24.5)'
-                : 'translate(37, 32) scale(1.12) translate(-32, -24.5)'
+                ? 'translate(37, 23) scale(0.86) translate(-32, -24.5)'
+                : 'translate(37, 32) scale(1.04) translate(-32, -24.5)'
             }
             stroke="#ffffff"
-            strokeWidth="2.5"
+            strokeWidth="1.8"
             strokeLinecap="round"
             strokeLinejoin="round"
             fill="none"
-            opacity="0.96"
+            opacity="0.92"
             dangerouslySetInnerHTML={{ __html: meta.rawIconSvg }}
           />
           {showCode && (

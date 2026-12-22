@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "code-explorer",
   "displayName": "CodeExplorer",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "description": "See your architecture and control it deterministically: live map of services, APIs, queues, and SQL/ORM data lineage, accurate blast-radius context for AI coding agents, and Cypher architecture gates across 90 languages and infra formats.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

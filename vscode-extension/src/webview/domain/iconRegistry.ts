@@ -719,7 +719,10 @@ const ALIAS_MAP: Record<string, EntityKind> = {
   workers: 'Worker',
   wrk: 'Worker',
   clitool: 'CliTool',
+  cli_tool: 'CliTool',
+  'cli tool': 'CliTool',
   cli: 'CliTool',
+  scriptproject: 'CliTool',
   module: 'Module',
   modules: 'Module',
   projectmodule: 'Module',
@@ -880,6 +883,22 @@ export function resolveEntityKind(
     if (sub === 'interface' || sub === 'trait' || sub === 'protocol') return 'Interface';
     if (sub === 'enum' || sub === 'enumeration') return 'Enum';
     if (sub === 'struct' || sub === 'record' || sub === 'value_type') return 'Struct';
+  }
+  if ((base === 'Project' || base === 'Workload') && properties) {
+    const roleRaw = String(properties.entity_kind || properties.primary_role || properties.role || '').trim();
+    if (roleRaw) {
+      const refined = getEntityIconSpec(roleRaw).kind;
+      if (
+        refined === 'Service' ||
+        refined === 'App' ||
+        refined === 'Worker' ||
+        refined === 'CliTool' ||
+        refined === 'Library' ||
+        refined === 'TestSuite'
+      ) {
+        return refined;
+      }
+    }
   }
   return base;
 }

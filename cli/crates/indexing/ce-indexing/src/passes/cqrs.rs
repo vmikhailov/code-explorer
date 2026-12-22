@@ -106,7 +106,7 @@ impl GraphPass for CqrsPass {
                     let short_msg = clean_type_name(first_arg);
                     if short_msg.is_empty()
                         || is_likely_type_param(short_msg, &declared_types)
-                        || is_cqrs_marker_interface_name(short_msg)
+                        || is_cqrs_marker_type(short_msg, profile.cqrs_marker_types)
                     {
                         continue;
                     }
@@ -507,9 +507,35 @@ fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassSt
         .nodes_of_kind(NodeKind::Type)
         .map(|t| graph.node(t).name.clone())
         .collect();
+    // Language-agnostic structural ontology guard: an abstract base contract
+    // (Interface / Trait / abstract class) that has concrete implementors or subclasses
+    // in the graph (e.g. `IEvent`, `IDomainEvent`, `EventBase`) is a polymorphic marker,
+    // never a concrete message broker topic.
+    let abstract_base_contracts: FxHashSet<String> = graph
+        .nodes_of_kind(NodeKind::Type)
+        .filter(|&tidx| {
+            let is_abstract_contract = match graph.data(tidx) {
+                NodeData::Type(tp) => {
+                    matches!(tp.kind, TypeKind::Interface | TypeKind::Trait) || tp.is_abstract
+                }
+                _ => false,
+            };
+            is_abstract_contract
+                && graph.in_edges(tidx).any(|e| {
+                    matches!(
+                        e.kind,
+                        RelationshipKind::Implements | RelationshipKind::InheritsFrom
+                    ) && graph.is_alive(e.from)
+                })
+        })
+        .map(|tidx| graph.node(tidx).name.to_ascii_lowercase())
+        .collect();
     let topics = graph.collect_kind(NodeKind::Topic);
     for tidx in topics {
-        if is_noise_topic_or_message_name(&graph.node(tidx).name, &concrete_types) {
+        let tname = &graph.node(tidx).name;
+        if is_noise_topic_or_message_name(tname, &concrete_types)
+            || abstract_base_contracts.contains(&tname.to_ascii_lowercase())
+        {
             if graph.tombstone_node(tidx) {
                 stats.nodes_pruned += 1;
             }
@@ -541,7 +567,10 @@ fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassSt
     }
     let messages = graph.collect_kind(NodeKind::Message);
     for midx in messages {
-        if is_noise_topic_or_message_name(&graph.node(midx).name, &concrete_types) {
+        let mname = &graph.node(midx).name;
+        if is_noise_topic_or_message_name(mname, &concrete_types)
+            || abstract_base_contracts.contains(&mname.to_ascii_lowercase())
+        {
             if graph.tombstone_node(midx) {
                 stats.nodes_pruned += 1;
             }
@@ -583,7 +612,10 @@ fn emit_message_and_handler(
     msg_type_idx: Option<NodeIdx>,
     stats: &mut PassStats,
 ) {
-    if is_cqrs_marker_interface_name(short_msg) {
+    if is_cqrs_marker_type(
+        short_msg,
+        ce_semantics::typed_bridge::default_vocab::CQRS_MARKER_TYPES,
+    ) {
         return;
     }
     let owner_src = msg_type_idx.unwrap_or(handler_target);
@@ -2499,11 +2531,8 @@ fn unquote_simple_str(raw: &str) -> Option<&str> {
     None
 }
 
-fn is_cqrs_marker_interface_name(name: &str) -> bool {
-    matches!(
-        name,
-        "INotification" | "IRequest" | "IBaseRequest" | "IStreamRequest"
-    )
+fn is_cqrs_marker_type(name: &str, marker_types: &[&str]) -> bool {
+    marker_types.iter().any(|&m| m.eq_ignore_ascii_case(name))
 }
 
 fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {

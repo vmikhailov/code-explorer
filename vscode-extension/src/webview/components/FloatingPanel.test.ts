@@ -168,7 +168,7 @@ test('FloatingPanel: docked mode renders is-docked class, fits 100% parent conta
   const htmlDocked = renderToStaticMarkup(
     React.createElement(
       FloatingPanel,
-      { dock: 'top-right', title: 'Docked Inspector', docked: true, resizable: true },
+      { dock: 'top-right', title: 'Docked Inspector', docked: true, resizable: true, onToggleCollapse: () => {} },
       React.createElement('div', { className: 'docked-content' }, 'Full stretch content')
     )
   );
@@ -177,6 +177,7 @@ test('FloatingPanel: docked mode renders is-docked class, fits 100% parent conta
   assert.ok(htmlDocked.includes('position:relative'), 'Must set position relative in docked mode');
   assert.ok(htmlDocked.includes('width:100%'), 'Must set width 100% to fill resizable panel');
   assert.ok(htmlDocked.includes('height:100%'), 'Must set height 100% to fill resizable panel');
+  assert.ok(!htmlDocked.includes('collapse-btn'), 'Must NOT render floating collapse chevron in docked mode');
   assert.ok(!htmlDocked.includes('floating-dock-resize-handle-x'), 'Must NOT render custom floating handle-x in docked mode');
   assert.ok(!htmlDocked.includes('floating-dock-resize-handle-y'), 'Must NOT render custom floating handle-y in docked mode');
   assert.ok(!htmlDocked.includes('floating-dock-corner-grip'), 'Must NOT render custom floating corner grip in docked mode');

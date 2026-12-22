@@ -4,6 +4,7 @@ pub mod incremental;
 pub mod layer1;
 pub mod layer2;
 pub mod layer3_4;
+mod terraform_tree;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

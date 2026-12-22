@@ -261,19 +261,21 @@ fn is_invalid_topic_display(nm: &str) -> bool {
         )
 }
 
+fn topic_urn_is_in_process(id_low: &str) -> bool {
+    id_low
+        .split(':')
+        .any(BrokerKind::is_in_process_label)
+}
+
 fn is_internal_topic_props(id_low: &str, broker: &str, props: &BTreeMap<String, String>) -> bool {
-    matches!(
-        BrokerKind::from_label(broker),
-        Some(BrokerKind::MediatR | BrokerKind::EventEmitter | BrokerKind::SocketIo)
-    )
+    BrokerKind::is_in_process_label(broker)
         || props
             .get("is_internal")
-            .is_some_and(|v| v == "true" || v == "True")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
         || props
             .get("scope")
-            .is_some_and(|v| v == "internal" || v == "Internal")
-        || id_low.contains(":mediatr:")
-        || id_low.contains(":in-memory:")
+            .is_some_and(|v| v.eq_ignore_ascii_case("internal"))
+        || topic_urn_is_in_process(id_low)
 }
 
 fn is_internal_cluster_dns_host(host_low: &str) -> bool {
@@ -884,6 +886,8 @@ pub fn build_domain_architecture(
                 )
             ) {
                 continue;
+            } else if edge_rk == Some(RelationshipKind::Deploys) || edge.category == "deployment" {
+                ("deployment", "DEPLOYS")
             } else if edge_rk == Some(RelationshipKind::Tests)
                 || edge.category == "test"
                 || edge.category == "testing"
@@ -1005,10 +1009,10 @@ pub fn build_domain_architecture(
         let (tag, node_kind, bg_color, border_color, size) = if is_lib_domain {
             stats.libraries += 1;
             zone = "service".into();
-            (":Library", "Library", "#4b5563", "#374151", 46)
+            (":Library", "Library", "#4b5563", "#1f2937", 46)
         } else if is_cli {
             stats.cli_tools += 1;
-            (":CLI", "CliTool", "#0284c7", "#0369a1", 50)
+            (":CLI", "CliTool", "#d97706", "#92400e", 50)
         } else if is_app {
             stats.ingress += 1;
             (":App", "App", "#0288d1", "#01579b", 54)
@@ -1196,8 +1200,8 @@ pub fn build_domain_architecture(
                 secondary_roles: None,
                 display_tag: ":External".into(),
                 zone: "external".into(),
-                bg_color: "#26a69a".into(),
-                border_color: "#004d40".into(),
+                bg_color: "#0d9488".into(),
+                border_color: "#115e59".into(),
                 size: 44,
                 framework: Some(
                     ext_node
@@ -1575,6 +1579,7 @@ fn load_topology_node_rows(
         RelationshipKind::SubscribesTo,
         RelationshipKind::Triggers,
         RelationshipKind::DependsOn,
+        RelationshipKind::Deploys,
     ]);
     let topic_clause = if include_topics {
         format!(
@@ -2784,6 +2789,7 @@ fn populate_system_context_edges(
         RelationshipKind::SubscribedBy,
         RelationshipKind::PublishedBy,
         RelationshipKind::Tests,
+        RelationshipKind::Deploys,
     ]);
     let sql = format!(
         "SELECT src.id, tgt.id, e.kind, json(e.properties) \
@@ -2879,7 +2885,11 @@ fn populate_system_context_edges(
         );
 
         let mut effective_norm_kind = norm_kind;
-        if rel_enum == Some(RelationshipKind::Tests) {
+        if rel_enum == Some(RelationshipKind::Deploys) {
+            cat_str = "deployment";
+            dep_type = "deploys";
+            effective_norm_kind = "DEPLOYS";
+        } else if rel_enum == Some(RelationshipKind::Tests) {
             cat_str = "test";
             dep_type = "tests";
             effective_norm_kind = "TESTS";
@@ -3497,23 +3507,11 @@ pub fn is_internal_topic_node(node: &TopoNode) -> bool {
     let broker = node
         .props
         .get("broker_type")
+        .or_else(|| node.props.get("broker"))
         .map(String::as_str)
         .unwrap_or("");
     let id_low = node.id.to_ascii_lowercase();
-    matches!(
-        BrokerKind::from_label(broker),
-        Some(BrokerKind::MediatR | BrokerKind::EventEmitter | BrokerKind::SocketIo)
-    )
-        || node
-            .props
-            .get("is_internal")
-            .is_some_and(|v| v == "true" || v == "True")
-        || node
-            .props
-            .get("scope")
-            .is_some_and(|v| v == "internal" || v == "Internal")
-        || id_low.contains(":mediatr:")
-        || id_low.contains(":in-memory:")
+    is_internal_topic_props(&id_low, broker, &node.props)
 }
 
 fn parse_edge_cat_label(s: &str) -> Option<&'static str> {

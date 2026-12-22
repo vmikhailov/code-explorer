@@ -1511,6 +1511,13 @@ pub struct TopicProps {
     pub target_kind: TargetRefKind,
 }
 
+impl TopicProps {
+    #[inline]
+    pub const fn is_in_process(&self) -> bool {
+        matches!(self.broker, Some(b) if b.is_in_process())
+    }
+}
+
 impl Serialize for TopicProps {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -1519,6 +1526,9 @@ impl Serialize for TopicProps {
         if let Some(broker) = self.broker {
             map.serialize_entry("broker", broker.as_str())?;
             map.serialize_entry("broker_type", broker.broker_type_str())?;
+            if broker.is_in_process() {
+                map.serialize_entry("is_internal", &true)?;
+            }
         }
         if let Some(ref channel) = self.channel {
             map.serialize_entry("channel", channel)?;
@@ -1642,6 +1652,12 @@ pub struct ContainerProps {
     pub base_image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dockerfile: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_service_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

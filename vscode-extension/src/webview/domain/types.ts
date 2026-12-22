@@ -3,11 +3,16 @@ import { GraphData, GraphNode } from '../../../../proto/types';
 
 export type PresentationMode = 'graph' | 'grid' | 'matrix';
 
-export type NodeContentMode = 'icon' | 'icon-code' | 'metric';
+export type NodeContentMode = 'icon' | 'code' | 'icon-code' | 'metric';
 export type NodeSizingMode = 'uniform' | 'sqrt-weight' | 'degree';
+export type NodeLabelMode = 'show' | 'hover' | 'hide';
 
 export type DomainLayoutName =
   | 'concentric'
+  | 'concentric-gravity'
+  | 'concentric-onion'
+  | 'concentric-centrality'
+  | 'concentric-backbone'
   | 'concentric-equispaced'
   | 'concentric-barycentric'
   | 'concentric-polar-force'
@@ -72,11 +77,41 @@ export type EntityKind =
   | 'GitSettings'
   | 'Unknown';
 
+export type SmartGroupKey =
+  | 'prefix'
+  | 'folder'
+  | 'language'
+  | 'framework'
+  | 'domain'
+  | 'tier'
+  | 'connectivity'
+  | 'twins'
+  | 'component';
+
+export interface SmartGroupRule {
+  scopeKinds?: EntityKind[];
+  key?: SmartGroupKey;
+  keyValue?: string;
+  depth?: number;
+  query?: string;
+}
+
 export interface CustomNodeGroup {
   id: string;
   name: string;
   nodeIds: string[];
   collapsed: boolean;
+  rule?: SmartGroupRule;
+  batchId?: string;
+  batchLabel?: string;
+}
+
+export interface CustomNodeGroupInput {
+  name: string;
+  nodeIds: string[];
+  rule?: SmartGroupRule;
+  batchId?: string;
+  batchLabel?: string;
 }
 
 export interface DomainProjectInfo {
@@ -133,7 +168,7 @@ export interface ConnectionDetailItem {
   sourceName: string;
   targetId: string;
   targetName: string;
-  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
   kind: string;
   label: string;
   count: number;
@@ -163,7 +198,7 @@ export interface SelectedEdgeDetail {
   transitiveCount: number;
   inferredCount?: number;
   dbCount: number;
-  primaryCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'mixed';
+  primaryCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'deployment' | 'mixed';
   items: ConnectionDetailItem[];
 }
 
@@ -224,7 +259,7 @@ export interface GraphCyEdgeData extends cytoscape.EdgeDataDefinition {
   id: string;
   source: string;
   target: string;
-  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'mixed';
+  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment' | 'mixed';
   label: string;
   kind?: string;
   count?: number;

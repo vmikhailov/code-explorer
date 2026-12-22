@@ -4,7 +4,7 @@
 use crate::http::HttpRequest;
 use crate::routes::ServerContext;
 use ce_ontology::{
-    NodeKind, OntologyLayer, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind, Urn,
+    NodeKind, OntologyLayer, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind,
     build_single_label_filter_sql, decode_node_kind, decode_rel_kind, node_kinds_in_sql,
     rel_kinds_in_sql,
 };
@@ -71,7 +71,14 @@ const LAYER4_KINDS: &[NodeKind] = &[
 ];
 const LAYER5_KINDS: &[NodeKind] = &[NodeKind::Cluster, NodeKind::Domain, NodeKind::BoundedContext];
 
-const NON_INTERNAL_TOPIC_PRED: &str = "(n.kind <> 18 OR (coalesce(json_extract(n.properties, '$.is_internal'), 'false') <> 'true' AND coalesce(json_extract(n.properties, '$.broker_type'), '') NOT IN ('mediatr', 'in-memory')))";
+fn non_internal_topic_sql_pred() -> String {
+    format!(
+        "(n.kind <> {} OR (coalesce(json_extract(n.properties, '$.is_internal'), 'false') NOT IN ('true', '1', 1) \
+         AND coalesce(json_extract(n.properties, '$.broker_type'), '') NOT IN ({})))",
+        NodeKind::Topic.id(),
+        ce_ontology::BrokerKind::IN_PROCESS_SQL_IN,
+    )
+}
 
 fn is_rel_kind_query(raw: &str) -> bool {
     raw.len() > 1
@@ -222,7 +229,7 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
         return build_relationship_nodes_response(&store, raw_kind, offset, limit, search, service);
     }
 
-    let topic_non_internal = NON_INTERNAL_TOPIC_PRED.replace("18", &NodeKind::Topic.id().to_string());
+    let topic_non_internal = non_internal_topic_sql_pred();
     let (kind_label, kind_pred) = if raw_kind.is_empty() || raw_kind.eq_ignore_ascii_case("all") {
         (
             "Unspecified".to_owned(),
@@ -523,24 +530,191 @@ fn collect_ids(req: &HttpRequest, keys: &[&str]) -> Vec<String> {
 }
 
 struct ResolvedEndpointRef {
+    raw_exact: String,
     raw_lower: String,
     clean_lower: String,
     prefix: String,
     prefix_lower: String,
+    is_project_unit: bool,
     is_test_unit: bool,
 }
 
 fn resolve_endpoint_ref(store: &GraphStore, raw: &str) -> ResolvedEndpointRef {
-    let clean_lower = strip_ui_prefix(raw).to_ascii_lowercase();
-    let (prefix, is_test_unit) = resolve_unit_prefix_and_test(store, raw);
+    let trimmed = raw.trim();
+    let clean_lower = strip_ui_prefix(trimmed).to_ascii_lowercase();
+    let (prefix, is_project_unit, is_test_unit) = resolve_unit_prefix_and_test(store, trimmed);
     let prefix_lower = prefix.to_ascii_lowercase();
     ResolvedEndpointRef {
-        raw_lower: raw.trim().to_ascii_lowercase(),
+        raw_exact: trimmed.to_owned(),
+        raw_lower: trimmed.to_ascii_lowercase(),
         clean_lower,
         prefix,
         prefix_lower,
+        is_project_unit,
         is_test_unit,
     }
+}
+
+const FAST_RESOURCE_NODE_KINDS: &[NodeKind] = &[
+    NodeKind::Topic,
+    NodeKind::Message,
+    NodeKind::Database,
+    NodeKind::ExternalService,
+    NodeKind::Table,
+    NodeKind::Cache,
+    NodeKind::CloudService,
+    NodeKind::CloudResource,
+    NodeKind::Endpoint,
+    NodeKind::Procedure,
+    NodeKind::Job,
+    NodeKind::DbSchema,
+    NodeKind::DataSet,
+];
+
+const EVIDENCE_SOURCE_KINDS: &[NodeKind] = &[
+    NodeKind::Project,
+    NodeKind::Service,
+    NodeKind::App,
+    NodeKind::Worker,
+    NodeKind::CliTool,
+    NodeKind::Library,
+    NodeKind::SharedLibrary,
+    NodeKind::Workload,
+    NodeKind::Module,
+    NodeKind::TestSuite,
+    NodeKind::Test,
+    NodeKind::File,
+    NodeKind::Function,
+    NodeKind::Type,
+    NodeKind::Member,
+    NodeKind::Query,
+    NodeKind::Endpoint,
+    NodeKind::EntryPoint,
+    NodeKind::Job,
+];
+
+fn join_i64_csv(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Resolves indexed `nid`s for a non-project resource endpoint (`Topic`, `Database`,
+/// `ExternalService`, `Table`, `Endpoint`, etc.) using `idx_nodes_id` and `idx_nodes_kind`
+/// so edge lookups hit `idx_edges_to_kind_from` / `idx_edges_from_kind_to` in < 1ms.
+fn resolve_fast_resource_nids(store: &GraphStore, ep: &ResolvedEndpointRef) -> Vec<i64> {
+    if ep.is_project_unit {
+        return Vec::new();
+    }
+    let res_sql = node_kinds_in_sql(FAST_RESOURCE_NODE_KINDS);
+    let mut params = BTreeMap::new();
+    params.insert("raw_exact".into(), json!(&ep.raw_exact));
+    params.insert("raw".into(), json!(&ep.raw_lower));
+    params.insert("clean".into(), json!(&ep.clean_lower));
+
+    let exact_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid FROM nodes WHERE id = @raw_exact AND kind IN ({res_sql}) LIMIT 64;"
+            ),
+            &params,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    if !exact_rows.is_empty() {
+        return exact_rows
+            .iter()
+            .filter_map(|r| r.first().and_then(Value::as_i64))
+            .collect();
+    }
+
+    let rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid FROM nodes \
+                 WHERE kind IN ({res_sql}) \
+                   AND (lower(id) = @raw OR lower(coalesce(name, '')) = @clean) \
+                 LIMIT 64;"
+            ),
+            &params,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| r.first().and_then(Value::as_i64))
+        .collect()
+}
+
+/// Resolves indexed `nid`s belonging to a project/unit scope (capped at 2000 so SQLite can
+/// seek `idx_edges_from_kind_to` instead of scanning the full `edges` table).
+fn resolve_scoped_source_nids(store: &GraphStore, ep: &ResolvedEndpointRef) -> Option<Vec<i64>> {
+    let pref = ep.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    let (sp_like, sp_bs_like, eq_sp, eq_sp_bs) = if pref.is_empty() {
+        (
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+        )
+    } else {
+        let bs = pref.replace('/', "\\");
+        (format!("{pref}/%"), format!("{bs}\\%"), pref, bs)
+    };
+    let mut params = BTreeMap::new();
+    params.insert("sp".into(), json!(sp_like));
+    params.insert("sp_bs".into(), json!(sp_bs_like));
+    params.insert("eq_sp".into(), json!(eq_sp));
+    params.insert("eq_sp_bs".into(), json!(eq_sp_bs));
+    params.insert("sn".into(), json!(&ep.clean_lower));
+    params.insert("raw_s".into(), json!(&ep.raw_lower));
+
+    let kind_sql = node_kinds_in_sql(EVIDENCE_SOURCE_KINDS);
+    let n_fp = resolved_fp_sql("n");
+    let sql = format!(
+        "SELECT n.nid FROM nodes n \
+         WHERE n.kind IN ({kind_sql}) \
+           AND (lower({n_fp}) LIKE @sp \
+                OR lower({n_fp}) LIKE @sp_bs \
+                OR lower({n_fp}) = @eq_sp \
+                OR lower({n_fp}) = @eq_sp_bs \
+                OR lower(coalesce(n.name, '')) = @sn \
+                OR lower(n.id) = @raw_s) \
+         LIMIT 2001;"
+    );
+    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+    if rows.len() > 2000 {
+        return None;
+    }
+    Some(
+        rows.iter()
+            .filter_map(|r| r.first().and_then(Value::as_i64))
+            .collect(),
+    )
+}
+
+fn node_matches_endpoint(
+    nid_id: &str,
+    name: &str,
+    fp: &str,
+    ep: &ResolvedEndpointRef,
+    ep_children: &[String],
+) -> bool {
+    let pref_owned = ep.prefix_lower.replace('\\', "/");
+    let pref = pref_owned.trim_matches('/');
+    let fp_norm = fp.replace('\\', "/").to_ascii_lowercase();
+    let matches_path = !pref.is_empty()
+        && (fp_norm == pref || fp_norm.starts_with(&format!("{pref}/")));
+    let matches_identity =
+        name.eq_ignore_ascii_case(&ep.clean_lower) || nid_id.eq_ignore_ascii_case(&ep.raw_lower);
+    if !matches_path && !matches_identity {
+        return false;
+    }
+    if !fp.is_empty()
+        && (fp.contains('/') || fp.contains('\\'))
+        && !ep_children.is_empty()
+        && !path_in_unit_scope(fp, pref, ep_children)
+    {
+        return false;
+    }
+    true
 }
 
 fn build_edge_evidence(
@@ -696,6 +870,17 @@ fn build_edge_evidence(
                     MAX_EVIDENCE_ITEMS,
                 );
             }
+            if items.len() == before_pair && items.len() < MAX_EVIDENCE_ITEMS {
+                collect_lifted_via_library_evidence(
+                    &store,
+                    src,
+                    tgt,
+                    include_tests,
+                    &mut seen,
+                    &mut items,
+                    MAX_EVIDENCE_ITEMS,
+                );
+            }
         }
     }
 
@@ -835,6 +1020,28 @@ fn collect_direct_pair_evidence(
     };
     let a_fp = resolved_fp_sql("a");
     let b_fp = resolved_fp_sql("b");
+
+    // Push indexed edge-endpoint constraints into SQLite so it seeks `idx_edges_to_kind_from`
+    // or `idx_edges_from_kind_to` instead of scanning the full `edges` table.
+    let tgt_res_nids = resolve_fast_resource_nids(store, tgt);
+    let src_res_nids = if tgt_res_nids.is_empty() {
+        resolve_fast_resource_nids(store, src)
+    } else {
+        Vec::new()
+    };
+    let edge_anchor_sql = if !tgt_res_nids.is_empty() {
+        format!("e.to_id IN ({}) AND ", join_i64_csv(&tgt_res_nids))
+    } else if !src_res_nids.is_empty() {
+        format!("e.from_id IN ({}) AND ", join_i64_csv(&src_res_nids))
+    } else if let Some(scoped_src) = resolve_scoped_source_nids(store, src) {
+        if scoped_src.is_empty() {
+            return;
+        }
+        format!("e.from_id IN ({}) AND ", join_i64_csv(&scoped_src))
+    } else {
+        String::new()
+    };
+
     let sql = format!(
         "SELECT a.id, coalesce(a.name, a.id), {a_fp}, json(a.properties), \
                 e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties), \
@@ -842,7 +1049,7 @@ fn collect_direct_pair_evidence(
          FROM edges e \
          JOIN nodes a ON a.nid = e.from_id \
          JOIN nodes b ON b.nid = e.to_id \
-         WHERE (lower({a_fp}) LIKE @sp \
+         WHERE {edge_anchor_sql}(lower({a_fp}) LIKE @sp \
                 OR lower({a_fp}) LIKE @sp_bs \
                 OR lower({a_fp}) = @eq_sp \
                 OR lower({a_fp}) = @eq_sp_bs \
@@ -987,76 +1194,71 @@ fn collect_topic_reverse_evidence(
     items: &mut Vec<Value>,
     cap: usize,
 ) {
-    let src_pref = src.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
-    let tgt_pref = tgt.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
-    let (sp_like, sp_bs_like, eq_sp, eq_sp_bs) = if src_pref.is_empty() {
-        (
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-        )
-    } else {
-        let bs = src_pref.replace('/', "\\");
-        (format!("{src_pref}/%"), format!("{bs}\\%"), src_pref, bs)
-    };
-    let (tp_like, tp_bs_like, eq_tp, eq_tp_bs) = if tgt_pref.is_empty() {
-        (
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-            "\u{ffff}".to_owned(),
-        )
-    } else {
-        let bs = tgt_pref.replace('/', "\\");
-        (format!("{tgt_pref}/%"), format!("{bs}\\%"), tgt_pref, bs)
-    };
-    let mut params = BTreeMap::new();
-    params.insert("sp".into(), json!(sp_like));
-    params.insert("sp_bs".into(), json!(sp_bs_like));
-    params.insert("eq_sp".into(), json!(eq_sp));
-    params.insert("eq_sp_bs".into(), json!(eq_sp_bs));
-    params.insert("sn".into(), json!(&src.clean_lower));
-    params.insert("raw_s".into(), json!(&src.raw_lower));
-    params.insert("tp".into(), json!(tp_like));
-    params.insert("tp_bs".into(), json!(tp_bs_like));
-    params.insert("eq_tp".into(), json!(eq_tp));
-    params.insert("eq_tp_bs".into(), json!(eq_tp_bs));
-    params.insert("tn".into(), json!(&tgt.clean_lower));
-    params.insert("raw_t".into(), json!(&tgt.raw_lower));
-
+    // Indexed pre-filter on Topic/Message nodes (~5-50 rows via `idx_nodes_kind`):
+    // returns in < 0.2ms for all non-topic edges instead of scanning the entire `edges` table.
     let topic_kind = NodeKind::Topic.id();
+    let msg_kind = NodeKind::Message.id();
+    let mut topic_params = BTreeMap::new();
+    topic_params.insert("sn".into(), json!(&src.clean_lower));
+    topic_params.insert("raw_s".into(), json!(&src.raw_lower));
+    topic_params.insert("tn".into(), json!(&tgt.clean_lower));
+    topic_params.insert("raw_t".into(), json!(&tgt.raw_lower));
+    let topic_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid, id, coalesce(name, id) FROM nodes \
+                 WHERE kind IN ({topic_kind}, {msg_kind}) \
+                   AND (lower(coalesce(name, '')) IN (@sn, @tn) OR lower(id) IN (@raw_s, @raw_t)) \
+                 LIMIT 32;"
+            ),
+            &topic_params,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    if topic_rows.is_empty() {
+        return;
+    }
+
+    let topic_nids: Vec<i64> = topic_rows
+        .iter()
+        .filter_map(|r| r.first().and_then(Value::as_i64))
+        .collect();
+    let topic_csv = join_i64_csv(&topic_nids);
+
     let pub_by = RelationshipKind::PublishedBy.id();
     let sub_by = RelationshipKind::SubscribedBy.id();
     let pub_to = RelationshipKind::PublishesTo.id();
     let sub_to = RelationshipKind::SubscribesTo.id();
+    let pub_rel = RelationshipKind::Publishes.id();
+    let sub_rel = RelationshipKind::Subscribes.id();
+    let produces = RelationshipKind::Produces.id();
+    let consumes = RelationshipKind::Consumes.id();
     let sym_fp = resolved_fp_sql("sym");
+
+    // Two index-backed queries: `idx_edges_from_kind_to` for reverse edges and
+    // `idx_edges_to_kind_from` for forward edges (microseconds instead of full table scan).
     let sql = format!(
         "SELECT sym.id, coalesce(sym.name, sym.id), {sym_fp}, \
-                json(sym.properties), e.kind, coalesce(t.name, t.id) \
+                json(sym.properties), e.kind, coalesce(t.name, t.id), json(e.properties), t.id \
          FROM edges e \
-         JOIN nodes t ON t.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.from_id ELSE e.to_id END \
-         JOIN nodes sym ON sym.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.to_id ELSE e.from_id END \
-         WHERE t.kind = {topic_kind} AND e.kind IN ({pub_by}, {sub_by}, {pub_to}, {sub_to}) \
-           AND ( \
-             ((lower({sym_fp}) LIKE @sp \
-               OR lower({sym_fp}) LIKE @sp_bs \
-               OR lower({sym_fp}) = @eq_sp \
-               OR lower({sym_fp}) = @eq_sp_bs \
-               OR lower(coalesce(sym.name, '')) = @sn OR lower(sym.id) = @raw_s) \
-               AND (lower(coalesce(t.name, '')) = @tn OR lower(t.id) = @raw_t)) \
-             OR \
-             ((lower({sym_fp}) LIKE @tp \
-               OR lower({sym_fp}) LIKE @tp_bs \
-               OR lower({sym_fp}) = @eq_tp \
-               OR lower({sym_fp}) = @eq_tp_bs \
-               OR lower(coalesce(sym.name, '')) = @tn OR lower(sym.id) = @raw_t) \
-               AND (lower(coalesce(t.name, '')) = @sn OR lower(t.id) = @raw_s)) \
-           ) \
+         JOIN nodes t ON t.nid = e.from_id \
+         JOIN nodes sym ON sym.nid = e.to_id \
+         WHERE e.from_id IN ({topic_csv}) AND e.kind IN ({pub_by}, {sub_by}) AND sym.nid != t.nid \
+         UNION ALL \
+         SELECT sym.id, coalesce(sym.name, sym.id), {sym_fp}, \
+                json(sym.properties), e.kind, coalesce(t.name, t.id), json(e.properties), t.id \
+         FROM edges e \
+         JOIN nodes t ON t.nid = e.to_id \
+         JOIN nodes sym ON sym.nid = e.from_id \
+         WHERE e.to_id IN ({topic_csv}) \
+           AND e.kind IN ({pub_to}, {sub_to}, {pub_rel}, {sub_rel}, {produces}, {consumes}) \
            AND sym.nid != t.nid \
-         LIMIT 100;"
+         LIMIT 250;"
     );
-    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+    let rows = store
+        .execute_sql(&sql, &BTreeMap::new())
+        .map(|r| r.rows)
+        .unwrap_or_default();
 
     for r in rows {
         if items.len() >= cap {
@@ -1068,10 +1270,32 @@ fn collect_topic_reverse_evidence(
         let props = parse_props_obj(r.get(3));
         let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
         let tname = r.get(5).and_then(Value::as_str).unwrap_or("");
-        let is_publish = rel_id == pub_by || rel_id == pub_to;
+        let eprops = parse_props_obj(r.get(6));
+        let tid = r.get(7).and_then(Value::as_str).unwrap_or("");
+
+        let topic_is_tgt =
+            tname.eq_ignore_ascii_case(&tgt.clean_lower) || tid.eq_ignore_ascii_case(&tgt.raw_lower);
+        let topic_is_src =
+            tname.eq_ignore_ascii_case(&src.clean_lower) || tid.eq_ignore_ascii_case(&src.raw_lower);
+        let matches_pair = (topic_is_tgt && node_matches_endpoint(sid, sname, fp, src, &[]))
+            || (topic_is_src && node_matches_endpoint(sid, sname, fp, tgt, &[]));
+        if !matches_pair {
+            continue;
+        }
+
+        let is_publish =
+            rel_id == pub_by || rel_id == pub_to || rel_id == pub_rel || rel_id == produces;
         let op = if is_publish { "PUBLISH" } else { "SUBSCRIBE" };
-        let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
-        let le = extract_i64(&props, "end_line").unwrap_or(ls).max(ls);
+        let ls = extract_i64(&eprops, "line")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&props, "start_line").filter(|&n| n > 0))
+            .unwrap_or(1)
+            .max(1);
+        let le = extract_i64(&eprops, "line_end")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&props, "end_line").filter(|&n| n > 0))
+            .unwrap_or(ls)
+            .max(ls);
         if !seen.insert((
             sid.to_owned(),
             op.to_owned(),
@@ -1171,6 +1395,348 @@ fn collect_package_implemented_by_evidence(
     }
 }
 
+/// Resolves evidence for architecture edges that were lifted through shared workspace libraries
+/// (e.g. `Service -[:DEPENDS_ON]-> SharedMessagingLib -[:PUBLISHES_TO]-> Topic` or reverse
+/// `Topic -> Service` subscriptions via a shared library).
+///
+/// Uses a single indexed lookup on the resource target (O(log N) via `idx_edges_to_kind_from`)
+/// and matches all dependent library scopes in memory to avoid N× full scans.
+fn collect_lifted_via_library_evidence(
+    store: &GraphStore,
+    src: &ResolvedEndpointRef,
+    tgt: &ResolvedEndpointRef,
+    include_tests: bool,
+    seen: &mut HashSet<(String, String, String, String, i64)>,
+    items: &mut Vec<Value>,
+    cap: usize,
+) {
+    let tgt_res_nids = resolve_fast_resource_nids(store, tgt);
+    if !tgt_res_nids.is_empty() {
+        let src_deps = collect_dependent_workspace_units(store, src, 24);
+        if !src_deps.is_empty() {
+            collect_lifted_into_resource_nids(
+                store,
+                &src_deps,
+                &tgt_res_nids,
+                tgt,
+                include_tests,
+                seen,
+                items,
+                cap,
+            );
+            return;
+        }
+    }
+
+    // Reverse canonical event-flow (`Topic -> Service`) where `src` is the resource and `tgt`
+    // subscribes via a workspace library it depends on.
+    let src_res_nids = resolve_fast_resource_nids(store, src);
+    if !src_res_nids.is_empty() {
+        let tgt_deps = collect_dependent_workspace_units(store, tgt, 24);
+        if !tgt_deps.is_empty() {
+            collect_lifted_into_resource_nids(
+                store,
+                &tgt_deps,
+                &src_res_nids,
+                src,
+                include_tests,
+                seen,
+                items,
+                cap,
+            );
+            return;
+        }
+    }
+
+    // Non-resource lifted service calls: bounded to 8 direct workspace dependencies.
+    let src_deps = collect_dependent_workspace_units(store, src, 8);
+    for dep in &src_deps {
+        if items.len() >= cap {
+            break;
+        }
+        let before = items.len();
+        collect_direct_pair_evidence(store, &dep.endpoint, tgt, include_tests, seen, items, cap);
+        annotate_via_dependency(&mut items[before..], &dep.name);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_lifted_into_resource_nids(
+    store: &GraphStore,
+    deps: &[DependentWorkspaceUnit],
+    resource_nids: &[i64],
+    resource_ref: &ResolvedEndpointRef,
+    include_tests: bool,
+    seen: &mut HashSet<(String, String, String, String, i64)>,
+    items: &mut Vec<Value>,
+    cap: usize,
+) {
+    let res_csv = join_i64_csv(resource_nids);
+    let pub_by = RelationshipKind::PublishedBy.id();
+    let sub_by = RelationshipKind::SubscribedBy.id();
+    let a_fp = resolved_fp_sql("a");
+    let test_filter_sql = if include_tests {
+        String::new()
+    } else {
+        let test_kind = NodeKind::Test.id();
+        format!(
+            " AND a.kind <> {test_kind} \
+              AND coalesce(CAST(json_extract(a.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true')"
+        )
+    };
+    let sql = format!(
+        "SELECT a.id, coalesce(a.name, a.id), {a_fp}, json(a.properties), \
+                e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties) \
+         FROM edges e \
+         JOIN nodes a ON a.nid = e.from_id \
+         JOIN nodes b ON b.nid = e.to_id \
+         WHERE e.to_id IN ({res_csv}) AND a.nid != b.nid{test_filter_sql} \
+         UNION ALL \
+         SELECT a.id, coalesce(a.name, a.id), {a_fp}, json(a.properties), \
+                e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties) \
+         FROM edges e \
+         JOIN nodes b ON b.nid = e.from_id \
+         JOIN nodes a ON a.nid = e.to_id \
+         WHERE e.from_id IN ({res_csv}) AND e.kind IN ({pub_by}, {sub_by}) AND a.nid != b.nid{test_filter_sql} \
+         LIMIT 250;"
+    );
+    let rows = store
+        .execute_sql(&sql, &BTreeMap::new())
+        .map(|r| r.rows)
+        .unwrap_or_default();
+
+    for r in rows {
+        if items.len() >= cap {
+            break;
+        }
+        let aid = r.first().and_then(Value::as_str).unwrap_or("");
+        let aname = r.get(1).and_then(Value::as_str).unwrap_or("");
+        let fp = r.get(2).and_then(Value::as_str).unwrap_or("");
+        let Some(matched_dep) = deps
+            .iter()
+            .find(|d| node_matches_endpoint(aid, aname, fp, &d.endpoint, &[]))
+        else {
+            continue;
+        };
+        let aprops = parse_props_obj(r.get(3));
+        let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let rel_enum = RelationshipKind::from_id(rel_id);
+        let rel_str = decode_rel_kind(rel_id).unwrap_or("CALLS");
+        let bname = r.get(5).and_then(Value::as_str).unwrap_or(&resource_ref.clean_lower);
+        let bkind_enum = NodeKind::from_id(r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32);
+        let eprops = parse_props_obj(r.get(8));
+        let ls = extract_i64(&eprops, "line")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&aprops, "start_line").filter(|&n| n > 0))
+            .unwrap_or(1)
+            .max(1);
+        let le = extract_i64(&eprops, "line_end")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&aprops, "end_line").filter(|&n| n > 0))
+            .unwrap_or(ls)
+            .max(ls);
+        let is_pub = matches!(
+            rel_enum,
+            Some(
+                RelationshipKind::PublishesTo
+                    | RelationshipKind::PublishedBy
+                    | RelationshipKind::Publishes
+                    | RelationshipKind::Produces
+            )
+        );
+        let is_sub = matches!(
+            rel_enum,
+            Some(
+                RelationshipKind::SubscribesTo
+                    | RelationshipKind::SubscribedBy
+                    | RelationshipKind::Subscribes
+                    | RelationshipKind::Consumes
+            )
+        );
+        let op = if is_pub {
+            "PUBLISH"
+        } else if is_sub {
+            "SUBSCRIBE"
+        } else {
+            eprops
+                .get("operation")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(rel_str)
+        };
+        if !seen.insert((
+            aid.to_owned(),
+            op.to_owned(),
+            bname.to_owned(),
+            fp.to_owned(),
+            ls,
+        )) {
+            continue;
+        }
+        let ev_kind = eprops
+            .get("evidence_kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| classify_evidence_kind(rel_enum, bkind_enum));
+        items.push(json!({
+            "id": aid,
+            "kind": ev_kind,
+            "title": format!("{aname} → {bname}"),
+            "operation": op,
+            "filePath": fp,
+            "lineStart": ls,
+            "lineEnd": le,
+            "confidence": "inferred",
+            "callerSymbol": aname,
+            "targetSymbol": bname,
+            "serviceName": matched_dep.endpoint.clean_lower,
+            "reason": format!(
+                "Via dependency '{}': {rel_str} from '{aname}' to '{bname}'",
+                matched_dep.name
+            )
+        }));
+    }
+}
+
+struct DependentWorkspaceUnit {
+    name: String,
+    endpoint: ResolvedEndpointRef,
+}
+
+fn annotate_via_dependency(slice: &mut [Value], dep_name: &str) {
+    for item in slice {
+        if let Some(obj) = item.as_object_mut() {
+            let prev = obj
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let reason = if prev.is_empty() {
+                format!("Via dependency '{dep_name}'")
+            } else {
+                format!("Via dependency '{dep_name}': {prev}")
+            };
+            obj.insert("reason".to_owned(), Value::String(reason));
+            obj.insert("confidence".to_owned(), Value::String("inferred".to_owned()));
+        }
+    }
+}
+
+fn collect_dependent_workspace_units(
+    store: &GraphStore,
+    unit: &ResolvedEndpointRef,
+    max_units: usize,
+) -> Vec<DependentWorkspaceUnit> {
+    let wk_sql = node_kinds_in_sql(PROJECT_AND_WORKLOAD_KINDS);
+    let test_suite_kind = NodeKind::TestSuite.id();
+    let mut params = BTreeMap::new();
+    params.insert("raw".into(), json!(&unit.raw_lower));
+    params.insert("q".into(), json!(&unit.clean_lower));
+    let seed_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid FROM nodes \
+                 WHERE kind IN ({wk_sql}) AND (lower(id) = @raw OR lower(name) = @q) \
+                 ORDER BY CASE WHEN lower(id) = @raw THEN 0 ELSE 1 END ASC, \
+                          CASE WHEN kind = {test_suite_kind} THEN 1 ELSE 0 END ASC \
+                 LIMIT 4;"
+            ),
+            &params,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    if seed_rows.is_empty() {
+        return Vec::new();
+    }
+
+    let mut visited: HashSet<i64> = seed_rows
+        .iter()
+        .filter_map(|r| r.first().and_then(Value::as_i64))
+        .collect();
+    let mut frontier: Vec<i64> = visited.iter().copied().collect();
+    let mut out: Vec<DependentWorkspaceUnit> = Vec::new();
+
+    let depends_on = RelationshipKind::DependsOn.id();
+    let library_rel = RelationshipKind::Library.id();
+    let references = RelationshipKind::References.id();
+    let implemented_by = RelationshipKind::ImplementedBy.id();
+    let pkg_kind = NodeKind::Package.id();
+
+    for _ in 0..3 {
+        if frontier.is_empty() || out.len() >= max_units {
+            break;
+        }
+        let ids_csv = join_i64_csv(&frontier);
+        let sql = format!(
+            "SELECT DISTINCT d.nid, d.id, coalesce(d.name, d.id), \
+                    coalesce(d.path, d.file_path, d.name, ''), d.kind, \
+                    json_extract(d.properties, '$.is_test') \
+             FROM edges e \
+             JOIN nodes d ON d.nid = e.to_id \
+             WHERE e.from_id IN ({ids_csv}) AND e.kind IN ({depends_on}, {library_rel}, {references}) \
+               AND d.kind IN ({wk_sql}) \
+             UNION \
+             SELECT DISTINCT d.nid, d.id, coalesce(d.name, d.id), \
+                    coalesce(d.path, d.file_path, d.name, ''), d.kind, \
+                    json_extract(d.properties, '$.is_test') \
+             FROM edges e1 \
+             JOIN nodes pkg ON pkg.nid = e1.to_id \
+             JOIN edges e2 ON e2.from_id = pkg.nid \
+             JOIN nodes d ON d.nid = e2.to_id \
+             WHERE e1.from_id IN ({ids_csv}) AND e1.kind = {depends_on} \
+               AND pkg.kind = {pkg_kind} AND e2.kind = {implemented_by} \
+               AND d.kind IN ({wk_sql}) \
+             LIMIT 32;"
+        );
+        let rows = store
+            .execute_sql(&sql, &BTreeMap::new())
+            .map(|r| r.rows)
+            .unwrap_or_default();
+        let mut next_frontier = Vec::new();
+        for row in rows {
+            let Some(nid) = row.first().and_then(Value::as_i64) else {
+                continue;
+            };
+            if !visited.insert(nid) {
+                continue;
+            }
+            let dep_id = row.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+            let dep_name = row.get(2).and_then(Value::as_str).unwrap_or("").to_owned();
+            let raw_path = row.get(3).and_then(Value::as_str).unwrap_or("");
+            let prefix = if raw_path.is_empty() {
+                strip_ui_prefix(&dep_id)
+            } else {
+                normalize_manifest_dir(raw_path)
+            };
+            let is_test = row.get(4).and_then(Value::as_i64) == Some(i64::from(test_suite_kind))
+                || matches!(row.get(5), Some(Value::Bool(true)))
+                || matches!(row.get(5), Some(Value::Number(n)) if n.as_i64() == Some(1));
+            if !dep_id.is_empty() {
+                let clean_lower = strip_ui_prefix(&dep_name).to_ascii_lowercase();
+                let prefix_lower = prefix.to_ascii_lowercase();
+                out.push(DependentWorkspaceUnit {
+                    name: dep_name,
+                    endpoint: ResolvedEndpointRef {
+                        raw_lower: dep_id.to_ascii_lowercase(),
+                        raw_exact: dep_id,
+                        clean_lower,
+                        prefix,
+                        prefix_lower,
+                        is_project_unit: true,
+                        is_test_unit: is_test,
+                    },
+                });
+                next_frontier.push(nid);
+                if out.len() >= max_units {
+                    break;
+                }
+            }
+        }
+        frontier = next_frontier;
+    }
+    out
+}
+
 fn build_node_evidence(
     ctx: &ServerContext,
     ids: &[String],
@@ -1217,17 +1783,35 @@ fn build_node_evidence(
         params.insert("exact_pref".into(), json!(pref.to_ascii_lowercase()));
 
         let n_fp = resolved_fp_sql("n");
-        let meta_rows = store
+        params.insert("raw_exact".into(), json!(raw_id.trim()));
+        params.insert("clean_exact".into(), json!(&clean));
+        let res_sql = node_kinds_in_sql(FAST_RESOURCE_NODE_KINDS);
+        let mut meta_rows = store
             .execute_sql(
                 &format!(
                     "SELECT n.id, n.kind, coalesce(n.name, n.id), {n_fp} \
-                     FROM nodes n WHERE (lower(n.id) = @raw OR lower(n.id) = @q OR lower(n.name) = @q) \
+                     FROM nodes n WHERE n.id IN (@raw_exact, @clean_exact) \
                      ORDER BY CASE WHEN n.kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
                 ),
                 &params,
             )
             .map(|r| r.rows)
             .unwrap_or_default();
+        if meta_rows.is_empty() {
+            meta_rows = store
+                .execute_sql(
+                    &format!(
+                        "SELECT n.id, n.kind, coalesce(n.name, n.id), {n_fp} \
+                         FROM nodes n \
+                         WHERE n.kind IN ({wk_sql}, {res_sql}) \
+                           AND (lower(n.id) = @raw OR lower(n.id) = @q OR lower(n.name) = @q) \
+                         ORDER BY CASE WHEN n.kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
+                    ),
+                    &params,
+                )
+                .map(|r| r.rows)
+                .unwrap_or_default();
+        }
 
         let fallback_pref = if pref.contains(':') && !pref.contains('/') && !pref.contains('\\') {
             String::new()
@@ -1453,47 +2037,97 @@ fn build_database_evidence(
     ]);
     let db_filter = "(lower(tgt.id) = @raw OR lower(tgt.id) = @exact OR lower(coalesce(tgt.name, '')) = @exact OR lower(coalesce(tgt.name, '')) = @short OR lower(coalesce(tgt.name, '')) LIKE @dot_short)";
 
+    // Pre-resolve matching target `nid`s via `idx_nodes_kind` (< 0.5ms) so every edge join below
+    // uses `idx_edges_to_kind_from` / `idx_edges_from_kind_to` via `UNION ALL` instead of `OR` full scans.
+    let tgt_nid_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT tgt.nid, tgt.kind FROM nodes tgt \
+                 WHERE tgt.kind IN ({tgt_kinds}) AND {db_filter} LIMIT 64;"
+            ),
+            &params,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    let all_tgt_nids: Vec<i64> = tgt_nid_rows
+        .iter()
+        .filter_map(|r| r.first().and_then(Value::as_i64))
+        .collect();
+    let db_kind_id = i64::from(NodeKind::Database.id());
+    let db_only_nids: Vec<i64> = tgt_nid_rows
+        .iter()
+        .filter(|r| r.get(1).and_then(Value::as_i64) == Some(db_kind_id))
+        .filter_map(|r| r.first().and_then(Value::as_i64))
+        .collect();
+
     // 1-hop accesses to Database/Table/Procedure/Query (excluding internal Database<->Table/Procedure hierarchy edges)
     let hier_rels = rel_kinds_in_sql(&[
         RelationshipKind::Contains,
         RelationshipKind::DependsOn,
         RelationshipKind::BelongsTo,
     ]);
+    let tbl_proc_kinds = node_kinds_in_sql(&[NodeKind::Table, NodeKind::Procedure]);
     let src_fp = resolved_fp_sql("src");
-    let sql = format!(
-        "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
-                {src_fp}, json(src.properties), \
-                coalesce(tgt.name, tgt.id), e.kind, json(e.properties) \
-         FROM nodes tgt \
-         JOIN edges e ON (e.to_id = tgt.nid OR e.from_id = tgt.nid) \
-         JOIN nodes src ON (src.nid = CASE WHEN e.to_id = tgt.nid THEN e.from_id ELSE e.to_id END) \
-         WHERE tgt.kind IN ({tgt_kinds}) AND {db_filter} \
-           AND NOT (tgt.kind = {} AND src.kind IN ({}) AND e.kind IN ({hier_rels})) \
-         LIMIT 100;",
-        NodeKind::Database.id(),
-        node_kinds_in_sql(&[NodeKind::Table, NodeKind::Procedure])
-    );
-    let mut rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+    let mut rows = if all_tgt_nids.is_empty() {
+        Vec::new()
+    } else {
+        let tgt_csv = join_i64_csv(&all_tgt_nids);
+        let sql = format!(
+            "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
+                    {src_fp}, json(src.properties), \
+                    coalesce(tgt.name, tgt.id), e.kind, json(e.properties) \
+             FROM edges e \
+             JOIN nodes tgt ON tgt.nid = e.to_id \
+             JOIN nodes src ON src.nid = e.from_id \
+             WHERE e.to_id IN ({tgt_csv}) \
+               AND NOT (tgt.kind = {db_kind_id} AND src.kind IN ({tbl_proc_kinds}) AND e.kind IN ({hier_rels})) \
+             UNION ALL \
+             SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
+                    {src_fp}, json(src.properties), \
+                    coalesce(tgt.name, tgt.id), e.kind, json(e.properties) \
+             FROM edges e \
+             JOIN nodes tgt ON tgt.nid = e.from_id \
+             JOIN nodes src ON src.nid = e.to_id \
+             WHERE e.from_id IN ({tgt_csv}) \
+               AND NOT (tgt.kind = {db_kind_id} AND src.kind IN ({tbl_proc_kinds}) AND e.kind IN ({hier_rels})) \
+             LIMIT 100;"
+        );
+        store
+            .execute_sql(&sql, &BTreeMap::new())
+            .map(|r| r.rows)
+            .unwrap_or_default()
+    };
 
     // 2-hop accesses: Type/Function -> Table/Procedure -> Database (via CONTAINS/DEPENDS_ON/BELONGS_TO)
-    let hop_sql = format!(
-        "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
-                {src_fp}, json(src.properties), \
-                coalesce(mid.name, mid.id), e1.kind, json(e1.properties) \
-         FROM nodes tgt \
-         JOIN edges e2 ON ((e2.from_id = tgt.nid AND e2.kind = {}) OR (e2.to_id = tgt.nid AND e2.kind IN ({}))) \
-         JOIN nodes mid ON mid.nid = CASE WHEN e2.from_id = tgt.nid THEN e2.to_id ELSE e2.from_id END \
-         JOIN edges e1 ON e1.to_id = mid.nid \
-         JOIN nodes src ON src.nid = e1.from_id \
-         WHERE tgt.kind = {} AND mid.kind IN ({}) AND {db_filter} AND src.nid != tgt.nid AND src.nid != mid.nid \
-         LIMIT 100;",
-        RelationshipKind::Contains.id(),
-        rel_kinds_in_sql(&[RelationshipKind::DependsOn, RelationshipKind::BelongsTo]),
-        NodeKind::Database.id(),
-        node_kinds_in_sql(&[NodeKind::Table, NodeKind::Procedure])
-    );
-    if let Ok(hres) = store.execute_sql(&hop_sql, &params) {
-        rows.extend(hres.rows);
+    if !db_only_nids.is_empty() {
+        let db_csv = join_i64_csv(&db_only_nids);
+        let contains_rel = RelationshipKind::Contains.id();
+        let dep_bel_rels = rel_kinds_in_sql(&[RelationshipKind::DependsOn, RelationshipKind::BelongsTo]);
+        let hop_sql = format!(
+            "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
+                    {src_fp}, json(src.properties), \
+                    coalesce(mid.name, mid.id), e1.kind, json(e1.properties) \
+             FROM edges e2 \
+             JOIN nodes mid ON mid.nid = e2.to_id \
+             JOIN edges e1 ON e1.to_id = mid.nid \
+             JOIN nodes src ON src.nid = e1.from_id \
+             WHERE e2.from_id IN ({db_csv}) AND e2.kind = {contains_rel} \
+               AND mid.kind IN ({tbl_proc_kinds}) AND src.nid != e2.from_id AND src.nid != mid.nid \
+             UNION ALL \
+             SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
+                    {src_fp}, json(src.properties), \
+                    coalesce(mid.name, mid.id), e1.kind, json(e1.properties) \
+             FROM edges e2 \
+             JOIN nodes mid ON mid.nid = e2.from_id \
+             JOIN edges e1 ON e1.to_id = mid.nid \
+             JOIN nodes src ON src.nid = e1.from_id \
+             WHERE e2.to_id IN ({db_csv}) AND e2.kind IN ({dep_bel_rels}) \
+               AND mid.kind IN ({tbl_proc_kinds}) AND src.nid != e2.to_id AND src.nid != mid.nid \
+             LIMIT 100;"
+        );
+        if let Ok(hres) = store.execute_sql(&hop_sql, &BTreeMap::new()) {
+            rows.extend(hres.rows);
+        }
     }
 
     let mut items: Vec<Value> = Vec::new();
@@ -1702,29 +2336,8 @@ fn resolve_database_metadata(store: &GraphStore, raw_id: &str, clean: &str) -> (
     (db_name, engine, schema)
 }
 
-const UI_SCOPE_PREFIXES: &[&str] =
-    &["service", "library", "cluster", "subcluster", "context", "domain"];
-
 pub(crate) fn strip_ui_prefix(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches(':');
-    if let Some((pref, rest)) = trimmed.split_once(':')
-        && UI_SCOPE_PREFIXES.contains(&pref)
-    {
-        return rest.trim_end_matches(':').to_owned();
-    }
-    if let Some(urn) = Urn::try_parse(trimmed) {
-        if matches!(urn.prefix, "ws" | "workspace")
-            && let Some(path) = urn.path
-        {
-            return path.trim_end_matches(':').to_owned();
-        }
-        if urn.prefix.starts_with("urn:ce")
-            && let Some(name) = urn.name
-        {
-            return name.trim_end_matches(':').to_owned();
-        }
-    }
-    trimmed.to_owned()
+    ce_analysis::strip_ui_prefix(raw)
 }
 
 fn normalize_manifest_dir(raw: &str) -> String {
@@ -1739,27 +2352,34 @@ fn normalize_manifest_dir(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-fn resolve_unit_prefix_and_test(store: &GraphStore, raw_unit: &str) -> (String, bool) {
+fn resolve_unit_prefix_and_test(store: &GraphStore, raw_unit: &str) -> (String, bool, bool) {
     let clean = strip_ui_prefix(raw_unit);
     if clean.is_empty() {
-        return (String::new(), false);
+        return (String::new(), false, false);
     }
     let mut params = BTreeMap::new();
+    params.insert("raw".into(), json!(raw_unit.trim().to_ascii_lowercase()));
     params.insert("q".into(), json!(clean.to_ascii_lowercase()));
     let wk_sql = node_kinds_in_sql(PROJECT_AND_WORKLOAD_KINDS);
+    let test_suite_kind = NodeKind::TestSuite.id();
     let rows = store
         .execute_sql(
             &format!(
                 "SELECT coalesce(path, file_path, name, ''), kind, json_extract(properties, '$.is_test') FROM nodes \
-                 WHERE kind IN ({wk_sql}) AND (lower(name) = @q OR lower(id) LIKE '%' || @q || '%') \
-                 ORDER BY length(coalesce(path, file_path, '')) DESC LIMIT 1;"
+                 WHERE kind IN ({wk_sql}) AND (lower(id) = @raw OR lower(name) = @q OR lower(id) LIKE '%' || @q || '%') \
+                 ORDER BY CASE WHEN lower(id) = @raw THEN 0 WHEN lower(name) = @q THEN 1 ELSE 2 END ASC, \
+                          CASE WHEN kind = {test_suite_kind} \
+                                    OR coalesce(CAST(json_extract(properties, '$.is_test') AS TEXT), '') IN ('1', 'true') \
+                               THEN 1 ELSE 0 END ASC, \
+                          length(coalesce(path, file_path, '')) DESC \
+                 LIMIT 1;"
             ),
             &params,
         )
         .map(|r| r.rows)
         .unwrap_or_default();
     let Some(row) = rows.first() else {
-        return (clean, false);
+        return (clean, false, false);
     };
     let prefix = row
         .first()
@@ -1774,7 +2394,7 @@ fn resolve_unit_prefix_and_test(store: &GraphStore, raw_unit: &str) -> (String, 
         Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
         _ => false,
     };
-    (prefix, kind_is_test || prop_is_test)
+    (prefix, true, kind_is_test || prop_is_test)
 }
 
 fn resolved_fp_sql(alias: &str) -> String {
@@ -2184,6 +2804,139 @@ mod tests {
                 .iter()
                 .any(|i| i["callerSymbol"] == "test_cargo_manifest" && i["targetSymbol"] == "parse_manifest_to_uast"),
             "explicit TESTS edge evidence must keep test CALLS, got: {tests_res}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edge_evidence_resolves_topic_publishes_past_longer_test_project_and_lifted_libs() {
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "ws:proj:src/Lightning.Services.Cartography/Lightning.Services.Cartography.csproj",
+                kind: NodeKind::Project,
+                name: "Lightning.Services.Cartography",
+                path: Some("src/Lightning.Services.Cartography/Lightning.Services.Cartography.csproj"),
+                file_path: Some("src/Lightning.Services.Cartography/Lightning.Services.Cartography.csproj"),
+                properties_json: r#"{"role":"Service"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "ws:proj:tests/Lightning.Services.Cartography.Tests/Lightning.Services.Cartography.Tests.csproj",
+                kind: NodeKind::TestSuite,
+                name: "Lightning.Services.Cartography.Tests",
+                path: Some("tests/Lightning.Services.Cartography.Tests/Lightning.Services.Cartography.Tests.csproj"),
+                file_path: Some("tests/Lightning.Services.Cartography.Tests/Lightning.Services.Cartography.Tests.csproj"),
+                properties_json: r#"{"is_test":true}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 3,
+                id: "ws:proj:src/Lightning.Services.DataGenerator/Lightning.Services.DataGenerator.csproj",
+                kind: NodeKind::Project,
+                name: "Lightning.Services.DataGenerator",
+                path: Some("src/Lightning.Services.DataGenerator/Lightning.Services.DataGenerator.csproj"),
+                file_path: Some("src/Lightning.Services.DataGenerator/Lightning.Services.DataGenerator.csproj"),
+                properties_json: r#"{"role":"Service"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 4,
+                id: "ws:proj:src/Lightning.Messaging/Lightning.Messaging.csproj",
+                kind: NodeKind::Project,
+                name: "Lightning.Messaging",
+                path: Some("src/Lightning.Messaging/Lightning.Messaging.csproj"),
+                file_path: Some("src/Lightning.Messaging/Lightning.Messaging.csproj"),
+                properties_json: r#"{"role":"Library"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 5,
+                id: "sym:src/Lightning.Services.Cartography/Publisher.cs:Function:EmitMapUpdated",
+                kind: NodeKind::Function,
+                name: "EmitMapUpdated",
+                path: None,
+                file_path: Some("src/Lightning.Services.Cartography/Publisher.cs"),
+                properties_json: r#"{"start_line":28}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 6,
+                id: "sym:src/Lightning.Messaging/EventBus.cs:Function:PublishEnvelope",
+                kind: NodeKind::Function,
+                name: "PublishEnvelope",
+                path: None,
+                file_path: Some("src/Lightning.Messaging/EventBus.cs"),
+                properties_json: r#"{"start_line":64}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 7,
+                id: "ws:top:rabbitmq:map.updated",
+                kind: NodeKind::Topic,
+                name: "map.updated",
+                path: None,
+                file_path: None,
+                properties_json: r#"{"broker_type":"rabbitmq"}"#.to_owned(),
+            },
+        ];
+        let edges = vec![
+            // Direct `Publishes` edge from Cartography method to canonical URN Topic
+            IndexedEdgeRecord {
+                from_nid: 5,
+                to_nid: 7,
+                kind: RelationshipKind::Publishes,
+                properties_json: Some(r#"{"line":31}"#.to_owned()),
+            },
+            // DataGenerator depends on Lightning.Messaging which publishes to the topic (lifted edge)
+            IndexedEdgeRecord {
+                from_nid: 3,
+                to_nid: 4,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            },
+            IndexedEdgeRecord {
+                from_nid: 6,
+                to_nid: 7,
+                kind: RelationshipKind::PublishesTo,
+                properties_json: Some(r#"{"line":72}"#.to_owned()),
+            },
+        ];
+        let (ctx, dir) = create_test_ctx("topic_publishes_and_lifted", &nodes, &edges);
+
+        // 1. Direct publisher must not be shadowed by longer `.Tests` project path
+        let direct = build_edge_evidence(
+            &ctx,
+            &["service:lightning.services.cartography".to_owned()],
+            &["ws:top:rabbitmq:map.updated".to_owned()],
+            Some("messaging"),
+        )
+        .expect("direct topic evidence");
+        let direct_items = direct["items"].as_array().expect("direct items");
+        assert!(
+            direct_items.iter().any(|i| {
+                i["operation"] == "PUBLISH"
+                    && i["callerSymbol"] == "EmitMapUpdated"
+                    && i["lineStart"] == 31
+            }),
+            "expected direct PUBLISH evidence at line 31, got: {direct}"
+        );
+
+        // 2. Lifted publisher via shared library dependency resolves with `Via dependency` context
+        let lifted = build_edge_evidence(
+            &ctx,
+            &["service:lightning.services.datagenerator".to_owned()],
+            &["ws:top:rabbitmq:map.updated".to_owned()],
+            Some("messaging"),
+        )
+        .expect("lifted topic evidence");
+        let lifted_items = lifted["items"].as_array().expect("lifted items");
+        assert!(
+            lifted_items.iter().any(|i| {
+                i["operation"] == "PUBLISH"
+                    && i["callerSymbol"] == "PublishEnvelope"
+                    && i["lineStart"] == 72
+                    && i["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.contains("Lightning.Messaging"))
+            }),
+            "expected lifted library PUBLISH evidence at line 72, got: {lifted}"
         );
 
         let _ = std::fs::remove_dir_all(dir);

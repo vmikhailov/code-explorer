@@ -244,3 +244,26 @@ test('UniversalGraphMap: custom groups collapse modules into custom group with r
   assert.equal(result.bundledEdges[0].target, 'mod:c');
   assert.equal(result.bundledEdges[0].totalCount, 5);
 });
+
+test('UniversalGraphMap: hiding a custom group by its synthetic group ID hides both the group and its members', () => {
+  const parsed = parseUniversalGraph(SAMPLE_PROJECT_MAP_GRAPH);
+  const customGroups: CustomNodeGroup[] = [
+    {
+      id: 'db_cluster',
+      name: 'DB Tables',
+      nodeIds: ['tbl:orders', 'tbl:users'],
+      collapsed: true,
+    },
+  ];
+
+  const hiddenByGroupId = computeUniversalVisibleGraph({
+    parsedGraph: parsed,
+    customGroups,
+    hiddenNodeIds: new Set(['group:custom:db_cluster']),
+  });
+  const ids = new Set(hiddenByGroupId.visibleNodes.map((n) => n.data.id));
+  assert.ok(!ids.has('group:custom:db_cluster'), 'Hidden custom group must not render');
+  assert.ok(!ids.has('tbl:orders'), 'Members of hidden custom group must stay hidden');
+  assert.ok(!ids.has('tbl:users'), 'Members of hidden custom group must stay hidden');
+  assert.ok(ids.has('mod:controllers'), 'Unrelated nodes must remain visible');
+});

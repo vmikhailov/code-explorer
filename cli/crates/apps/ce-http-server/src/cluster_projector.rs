@@ -16,6 +16,7 @@ use std::path::Path;
 const AUTO_CLUSTER_ENTITY_THRESHOLD: usize = 22;
 const MAX_STANDALONE_BEFORE_POOL: usize = 8;
 const MAX_SAMPLE_BUNDLED_ITEMS: usize = 8;
+const MAX_CLUSTER_PREVIEW_ITEMS: usize = 500;
 const SUB_CLUSTER_THRESHOLD: usize = 24;
 const TARGET_SUB_CLUSTER_SIZE: usize = 18;
 const MIN_FAN_OUT_TWIN_COUNT: usize = 3;
@@ -387,7 +388,7 @@ struct DomainsJsonEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum SharedInfraKind {
+pub(crate) enum SharedInfraKind {
     Databases,
     Topics,
     Caches,
@@ -396,7 +397,7 @@ enum SharedInfraKind {
 }
 
 impl SharedInfraKind {
-    fn from_node(node: &TopoNode) -> Option<Self> {
+    pub(crate) fn from_node(node: &TopoNode) -> Option<Self> {
         match NodeKind::from_label(&node.kind) {
             Some(NodeKind::Database | NodeKind::DbSchema) => {
                 let is_cache = node
@@ -419,7 +420,7 @@ impl SharedInfraKind {
         }
     }
 
-    fn cluster_id(self) -> &'static str {
+    pub(crate) fn cluster_id(self) -> &'static str {
         match self {
             Self::Databases => "shared:databases",
             Self::Topics => "shared:topics",
@@ -429,7 +430,7 @@ impl SharedInfraKind {
         }
     }
 
-    fn node_id(self) -> &'static str {
+    pub(crate) fn node_id(self) -> &'static str {
         match self {
             Self::Databases => "cluster:shared:databases",
             Self::Topics => "cluster:shared:topics",
@@ -439,7 +440,7 @@ impl SharedInfraKind {
         }
     }
 
-    fn display_name(self) -> &'static str {
+    pub(crate) fn display_name(self) -> &'static str {
         match self {
             Self::Databases => "Shared Databases",
             Self::Topics => "Shared Topics",
@@ -449,7 +450,7 @@ impl SharedInfraKind {
         }
     }
 
-    fn visual_kind(self) -> &'static str {
+    pub(crate) fn visual_kind(self) -> &'static str {
         match self {
             Self::Databases => "Database",
             Self::Topics => "Topic",
@@ -459,7 +460,7 @@ impl SharedInfraKind {
         }
     }
 
-    fn is_expanded(self, expanded_set: &HashSet<String>) -> bool {
+    pub(crate) fn is_expanded(self, expanded_set: &HashSet<String>) -> bool {
         expanded_set.contains(self.node_id())
             || expanded_set.contains(self.cluster_id())
             || expanded_set.contains(&self.display_name().to_ascii_lowercase())
@@ -469,13 +470,13 @@ impl SharedInfraKind {
 fn build_members_preview_json(items: &[&TopoNode]) -> String {
     let preview: Vec<Value> = items
         .iter()
-        .take(30)
+        .take(MAX_CLUSTER_PREVIEW_ITEMS)
         .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
         .collect();
     serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into())
 }
 
-fn build_shared_infra_cluster_node(kind: SharedInfraKind, items: &[&TopoNode]) -> TopoNode {
+pub(crate) fn build_shared_infra_cluster_node(kind: SharedInfraKind, items: &[&TopoNode]) -> TopoNode {
     let cid = kind.cluster_id();
     let disp = kind.display_name();
     let mut props = BTreeMap::new();
@@ -835,7 +836,7 @@ fn project_domain_clustered_graph(
             let preview: Vec<Value> = b
                 .members
                 .iter()
-                .take(30)
+                .take(MAX_CLUSTER_PREVIEW_ITEMS)
                 .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
                 .collect();
             let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into());
@@ -898,7 +899,7 @@ fn project_domain_clustered_graph(
             props.insert("projectCount".into(), unassigned.len().to_string());
             let preview: Vec<Value> = unassigned
                 .iter()
-                .take(30)
+                .take(MAX_CLUSTER_PREVIEW_ITEMS)
                 .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
                 .collect();
             let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into());
@@ -2817,7 +2818,6 @@ fn build_cluster_snapshot(
         if matched_cluster.is_none()
             && matched_unit_id.is_none()
             && entity.kind == "Library"
-            && entity.inbound_calls_count > 0
         {
             matched_cluster = Some(SHARED_LIBS_CLUSTER_ID.into());
             extra_libs.push(entity.clone());
@@ -3484,7 +3484,8 @@ fn build_cluster_graph_node(
     } else {
         cluster.unit_count.max(members.len())
     };
-    let preview_json = build_preview_items_json(&cluster.members, members, snap, 40);
+    let preview_json =
+        build_preview_items_json(&cluster.members, members, snap, MAX_CLUSTER_PREVIEW_ITEMS);
     let proj_count = cluster.project_count.max(
         members
             .iter()
@@ -3600,7 +3601,8 @@ fn build_sub_cluster_graph_node(
     } else {
         sub.unit_count.max(sub_entities.len())
     };
-    let preview_json = build_preview_items_json(&sub.members, &sub_entities, snap, 30);
+    let preview_json =
+        build_preview_items_json(&sub.members, &sub_entities, snap, MAX_CLUSTER_PREVIEW_ITEMS);
 
     let mut props = BTreeMap::new();
     props.insert("is_cluster".into(), "true".into());

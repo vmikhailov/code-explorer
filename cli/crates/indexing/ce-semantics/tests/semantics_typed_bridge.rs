@@ -813,3 +813,51 @@ fn m2c_lexicon_known_extensions_cloud_and_structural_validation() {
         .is_none()
     );
 }
+
+#[test]
+fn in_process_messaging_brokers_never_declare_static_topics_and_emit_messages_only() {
+    use ce_ontology::BrokerKind;
+
+    // 1. Invariant across major language platforms' declarative catalogs:
+    //    no in-process broker (MediatR, NestJS CQRS, EventEmitter, Socket.IO) may declare
+    //    a synthetic `static_topic` fallback (such as `mediatr-request`).
+    let mut reg = ce_semantics::SemanticsRegistry::new();
+    reg.register_platform(&ce_semantics::dotnet::DotnetSemantics)
+        .register_platform(&ce_semantics::js::JsSemantics)
+        .register_platform(&ce_semantics::jvm::JvmSemantics)
+        .register_platform(&ce_semantics::go::GoSemantics)
+        .register_platform(&ce_semantics::python::PythonSemantics)
+        .register_platform(&ce_semantics::rust::RustSemantics)
+        .register_platform(&ce_semantics::php::PhpSemantics);
+    for (parser_id, sem) in reg.entries() {
+        if let Some(ext_reg) = sem.extension_registry() {
+            for ext in ext_reg.extensions() {
+                for rule in ext.messaging_rules {
+                    assert!(
+                        !(BrokerKind::is_in_process_label(rule.broker)
+                            && rule.static_topic.is_some()),
+                        "In-process broker `{}` in `{}` ({}) must never define static_topic `{:?}`",
+                        rule.broker,
+                        ext.id,
+                        parser_id.as_str(),
+                        rule.static_topic
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Verify canonical BrokerKind in-process classification covers all local CQRS/event buses.
+    for label in ["mediatr", "cqrs-bus", "eventemitter", "socketio", "in-memory"] {
+        assert!(
+            BrokerKind::is_in_process_label(label),
+            "expected `{label}` to be classified as in-process"
+        );
+    }
+    for label in ["kafka", "rabbitmq", "nats", "sqs", "sns", "gcp-pubsub", "eventbus"] {
+        assert!(
+            !BrokerKind::is_in_process_label(label),
+            "expected `{label}` to be classified as out-of-process broker"
+        );
+    }
+}

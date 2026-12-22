@@ -34,6 +34,19 @@ import {
   DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
 } from '../layout/orbitConfig';
 import { computeConcentricEquispacedLayout } from '../layout/concentricEquispacedLayout';
+import {
+  computeConcentricGravityLayout,
+  computeConcentricOnionLayout,
+  computeConcentricCentralityLayout,
+  computeConcentricBackboneLayout,
+} from '../layout/concentricExperimentalLayouts';
+import {
+  ALL_VALID_DOMAIN_LAYOUTS,
+  CONCENTRIC_ALGORITHM_OPTIONS,
+  NETWORK_ALGORITHM_OPTIONS,
+  isSelfLayeredConcentric,
+} from '../layout/layoutCatalog';
+import { LayoutSelectorPair } from './LayoutSelectorPair';
 import { computeConcentricBarycentricLayout } from '../layout/projectMapLayout';
 import { computeConcentricPolarForceLayout } from '../layout/concentricPolarForceLayout';
 import { computeConcentricSectorsLayout, describeAnnularSector } from '../layout/concentricSectorsLayout';
@@ -58,6 +71,7 @@ import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
 import { DomainInspector } from '../domain/components/DomainInspector';
 import { DomainVisibilityPanel } from '../domain/components/DomainVisibilityPanel';
 import { matchesSearchTokens } from '../domain/searchUtils';
+import { resolveGroupMemberIds } from '../domain/smartGrouping';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { FloatingPanel } from './FloatingPanel';
 import {
@@ -73,15 +87,31 @@ import {
   CheckIcon,
   CrosshairIcon,
   FolderOpenIcon,
+  RefreshCwIcon,
+  MaximizeFitIcon,
+  SlidersLayoutIcon,
+  ConcentricOrbitIcon,
+  PuzzleIcon,
+  CollapseSquareIcon,
+  ArrowDownIcon,
+  ArrowRightIcon,
+  CodeBracesIcon,
+  GroupGridIcon,
+  SparklesIcon,
 } from './Icons';
 import {
+  DomainLayoutName,
   DomainGroupSummary,
   CustomNodeGroup,
+  CustomNodeGroupInput,
+  SmartGroupRule,
   NodeContentMode,
   NodeSizingMode,
+  NodeLabelMode,
   GraphCyNodeDefinition,
   GraphCyEdgeDefinition,
 } from '../domain/types';
+export type { DomainLayoutName };
 import { useCommand } from '../commands/CommandContext';
 import {
   HideNodeCommand,
@@ -126,21 +156,6 @@ function writeDomainSessionValue(key: string, value: string): void {
     }
   } catch { }
 }
-
-export type DomainLayoutName =
-  | 'concentric'
-  | 'concentric-equispaced'
-  | 'concentric-barycentric'
-  | 'concentric-polar-force'
-  | 'concentric-sectors'
-  | 'swimlanes'
-  | 'clusters'
-  | 'hive'
-  | 'matrix'
-  | 'cose'
-  | 'dagre'
-  | 'mermaid'
-  | 'orbital-3d';
 
 export type EdgeCurveMode = 'bezier' | 'straight' | 'avoid-inner';
 
@@ -247,7 +262,7 @@ export interface ConnectionDetailItem {
   sourceName: string;
   targetId: string;
   targetName: string;
-  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
   kind: string;
   label: string;
   count: number;
@@ -277,7 +292,7 @@ export interface SelectedEdgeDetail {
   transitiveCount: number;
   inferredCount?: number;
   dbCount: number;
-  primaryCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'mixed';
+  primaryCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'deployment' | 'mixed';
   items: ConnectionDetailItem[];
 }
 
@@ -319,26 +334,24 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'background-clip': 'node',
       'background-width': '100%',
       'background-height': '100%',
-      'border-width': 3,
+      'border-width': 1.5,
       'border-color': 'data(borderColor)',
-      'border-opacity': 0.9,
+      'border-opacity': 0.65,
       'label': 'data(displayLabel)',
-      'color': '#f8fafc',
-      'font-size': '10.5px',
-      'font-weight': 600,
+      'color': '#e2e8f0',
+      'font-size': '16px',
+      'font-weight': 400,
       'font-family': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       'text-valign': 'bottom',
       'text-halign': 'center',
       'text-margin-y': 7,
       'text-wrap': 'wrap',
-      'text-max-width': '130px',
-      'text-background-color': '#090d16',
-      'text-background-opacity': 0.92,
+      'text-max-width': '195px',
+      'text-background-color': '#0d1320',
+      'text-background-opacity': 0.8,
       'text-background-padding': '3px',
       'text-background-shape': 'roundrectangle',
-      'text-border-color': 'rgba(255, 255, 255, 0.14)',
-      'text-border-width': 1,
-      'text-border-opacity': 0.6,
+      'text-border-width': 0,
       'transition-property': 'background-color, border-color, width, height, opacity',
       'transition-duration': 0.2,
     },
@@ -355,14 +368,13 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     style: {
       'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 68) * (2 / Math.sqrt(3))),
       'height': 'data(size)',
-      'border-width': 4.5,
-      'border-style': 'double',
-      'border-color': '#cbd5e1',
-      'border-opacity': 0.92,
+      'border-width': 1.8,
+      'border-style': 'solid',
+      'border-color': 'rgba(255, 255, 255, 0.3)',
+      'border-opacity': 0.85,
       'underlay-opacity': 0,
-      'font-weight': 700,
-      'text-border-color': 'rgba(165, 180, 252, 0.45)',
-      'text-border-width': 1.2,
+      'font-weight': 500,
+      'text-border-width': 0,
     },
   },
   // Multi-Selected Node Ring (Shift+Click canvas selection)
@@ -395,6 +407,26 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'border-width': 4,
     },
   },
+  // Node Label Visibility Modes (Show / Show on Hover / Hide)
+  {
+    selector: 'node.label-hidden',
+    style: {
+      'text-opacity': 0,
+    },
+  },
+  {
+    selector: 'node.label-hover-only',
+    style: {
+      'text-opacity': 0,
+    },
+  },
+  {
+    selector: 'node.label-hover-only.hovered, node.label-hover-only:selected',
+    style: {
+      'text-opacity': 1,
+      'z-index': 999,
+    },
+  },
   // Base Edge Style (Bezier with Labeled Directed Arrows)
   {
     selector: 'edge',
@@ -406,17 +438,15 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'arrow-scale': 2.3,
       'curve-style': 'bezier',
       'label': 'data(label)',
-      'font-size': '8.5px',
-      'font-weight': 'bold',
+      'font-size': '13px',
+      'font-weight': 500,
       'color': '#e2e8f0',
       'text-rotation': 'autorotate',
-      'text-background-color': '#090d16',
-      'text-background-opacity': 0.94,
-      'text-background-padding': '3px',
+      'text-background-color': '#0d1320',
+      'text-background-opacity': 0.92,
+      'text-background-padding': '2.5px',
       'text-background-shape': 'roundrectangle',
-      'text-border-color': 'rgba(255, 255, 255, 0.1)',
-      'text-border-width': 1,
-      'text-border-opacity': 0.7,
+      'text-border-width': 0,
       'opacity': 0.8,
       'transition-property': 'line-color, target-arrow-color, width, opacity',
       'transition-duration': 0.2,
@@ -488,6 +518,16 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'source-arrow-color': '#10b981',
     },
   },
+  {
+    selector: 'edge[category = "deployment"]',
+    style: {
+      'line-style': 'dashed',
+      'line-dash-pattern': [5, 4],
+      'line-color': '#a78bfa',
+      'target-arrow-color': '#a78bfa',
+      'source-arrow-color': '#a78bfa',
+    },
+  },
   // Bidirectional & Unidirectional Edge Arrow Shapes
   {
     selector: 'edge[isBidirectional = "true"]',
@@ -531,11 +571,23 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     },
   },
   // Base Highlighted & Selected Edges
+  // Ubiquitous Foundation Library Edges: muted to whisper-faint background until hovered/selected
+  {
+    selector: 'edge.foundation-edge',
+    style: {
+      'opacity': 0.08,
+      'width': 1,
+      'arrow-scale': 0.85,
+      'text-opacity': 0,
+      'z-index': 1,
+    },
+  },
   {
     selector: 'edge.highlighted, edge:selected',
     style: {
       'width': 3.5,
       'opacity': 1,
+      'text-opacity': 1,
       'z-index': 999,
       'arrow-scale': 2.3,
     },
@@ -627,6 +679,14 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'line-color': '#34d399',
       'target-arrow-color': '#34d399',
       'source-arrow-color': '#34d399',
+    },
+  },
+  {
+    selector: 'edge[category = "deployment"].highlighted, edge[category = "deployment"]:selected',
+    style: {
+      'line-color': '#c4b5fd',
+      'target-arrow-color': '#c4b5fd',
+      'source-arrow-color': '#c4b5fd',
     },
   },
   // Transitive Edges MUST retain dashed style and dash pattern in Highlighted & Selected states
@@ -772,6 +832,22 @@ export function applyEdgeLabelVisibility(cy: cytoscape.Core | null, onHoverOnly:
       cy.edges().addClass('label-hover-only');
     } else {
       cy.edges().removeClass('label-hover-only');
+    }
+  });
+}
+
+/**
+ * Toggles node label visibility: always visible ('show'), only on hover/selection ('hover'), or hidden ('hide').
+ */
+export function applyNodeLabelMode(cy: cytoscape.Core | null, mode: NodeLabelMode) {
+  if (!cy) return;
+  cy.batch(() => {
+    if (mode === 'hide') {
+      cy.nodes().removeClass('label-hover-only').addClass('label-hidden');
+    } else if (mode === 'hover') {
+      cy.nodes().removeClass('label-hidden').addClass('label-hover-only');
+    } else {
+      cy.nodes().removeClass('label-hidden label-hover-only');
     }
   });
 }
@@ -1102,19 +1178,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   searchQueryRef.current = searchQuery;
   const [layoutName, setLayoutName] = useState<DomainLayoutName>(() => {
     try {
-      const saved = localStorage.getItem(`${storagePrefix}layout`);
-      if (
-        saved === 'concentric' ||
-        saved === 'concentric-barycentric' ||
-        saved === 'orbital-3d' ||
-        saved === 'swimlanes' ||
-        saved === 'mermaid' ||
-        saved === 'matrix'
-      ) {
+      const saved = localStorage.getItem(`${storagePrefix}layout`) as DomainLayoutName | null;
+      if (saved && ALL_VALID_DOMAIN_LAYOUTS.has(saved)) {
         if (allowedLayouts && allowedLayouts.length > 0 && !allowedLayouts.some((l: { id: DomainLayoutName }) => l.id === saved)) {
           return allowedLayouts[0].id;
         }
-        return saved as DomainLayoutName;
+        return saved;
       }
     } catch { }
     return defaultLayoutName;
@@ -1123,7 +1192,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const [nodeContentMode, setNodeContentMode] = useState<NodeContentMode>(() => {
     try {
       const saved = localStorage.getItem(`${storagePrefix}node_content_mode`);
-      if (saved === 'icon' || saved === 'icon-code' || saved === 'metric') {
+      if (saved === 'icon' || saved === 'code' || saved === 'icon-code' || saved === 'metric') {
         return saved as NodeContentMode;
       }
     } catch { }
@@ -1553,6 +1622,27 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     } catch { }
     return false;
   });
+  const [muteFoundationLibEdges, setMuteFoundationLibEdges] = useState<boolean>(() => {
+    try {
+      const saved = readDomainSessionValue(`${storagePrefix}mute_foundation_lib_edges`);
+      return saved !== null ? saved === 'true' : true;
+    } catch { }
+    return true;
+  });
+  const [hidePrivateLibs, setHidePrivateLibs] = useState<boolean>(() => {
+    try {
+      const saved = readDomainSessionValue(`${storagePrefix}hide_private_libs`);
+      return saved !== null ? saved === 'true' : false;
+    } catch { }
+    return false;
+  });
+  const [hideFoundationLibs, setHideFoundationLibs] = useState<boolean>(() => {
+    try {
+      const saved = readDomainSessionValue(`${storagePrefix}hide_foundation_libs`);
+      return saved !== null ? saved === 'true' : false;
+    } catch { }
+    return false;
+  });
   const [hideIsolatedNodes, setHideIsolatedNodes] = useState<boolean>(() => {
     try {
       const saved = readDomainSessionValue(`${storagePrefix}hide_isolated_nodes`);
@@ -1581,6 +1671,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   useEffect(() => {
     writeDomainSessionValue(`${storagePrefix}hide_single_connection_dbs`, String(hideSingleConnectionDbs));
   }, [hideSingleConnectionDbs, storagePrefix]);
+
+  useEffect(() => {
+    writeDomainSessionValue(`${storagePrefix}mute_foundation_lib_edges`, String(muteFoundationLibEdges));
+  }, [muteFoundationLibEdges, storagePrefix]);
+
+  useEffect(() => {
+    writeDomainSessionValue(`${storagePrefix}hide_private_libs`, String(hidePrivateLibs));
+  }, [hidePrivateLibs, storagePrefix]);
+
+  useEffect(() => {
+    writeDomainSessionValue(`${storagePrefix}hide_foundation_libs`, String(hideFoundationLibs));
+  }, [hideFoundationLibs, storagePrefix]);
 
   useEffect(() => {
     writeDomainSessionValue(`${storagePrefix}hide_isolated_nodes`, String(hideIsolatedNodes));
@@ -1671,15 +1773,36 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     });
   }, []);
 
-  const createCustomGroup = useCallback((name: string, nodeIds: string[]) => {
+  const createCustomGroup = useCallback((name: string, nodeIds: string[], rule?: SmartGroupRule) => {
     forceRelayoutRef.current = true;
     const newGroup: CustomNodeGroup = {
       id: 'cg_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6),
       name: name.trim() || `Group (${nodeIds.length})`,
       nodeIds: Array.from(new Set(nodeIds)),
       collapsed: true,
+      ...(rule ? { rule } : {}),
     };
     setCustomGroups((prev) => [...prev, newGroup]);
+    setMultiSelectedNodeIds(new Set());
+  }, []);
+
+  const createCustomGroups = useCallback((inputs: CustomNodeGroupInput[]) => {
+    if (!inputs || inputs.length === 0) return;
+    forceRelayoutRef.current = true;
+    const ts = Date.now().toString(36);
+    const created: CustomNodeGroup[] = inputs
+      .filter((item) => item.nodeIds.length > 0 || Boolean(item.rule))
+      .map((item, idx) => ({
+        id: `cg_${ts}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        name: item.name.trim() || `Group (${item.nodeIds.length})`,
+        nodeIds: Array.from(new Set(item.nodeIds)),
+        collapsed: true,
+        ...(item.rule ? { rule: item.rule } : {}),
+        ...(item.batchId ? { batchId: item.batchId } : {}),
+        ...(item.batchLabel ? { batchLabel: item.batchLabel } : {}),
+      }));
+    if (created.length === 0) return;
+    setCustomGroups((prev) => [...prev, ...created]);
     setMultiSelectedNodeIds(new Set());
   }, []);
 
@@ -1693,6 +1816,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const deleteCustomGroup = useCallback((groupId: string) => {
     forceRelayoutRef.current = true;
     setCustomGroups((prev) => prev.filter((g) => g.id !== groupId));
+  }, []);
+
+  const deleteCustomGroupBatch = useCallback((batchId: string) => {
+    forceRelayoutRef.current = true;
+    setCustomGroups((prev) => prev.filter((g) => g.batchId !== batchId));
   }, []);
 
   const removeNodeFromCustomGroup = useCallback((groupId: string, nodeId: string) => {
@@ -1752,22 +1880,65 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     });
   }, []);
 
-  // Font Size State (7px to 24px, default 10px)
+  // Font Size State (7px to 36px, default 15px)
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('ce_domain_font_size');
       if (saved) {
         const val = parseInt(saved, 10);
-        if (!isNaN(val) && val >= 7 && val <= 24) return val;
+        if (!isNaN(val) && val >= 7 && val <= 36) return val;
       }
     } catch { }
-    return 10;
+    return 15;
   });
   const fontSizeRef = useRef<number>(fontSize);
   fontSizeRef.current = fontSize;
 
+  // Relative Label Scale (0.50× to 1.80× of auto-computed icon-proportional font size)
+  const [labelScale, setLabelScale] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('ce_domain_label_scale');
+      if (saved) {
+        const val = parseFloat(saved);
+        if (!isNaN(val) && val >= 0.5 && val <= 1.8) return val;
+      }
+    } catch { }
+    return 1.0;
+  });
+  const labelScaleRef = useRef<number>(labelScale);
+  labelScaleRef.current = labelScale;
+
+  const [nodeLabelMode, setNodeLabelMode] = useState<NodeLabelMode>(() => {
+    try {
+      const saved = localStorage.getItem('ce_domain_node_label_mode');
+      if (saved === 'show' || saved === 'hover' || saved === 'hide') return saved;
+      if (localStorage.getItem('ce_domain_show_node_labels') === 'false') return 'hide';
+    } catch { }
+    return 'show';
+  });
+  const nodeLabelModeRef = useRef<NodeLabelMode>(nodeLabelMode);
+  nodeLabelModeRef.current = nodeLabelMode;
+
+  const handleLabelScaleChange = useCallback((nextScale: number) => {
+    const clamped = Math.max(0.5, Math.min(1.8, Math.round(nextScale * 20) / 20));
+    setLabelScale(clamped);
+    labelScaleRef.current = clamped;
+    try {
+      localStorage.setItem('ce_domain_label_scale', String(clamped));
+    } catch { }
+  }, []);
+
+  const handleNodeLabelModeChange = useCallback((mode: NodeLabelMode) => {
+    setNodeLabelMode(mode);
+    nodeLabelModeRef.current = mode;
+    applyNodeLabelMode(cyRef.current, mode);
+    try {
+      localStorage.setItem('ce_domain_node_label_mode', mode);
+    } catch { }
+  }, []);
+
   const handleFontSizeChange = useCallback((newSize: number) => {
-    const clamped = Math.max(7, Math.min(24, newSize));
+    const clamped = Math.max(7, Math.min(36, newSize));
     setAutoSizing(false);
     autoSizingRef.current = false;
     setFontSize(clamped);
@@ -1870,6 +2041,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       (val) => setHideSingleConnectionDbs(val),
       (val) => setHideIsolatedNodes(val),
       () => {
+        setHidePrivateLibs(false);
+        setHideFoundationLibs(false);
         forceRelayoutRef.current = true;
         setRelayoutTrigger((n) => n + 1);
       }
@@ -1974,7 +2147,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const saved = localStorage.getItem(`${storagePrefix}air_v2`);
       if (saved) {
         const v = parseFloat(saved);
-        if (Number.isFinite(v) && v >= 0.55 && v <= 1.8) return v;
+        if (Number.isFinite(v) && v >= 0.1 && v <= 3.0) return v;
       }
     } catch { }
     return 1.0;
@@ -1996,7 +2169,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   orbitGapFactorRef.current = orbitGapFactor;
 
   const handleAirChange = useCallback((nextAir: number) => {
-    const clamped = Math.max(0.55, Math.min(1.8, Math.round(nextAir * 20) / 20));
+    const clamped = Math.max(0.1, Math.min(3.0, Math.round(nextAir * 20) / 20));
     airFactorRef.current = clamped;
     setAirFactor(clamped);
     setAutoSizing(true);
@@ -2028,7 +2201,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, [storagePrefix]);
 
   const handleApplyDensityPreset = useCallback((air: number, orbitGap: number) => {
-    const clampedAir = Math.max(0.55, Math.min(1.8, Math.round(air * 20) / 20));
+    const clampedAir = Math.max(0.1, Math.min(3.0, Math.round(air * 20) / 20));
     const clampedGap = Math.max(0.6, Math.min(2.0, Math.round(orbitGap * 20) / 20));
     airFactorRef.current = clampedAir;
     orbitGapFactorRef.current = clampedGap;
@@ -2248,14 +2421,32 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, [contextMenu]);
 
   const hideNode = useCallback((nodeId: string) => {
-    const nodeName = rawGraphRef.current?.detailMap?.get(nodeId)?.displayName || nodeId;
+    const groupDetail = effectiveDetailMapRef.current?.get(nodeId);
+    const nodeName = groupDetail?.displayName || rawGraphRef.current?.detailMap?.get(nodeId)?.displayName || nodeId;
     const prevHidden = new Set(hiddenNodeIds);
     const nextHidden = new Set(prevHidden);
-    nextHidden.add(nodeId);
 
     const prevForced = new Set(forcedVisibleNodeIds);
     const nextForced = new Set(prevForced);
-    nextForced.delete(nodeId);
+
+    const isClientGroup = nodeId.startsWith('group:custom:') || nodeId.startsWith('group:kind:');
+    let idsToHide: string[] = [nodeId];
+    if (isClientGroup) {
+      if (groupDetail?.memberIds && groupDetail.memberIds.length > 0) {
+        idsToHide = groupDetail.memberIds;
+      } else if (nodeId.startsWith('group:custom:')) {
+        const cgId = nodeId.slice('group:custom:'.length);
+        const cg = customGroups.find((g) => g.id === cgId);
+        if (cg && cg.nodeIds.length > 0) {
+          idsToHide = cg.nodeIds;
+        }
+      }
+    }
+
+    for (const id of idsToHide) {
+      nextHidden.add(id);
+      nextForced.delete(id);
+    }
 
     const cmd = new HideNodeCommand(
       nodeName,
@@ -2282,7 +2473,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     if (cyRef.current) {
       cyRef.current.elements().removeClass('highlighted dimmed');
     }
-  }, [hiddenNodeIds, forcedVisibleNodeIds, executeCommand]);
+  }, [hiddenNodeIds, forcedVisibleNodeIds, customGroups, executeCommand]);
 
   const getDownstreamNodeIds = useCallback((rootNodeId: string): string[] => {
     const downstreamIds: string[] = [];
@@ -2447,11 +2638,14 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       if (node.kind === 'Package') continue;
 
       const isServerCluster = node.properties?.is_cluster === 'true' || node.kind === 'Cluster';
-      const isSharedInfraCluster = isServerCluster && node.properties?.clusterKind === 'SharedInfra';
-      const nodeKind: EntityKind =
-        isServerCluster && !isSharedInfraCluster && node.kind !== 'Library' && node.kind !== 'App'
-          ? 'Group'
-          : resolveEntityKind(node.kind, node.properties);
+      const isGenericDomainCluster =
+        isServerCluster &&
+        (node.kind === 'Cluster' ||
+          node.kind === 'Group' ||
+          node.properties?.clusterKind === 'DomainCluster');
+      const nodeKind: EntityKind = isGenericDomainCluster
+        ? 'Group'
+        : resolveEntityKind(node.kind, node.properties);
       const badgeMeta = getEntityBadgeMeta(nodeKind);
       let tag = `:${badgeMeta.label}`;
       let bgColor = badgeMeta.bgColor;
@@ -2577,8 +2771,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const parsedClusterMemberCount = node.properties?.member_count
         ? parseInt(node.properties.member_count, 10)
         : undefined;
-      if (node.properties?.bgColor) bgColor = node.properties.bgColor;
-      if (node.properties?.borderColor) borderColor = node.properties.borderColor;
+      // Keep canonical iconRegistry palette as single source of truth across canvas, Inspector, and Legend;
+      // only accept server bgColor/borderColor overrides for unregistered/Unknown kinds.
+      if (badgeMeta.kind === 'Unknown') {
+        if (node.properties?.bgColor) bgColor = node.properties.bgColor;
+        if (node.properties?.borderColor) borderColor = node.properties.borderColor;
+      }
       if (node.properties?.displayTag) tag = node.properties.displayTag;
       const isServerGroupedCategory = node.properties?.is_group === 'true';
       if (isServerCluster || isServerGroupedCategory) {
@@ -2651,7 +2849,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           rawLabel: displayName,
           kind: nodeKind,
           shape: isServerCluster ? 'round-hexagon' : badgeMeta.shape,
-          isGroup: isServerCluster ? 'true' : undefined,
+          isGroup: isServerCluster || isServerGroupedCategory ? 'true' : undefined,
           isCluster: isServerCluster ? 'true' : undefined,
           parentClusterId: node.properties?.parent_cluster_id || node.properties?.clusterId || undefined,
           bgColor,
@@ -2665,7 +2863,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     interface EdgeAggregator {
       source: string;
       target: string;
-      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
       kind?: string;
       label: string;
       count: number;
@@ -2693,7 +2891,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const tgtDetail = detailMap.get(edge.target);
       if (!srcDetail || !tgtDetail) continue;
 
-      let cat: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | null = null;
+      let cat: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment' | null = null;
       let label = 'CALLS';
       const rawEdgeWeight =
         edge.properties?.call_count ?? edge.properties?.count ?? edge.properties?.callCount;
@@ -2759,6 +2957,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       } else if (isExt) {
         cat = 'external';
         label = 'CALLS';
+      } else if (edge.category === 'deployment' || edge.kind === 'DEPLOYS') {
+        cat = 'deployment';
+        label = 'DEPLOYS';
       } else if (
         tgtDetail.kind === 'Library' &&
         (edge.properties?.is_resource_link === 'true' ||
@@ -2886,7 +3087,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       id: string;
       source: string;
       target: string;
-      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
       kind?: string;
       label: string;
       count: number;
@@ -2894,7 +3095,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       isInferred: boolean;
       bundledItems?: BundledEdgeSampleItem[];
     }> = [];
-    const outAdj = new Map<string, Array<{ target: string; category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test'; label: string; count: number }>>();
+    const outAdj = new Map<string, Array<{ target: string; category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment'; label: string; count: number }>>();
 
     let serviceCallsCount = 0;
     let messagesCount = 0;
@@ -2958,6 +3159,41 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       }
     }
 
+    // 4b. Compute library fan-in (purely topological, zero name heuristics):
+    // - Private library: referenced by only 1 distinct consumer (internal service layer)
+    // - Foundation / ubiquitous library: referenced by >= max(4, 25% of workloads)
+    const libSourceServicesMap = new Map<string, Set<string>>();
+    for (const e of rawEdges) {
+      const tgt = detailMap.get(e.target);
+      if (tgt && tgt.kind === 'Library') {
+        let set = libSourceServicesMap.get(e.target);
+        if (!set) {
+          set = new Set<string>();
+          libSourceServicesMap.set(e.target, set);
+        }
+        set.add(e.source);
+      }
+    }
+    const workloadCount = appCount + serviceCount + workerCount + cliCount;
+    const foundationLibThreshold = Math.max(4, Math.ceil(workloadCount * 0.25));
+    const foundationLibIds = new Set<string>();
+    let privateLibCount = 0;
+    let sharedLibCount = 0;
+    for (const node of cyNodes) {
+      if (node.data.kind === 'Library') {
+        const id = node.data.id;
+        const fanIn = libSourceServicesMap.get(id)?.size || 0;
+        if (fanIn >= foundationLibThreshold) {
+          foundationLibIds.add(id);
+          sharedLibCount++;
+        } else if (fanIn <= 1) {
+          privateLibCount++;
+        } else {
+          sharedLibCount++;
+        }
+      }
+    }
+
     // 5. Compute Stable Architectural Echelon Tiers (0..5) across Full Graph
     const echelonNodesInput = cyNodes.map((n) => ({
       id: n.data.id,
@@ -2988,8 +3224,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             : ech === 3
             ? 'Tier 3 (Second Echelon / Internal Domain Services & Workers)'
             : ech === 4
-            ? 'Tier 4 (Databases & Storage)'
-            : 'Tier 5 (External Services & Libraries)');
+            ? 'Tier 4 (External Services & Libraries)'
+            : 'Tier 5 (Databases & Storage)');
         detail.tierReason = detail.tierReason || tierReasonMap.get(id);
       }
     }
@@ -3051,6 +3287,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       domainGroups,
       outAdj,
       dbSourceServicesMap,
+      libSourceServicesMap,
+      foundationLibIds,
+      foundationLibThreshold,
       topicPublishers,
       topicSubscribers,
       directPubSubChords,
@@ -3062,6 +3301,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         cli: cliCount,
         testSuites: testSuiteCount,
         libraries: libCount,
+        foundationLibs: foundationLibIds.size,
+        foundationLibThreshold,
+        privateLibs: privateLibCount,
+        sharedLibs: sharedLibCount,
         databases: dbCount,
         singleConnDbs: singleConnDbCount,
         sharedDbs: sharedDbCount,
@@ -3083,8 +3326,6 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         continue;
       }
       const kind = node.data.kind as EntityKind;
-      const isServerClusterNode = node.data.isCluster === 'true';
-      const isExpandedClusterMember = Boolean(node.data.parentClusterId);
       const ech = effectiveOrbitTier(
         orbitConfigRef.current,
         kind,
@@ -3092,11 +3333,19 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       );
       let isHidden =
         hiddenNodeIds.has(id) ||
-        (!isServerClusterNode && !isExpandedClusterMember && hiddenTypes.has(kind)) ||
+        hiddenTypes.has(kind) ||
         hiddenOrbitTiers.has(ech);
       if (!isHidden && hideSingleConnectionDbs && kind === 'Database') {
         const inboundCount = rawGraph.dbSourceServicesMap.get(id)?.size || 0;
         if (inboundCount <= 1) {
+          isHidden = true;
+        }
+      }
+      if (!isHidden && kind === 'Library') {
+        const fanIn = rawGraph.libSourceServicesMap.get(id)?.size || 0;
+        if (hidePrivateLibs && fanIn <= 1) {
+          isHidden = true;
+        } else if (hideFoundationLibs && rawGraph.foundationLibIds.has(id)) {
           isHidden = true;
         }
       }
@@ -3112,20 +3361,41 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const synthesizedGroupNodes: SelectedNodeDetail[] = [];
     const synthesizedGroupCyNodes: GraphCyNodeDefinition[] = [];
 
-    // 1. Custom Groups (precedence over category collapse)
+    // 1. Custom & Smart Groups (precedence over category collapse)
+    const candidateDetails: SelectedNodeDetail[] = [];
+    for (const id of unhiddenNodeIds) {
+      const detail = rawGraph.detailMap.get(id) ?? effectiveDetailMapRef.current.get(id);
+      if (detail) candidateDetails.push(detail);
+    }
+
     for (const group of customGroups) {
       if (!group.collapsed) continue;
+      const groupId = `group:custom:${group.id}`;
+      const resolvedIds = resolveGroupMemberIds(
+        group,
+        candidateDetails,
+        rawGraph.rawEdges,
+        rawGraph.echelonMap
+      );
       const memberIds: string[] = [];
       const memberNodes: SelectedNodeDetail[] = [];
-      for (const id of group.nodeIds) {
-        if (!unhiddenNodeIds.has(id)) continue;
+      for (const id of resolvedIds) {
+        if (!unhiddenNodeIds.has(id) || nodeToGroupId.has(id)) continue;
         memberIds.push(id);
-        const detail = effectiveDetailMapRef.current.get(id) ?? rawGraph.detailMap.get(id);
+        const detail = rawGraph.detailMap.get(id) ?? effectiveDetailMapRef.current.get(id);
         if (detail) memberNodes.push(detail);
       }
       if (memberIds.length < 1) continue;
 
-      const groupId = `group:custom:${group.id}`;
+      if (hiddenNodeIds.has(groupId)) {
+        for (const mId of memberIds) {
+          hiddenNodeIdSet.add(mId);
+          unhiddenNodeIds.delete(mId);
+          nodeToGroupId.set(mId, groupId);
+        }
+        continue;
+      }
+
       for (const mId of memberIds) {
         nodeToGroupId.set(mId, groupId);
       }
@@ -3320,7 +3590,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       originalSourceName?: string;
       originalTargetId?: string;
       originalTargetName?: string;
-      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
       kind: string;
       label: string;
       count: number;
@@ -3571,13 +3841,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       let hasUtoV = false;
       let hasVtoU = false;
       let hasServiceCall = false;
+      let hasLibrary = false;
       let hasMessaging = false;
       let hasDatabase = false;
+      let hasDeployment = false;
       let allTransitive = true;
       let totalCount = 0;
       let serviceCallsCount = 0;
+      let libraryCount = 0;
       let messagingCount = 0;
       let dbCount = 0;
+      let deploymentCount = 0;
       let externalCount = 0;
       let transitiveCount = 0;
       let inferredCount = 0;
@@ -3587,15 +3861,21 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         interactions.push(item);
         if (item.source === nodeU && item.target === nodeV) hasUtoV = true;
         if (item.source === nodeV && item.target === nodeU) hasVtoU = true;
-        if (item.category === 'service_call' || item.category === 'library') {
+        if (item.category === 'service_call') {
           hasServiceCall = true;
           serviceCallsCount += item.count;
+        } else if (item.category === 'library') {
+          hasLibrary = true;
+          libraryCount += item.count;
         } else if (item.category === 'messaging') {
           hasMessaging = true;
           messagingCount += item.count;
         } else if (item.category === 'database') {
           hasDatabase = true;
           dbCount += item.count;
+        } else if (item.category === 'deployment') {
+          hasDeployment = true;
+          deploymentCount += item.count;
         } else if (item.category === 'external') {
           externalCount += item.count;
         }
@@ -3613,7 +3893,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const hasForward = hasUtoV || hasVtoU;
       const hasReverse = isBidirectional;
 
-      let edgeCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'mixed';
+      let edgeCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'deployment' | 'mixed';
       if (hasServiceCall && hasMessaging) {
         edgeCategory = 'mixed';
       } else if (hasServiceCall) {
@@ -3622,6 +3902,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         edgeCategory = 'messaging';
       } else if (hasDatabase) {
         edgeCategory = 'database';
+      } else if (hasLibrary) {
+        edgeCategory = 'library';
+      } else if (hasDeployment) {
+        edgeCategory = 'deployment';
       } else {
         edgeCategory = 'external';
       }
@@ -3634,6 +3918,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           edgeLabel = `⇄ ${serviceCallsCount} calls`;
         } else if (edgeCategory === 'messaging') {
           edgeLabel = `⇄ ${messagingCount} msgs`;
+        } else if (edgeCategory === 'library') {
+          edgeLabel = `⇄ ${libraryCount} deps`;
+        } else if (edgeCategory === 'deployment') {
+          edgeLabel = `⇄ ${deploymentCount} deploys`;
         } else {
           edgeLabel = `⇄ ${totalCount}`;
         }
@@ -3646,16 +3934,29 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           edgeLabel = messagingCount > 1 ? `${messagingCount} msgs` : 'MSGS';
         } else if (edgeCategory === 'database') {
           edgeLabel = 'USES_DB';
+        } else if (edgeCategory === 'library') {
+          edgeLabel = libraryCount > 1 ? `${libraryCount} deps` : 'DEPENDS_ON';
+        } else if (edgeCategory === 'deployment') {
+          edgeLabel = deploymentCount > 1 ? `${deploymentCount} deploys` : 'DEPLOYS';
         } else {
-          edgeLabel = totalCount > 1 ? `${totalCount}` : 'CALLS';
+          edgeLabel = totalCount > 1 ? `${totalCount}` : (interactions[0]?.label || 'USES');
         }
       }
 
       const edgeId = `edge:${pairKey}`;
+      const isFoundationEdge =
+        muteFoundationLibEdges &&
+        (rawGraph.foundationLibIds.has(edgeTarget) || rawGraph.foundationLibIds.has(edgeSource));
+      const edgeClasses = [
+        allTransitive ? 'transitive-edge' : '',
+        isFoundationEdge ? 'foundation-edge' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
 
       visibleEdges.push({
         group: 'edges',
-        classes: allTransitive ? 'transitive-edge' : '',
+        classes: edgeClasses,
         data: {
           id: edgeId,
           source: edgeSource,
@@ -3738,7 +4039,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       id: string;
       source: string;
       target: string;
-      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+      category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
       label: string;
       count: number;
       kind?: string;
@@ -3981,7 +4282,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         transitiveCalls,
       },
     };
-  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState, showExternals]);
+  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, muteFoundationLibEdges, hidePrivateLibs, hideFoundationLibs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState, showExternals]);
 
   const nodeDetailMap = effectiveDetailMap;
 
@@ -4133,6 +4434,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       container: containerRef.current,
       elements: [],
       style: CYTOSCAPE_STYLES,
+      pixelRatio: Math.max(window.devicePixelRatio || 1, 2),
       boxSelectionEnabled: false,
       userZoomingEnabled: false,
       autoungrabify: false,
@@ -4317,13 +4619,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const selNode = 'node';
     const selEdge = 'edge';
     const propFontSize = 'font-size';
+    const propMaxWidth = 'text-max-width';
+    const effNodeFont = Math.max(8, Math.round(fontSizeRef.current * labelScaleRef.current));
     cy.style()
       .selector(selNode)
-      .style(propFontSize, `${fontSizeRef.current}px`)
+      .style(propFontSize, `${effNodeFont}px`)
+      .style(propMaxWidth, `${Math.max(130, Math.round(effNodeFont * 12))}px`)
       .selector(selEdge)
-      .style(propFontSize, `${Math.max(6, Math.round(fontSizeRef.current * 0.82))}px`)
+      .style(propFontSize, `${Math.max(6, Math.round(effNodeFont * 0.82))}px`)
       .update();
     applyEdgeLabelVisibility(cy, edgeLabelsOnHoverRef.current);
+    applyNodeLabelMode(cy, nodeLabelModeRef.current);
 
     const cleanupWheel = containerRef.current
       ? attachNormalizedCytoscapeWheel(containerRef.current, () => cyRef.current, () => wheelSensitivityRef.current)
@@ -4355,22 +4661,24 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     };
   }, []);
 
-  // Keep Cytoscape node and edge font sizes synchronized with fontSize state
+  // Keep Cytoscape node and edge font sizes and label visibility synchronized
   useEffect(() => {
     if (cyRef.current) {
       const selNode = 'node';
       const selEdge = 'edge';
       const propFontSize = 'font-size';
       const propMaxWidth = 'text-max-width';
+      const effNodeFont = Math.max(8, Math.round(fontSize * labelScale));
       cyRef.current.style()
         .selector(selNode)
-        .style(propFontSize, `${fontSize}px`)
-        .style(propMaxWidth, `${Math.max(130, Math.round(fontSize * 12))}px`)
+        .style(propFontSize, `${effNodeFont}px`)
+        .style(propMaxWidth, `${Math.max(130, Math.round(effNodeFont * 12))}px`)
         .selector(selEdge)
-        .style(propFontSize, `${Math.max(6, Math.round(fontSize * 0.82))}px`)
+        .style(propFontSize, `${Math.max(6, Math.round(effNodeFont * 0.82))}px`)
         .update();
+      applyNodeLabelMode(cyRef.current, nodeLabelMode);
     }
-  }, [fontSize]);
+  }, [fontSize, labelScale, nodeLabelMode]);
 
   // Keep Cytoscape edge label visibility synchronized with edgeLabelsOnHover state
   useEffect(() => {
@@ -4493,6 +4801,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         cy.elements().remove();
         cy.add(elements);
         applyEdgeLabelVisibility(cy, edgeLabelsOnHoverRef.current);
+        applyNodeLabelMode(cy, nodeLabelModeRef.current);
         if (searchQueryRef.current.trim()) {
           applySearchHighlight(cy, searchQueryRef.current);
         }
@@ -4594,11 +4903,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const useFastLargeLayout = visibleNodesInput.length > DEFAULT_GRAPH_MAX_NODES;
 
       if (
-        layoutName === 'concentric' ||
-        layoutName === 'concentric-equispaced' ||
-        layoutName === 'concentric-barycentric' ||
-        layoutName === 'concentric-polar-force' ||
-        layoutName === 'concentric-sectors' ||
+        layoutName.startsWith('concentric') ||
         layoutName === 'orbital-3d' ||
         (useFastLargeLayout && layoutName !== 'swimlanes' && layoutName !== 'hive')
       ) {
@@ -4655,7 +4960,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         } else {
           setSectorGuides([]);
           baseSectorGuidesRef.current = [];
-          if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
+          if (!useFastLargeLayout && layoutName === 'concentric-gravity') {
+            layoutResult = computeConcentricGravityLayout(visibleNodesInput, visibleEdgesInput, spacing, orbitDistanceRef.current, minOrbitNodeDistanceRef.current);
+          } else if (!useFastLargeLayout && layoutName === 'concentric-onion') {
+            layoutResult = computeConcentricOnionLayout(visibleNodesInput, visibleEdgesInput, spacing, orbitDistanceRef.current, minOrbitNodeDistanceRef.current);
+          } else if (!useFastLargeLayout && layoutName === 'concentric-centrality') {
+            layoutResult = computeConcentricCentralityLayout(visibleNodesInput, visibleEdgesInput, spacing, orbitDistanceRef.current, minOrbitNodeDistanceRef.current);
+          } else if (!useFastLargeLayout && layoutName === 'concentric-backbone') {
+            layoutResult = computeConcentricBackboneLayout(visibleNodesInput, visibleEdgesInput, spacing, orbitDistanceRef.current, minOrbitNodeDistanceRef.current);
+          } else if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
             layoutResult = computeConcentricBarycentricLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
           } else if (layoutName === 'concentric-equispaced') {
             layoutResult = computeConcentricEquispacedLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
@@ -4696,7 +5009,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           ...g,
           radius: g.radius / effSpacing,
         }));
-        relabelMergedOrbits(layoutResult, orbitCfg, customOrbitTitlesRef.current);
+        if (!isSelfLayeredConcentric(layoutName)) {
+          relabelMergedOrbits(layoutResult, orbitCfg, customOrbitTitlesRef.current);
+        }
         activeConcentricGuides = layoutResult.guides;
         concentricGuidesRef.current = layoutResult.guides;
         setConcentricGuides(layoutResult.guides);
@@ -5171,6 +5486,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         });
         setForcedVisibleNodeIds(new Set());
       }
+      if (isDefaultOrbitConfig(next)) {
+        autoMergeOrbitsRef.current = true;
+        setAutoMergeOrbits(true);
+      }
       getVsCodeApi()?.postMessage({
         type: 'SAVE_ORBIT_CONFIG',
         config: isDefaultOrbitConfig(next) ? null : next,
@@ -5441,11 +5760,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, [storagePrefix, loadSpacingForLayout, loadOrbitDistanceForLayout, loadMinOrbitDistForLayout, loadBaseIconSizeForLayout]);
 
   const DEFAULT_LAYOUT_OPTIONS: Array<{ id: DomainLayoutName; label: string }> = [
-    { id: 'concentric', label: '🎯 Concentric (Original)' },
-    { id: 'concentric-barycentric', label: '🪐 Concentric: Barycentric' },
-    { id: 'orbital-3d', label: '🪐 3D Orbital Constellation' },
-    { id: 'swimlanes', label: '🏊 Swimlanes (Pipeline)' },
-    { id: 'mermaid', label: '🧜 Mermaid' },
+    ...CONCENTRIC_ALGORITHM_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
+    { id: 'orbital-3d', label: '3D Orbital' },
+    { id: 'swimlanes', label: 'Swimlanes' },
+    ...NETWORK_ALGORITHM_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
+    { id: 'mermaid', label: 'Mermaid' },
   ];
 
   const layoutOptions: Array<{ id: DomainLayoutName; label: string }> = useMemo(() => {
@@ -5561,30 +5880,27 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             background: 'rgba(15, 23, 42, 0.35)',
           }}
         >
-          <div className="display-setting-row" title="Select graph layout algorithm">
+          <div className="display-setting-row" title="Select diagram type and layout algorithm">
             <div className="setting-label-row">
-              <span className="setting-icon">📐</span>
+              <span className="setting-icon"><SlidersLayoutIcon size={12} /></span>
               <span className="setting-name">Graph Layout</span>
             </div>
-            <select
-              value={layoutName}
-              onChange={(e) => handleLayoutChange(e.target.value as DomainLayoutName)}
-              title="Graph Layout"
-              className="domain-layout-dropdown"
-              style={{ width: '100%', marginTop: '4px' }}
-            >
-              {layoutOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div style={{ marginTop: '4px' }}>
+              <LayoutSelectorPair
+                layoutName={layoutName}
+                onChangeLayout={handleLayoutChange}
+                allowedLayouts={allowedLayouts}
+                includeDomainSectors={true}
+                includeNetworkExtras={true}
+                stacked={true}
+              />
+            </div>
           </div>
 
           {/* Node Spacing / Air Control */}
           <div className="display-setting-row" title="Adjust node spacing / distance between orbits">
             <div className="setting-label-row">
-              <span className="setting-icon">💨</span>
+              <span className="setting-icon"><MaximizeFitIcon size={12} /></span>
               <span className="setting-name">Node Air (Spacing)</span>
               <span
                 className="domain-hud-value-badge"
@@ -5627,7 +5943,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           {layoutName.startsWith('concentric') && (
             <div className="display-setting-row" title="Adjust distance between concentric orbits (100px - 900px)">
               <div className="setting-label-row">
-                <span className="setting-icon">🪐</span>
+                <span className="setting-icon"><ConcentricOrbitIcon size={12} /></span>
                 <span className="setting-name">Orbit Distance</span>
                 <span
                   className="domain-hud-value-badge"
@@ -5671,7 +5987,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           {layoutName.startsWith('concentric') && (
             <div className="display-setting-row" title="Adjust minimum distance between nodes on the same orbit (50px - 400px)">
               <div className="setting-label-row">
-                <span className="setting-icon">↔️</span>
+                <span className="setting-icon"><ArrowRightIcon size={12} /></span>
                 <span className="setting-name">Min Distance on Orbit</span>
                 <span
                   className="domain-hud-value-badge"
@@ -5727,16 +6043,20 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 checked={autoRelayoutOnFilter}
                 onChange={(e) => handleAutoRelayoutChange(e.target.checked)}
               />
-              <span>🔄 Auto-recalc</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <RefreshCwIcon size={11} />
+                <span>Auto-recalc</span>
+              </span>
             </label>
             <button
               type="button"
               className="domain-hud-btn"
               onClick={handleForceRelayout}
               title="Recalculate graph layout now (Re-layout)"
-              style={{ padding: '2px 8px', fontSize: '11px', lineHeight: 1 }}
+              style={{ padding: '2px 8px', fontSize: '11px', lineHeight: 1, display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              ⟳ Re-layout
+              <RotateCcwIcon size={11} />
+              <span>Re-layout</span>
             </button>
           </div>
         </div>
@@ -5947,6 +6267,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       hiddenNodeIds: Array.from(hiddenNodeIds),
       hiddenTypes: Array.from(hiddenTypes),
       hideSingleConnectionDbs,
+      muteFoundationLibEdges,
+      hidePrivateLibs,
+      hideFoundationLibs,
       hideIsolatedNodes,
       showTransitiveEdges,
       counts: {
@@ -5961,6 +6284,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       edgeLabelsOnHover,
       baseIconSize,
       fontSize,
+      labelScale,
+      nodeLabelMode,
       curveFactor,
       wheelSensitivity,
     };
@@ -5996,6 +6321,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     hiddenNodeIds,
     hiddenTypes,
     hideSingleConnectionDbs,
+    muteFoundationLibEdges,
+    hidePrivateLibs,
+    hideFoundationLibs,
     hideIsolatedNodes,
     showTransitiveEdges,
     groupedTypes,
@@ -6006,6 +6334,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     edgeLabelsOnHover,
     baseIconSize,
     fontSize,
+    labelScale,
+    nodeLabelMode,
     curveFactor,
     wheelSensitivity,
   ]);
@@ -6032,6 +6362,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     expandFocusNeighbors,
     openClusterDrillDown,
     deleteCustomGroup,
+    deleteCustomGroupBatch,
     toggleTypeGrouping,
     removeNodeFromCustomGroup,
     onFocusInFlow,
@@ -6058,6 +6389,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     toggleTypeVisibility,
     handleToggleTransitiveEdges,
     createCustomGroup,
+    createCustomGroups,
     toggleCustomGroupCollapse,
     handleNodeContentModeChange,
     handleNodeSizingModeChange,
@@ -6065,6 +6397,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleEdgeLabelsOnHoverChange,
     handleBaseIconSizeChange,
     handleFontSizeChange,
+    handleLabelScaleChange,
+    handleNodeLabelModeChange,
     handleCurveFactorChange,
     handleWheelSensitivityChange,
   });
@@ -6080,6 +6414,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     expandFocusNeighbors,
     openClusterDrillDown,
     deleteCustomGroup,
+    deleteCustomGroupBatch,
     toggleTypeGrouping,
     removeNodeFromCustomGroup,
     onFocusInFlow,
@@ -6106,6 +6441,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     toggleTypeVisibility,
     handleToggleTransitiveEdges,
     createCustomGroup,
+    createCustomGroups,
     toggleCustomGroupCollapse,
     handleNodeContentModeChange,
     handleNodeSizingModeChange,
@@ -6113,6 +6449,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleEdgeLabelsOnHoverChange,
     handleBaseIconSizeChange,
     handleFontSizeChange,
+    handleLabelScaleChange,
+    handleNodeLabelModeChange,
     handleCurveFactorChange,
     handleWheelSensitivityChange,
   };
@@ -6259,6 +6597,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             forceRelayoutRef.current = true;
             setHideSingleConnectionDbs((prev) => !prev);
             break;
+          case 'TOGGLE_MUTE_FOUNDATION_LIBS':
+            setMuteFoundationLibEdges((prev) => !prev);
+            break;
+          case 'TOGGLE_PRIVATE_LIBS':
+            forceRelayoutRef.current = true;
+            setHidePrivateLibs((prev) => !prev);
+            break;
+          case 'TOGGLE_FOUNDATION_LIBS':
+            forceRelayoutRef.current = true;
+            setHideFoundationLibs((prev) => !prev);
+            break;
           case 'TOGGLE_ISOLATED_NODES':
             forceRelayoutRef.current = true;
             setHideIsolatedNodes((prev) => !prev);
@@ -6270,13 +6619,19 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             h.toggleTypeGrouping(act.kind);
             break;
           case 'CREATE_CUSTOM_GROUP':
-            h.createCustomGroup(act.name, act.nodeIds);
+            h.createCustomGroup(act.name, act.nodeIds, act.rule);
+            break;
+          case 'CREATE_CUSTOM_GROUPS':
+            h.createCustomGroups(act.groups);
             break;
           case 'TOGGLE_CUSTOM_GROUP_COLLAPSE':
             h.toggleCustomGroupCollapse(act.groupId);
             break;
           case 'DELETE_CUSTOM_GROUP':
             h.deleteCustomGroup(act.groupId);
+            break;
+          case 'DELETE_CUSTOM_GROUP_BATCH':
+            h.deleteCustomGroupBatch(act.batchId);
             break;
           case 'SET_NODE_CONTENT_MODE':
             h.handleNodeContentModeChange(act.mode);
@@ -6295,6 +6650,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             break;
           case 'SET_FONT_SIZE':
             h.handleFontSizeChange(act.fontSize);
+            break;
+          case 'SET_LABEL_SCALE':
+            h.handleLabelScaleChange(act.labelScale);
+            break;
+          case 'SET_NODE_LABEL_MODE':
+            h.handleNodeLabelModeChange(act.mode);
             break;
           case 'SET_CURVE_FACTOR':
             h.handleCurveFactorChange(act.curveFactor);
@@ -6339,22 +6700,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             <div className="domain-hud-controls-left">
             {headerSlot}
 
-            {/* Graph Layout Selector */}
+            {/* Diagram Type + Contextual Layout Algorithm Selector */}
             {!isMatrixMode && (
-              <div className="domain-hud-layout-select" title="Graph Layout Algorithm">
-                <select
-                  value={layoutName}
-                  onChange={(e) => handleLayoutChange(e.target.value as DomainLayoutName)}
-                  className="domain-layout-dropdown"
-                  title="Graph Layout"
-                >
-                  {layoutOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <LayoutSelectorPair
+                layoutName={layoutName}
+                onChangeLayout={handleLayoutChange}
+                allowedLayouts={allowedLayouts}
+                includeDomainSectors={true}
+                includeNetworkExtras={true}
+                mermaidEngine={mermaidLayout}
+                mermaidEngineOptions={MERMAID_LAYOUT_OPTIONS}
+                onChangeMermaidEngine={(eng) => setMermaidLayout(eng as MermaidLayoutEngine)}
+              />
             )}
 
             {/* Zoom Controls / Refresh */}
@@ -6390,8 +6747,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     className="domain-hud-btn fit-btn"
                     onClick={handleFitView}
                     title="Fit to Screen"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    {'⛶\u00A0Fit'}
+                    <MaximizeFitIcon size={12} />
+                    <span>Fit</span>
                   </button>
                   {layoutName !== 'mermaid' && (
                     <div className="domain-hud-air-group">
@@ -6400,8 +6759,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                         <input
                           id="ce-arch-air"
                           type="range"
-                          min="0.55"
-                          max="1.80"
+                          min="0.10"
+                          max="3.00"
                           step="0.05"
                           value={airFactor}
                           onChange={(e) => handleAirChange(parseFloat(e.target.value))}
@@ -6443,34 +6802,25 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               )}
               {layoutName === 'mermaid' && (
                 <>
-                  <select
-                    value={mermaidLayout}
-                    onChange={(e) => setMermaidLayout(e.target.value as MermaidLayoutEngine)}
-                    className="domain-layout-dropdown"
-                    title="Mermaid Layout Engine (Dagre, ELK Layered/Stress/Tree, CoSE Bilkent)"
-                    style={{ height: 24, fontSize: 11, padding: '0 6px' }}
-                  >
-                    {MERMAID_LAYOUT_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
                   <button
                     type="button"
                     className="domain-hud-btn"
                     onClick={() => setMermaidDirection((d) => (d === 'TD' ? 'LR' : 'TD'))}
                     title={`Switch Mermaid flow direction (current: ${mermaidDirection})`}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    {mermaidDirection === 'TD' ? '↓\u00A0TD' : '→\u00A0LR'}
+                    {mermaidDirection === 'TD' ? <ArrowDownIcon size={12} /> : <ArrowRightIcon size={12} />}
+                    <span>{mermaidDirection}</span>
                   </button>
                   <button
                     type="button"
                     className={`domain-hud-btn${mermaidShowCode ? ' active' : ''}`}
                     onClick={() => setMermaidShowCode((v) => !v)}
                     title="Toggle between Mermaid SVG diagram and Markdown source"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    {mermaidShowCode ? 'Diagram' : '{ }\u00A0Code'}
+                    {!mermaidShowCode && <CodeBracesIcon size={12} />}
+                    <span>{mermaidShowCode ? 'Diagram' : 'Code'}</span>
                   </button>
                   <button
                     type="button"
@@ -6548,8 +6898,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     className={`domain-hud-btn${isClustered ? ' active' : ''}`}
                     onClick={onToggleClusterMode}
                     title={isClustered ? 'Switch to unclustered flat view' : 'Group projects by L4 role'}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    {isClustered ? '🧩\u00A0Clusters\u00A0On' : '🧩\u00A0Clusters\u00A0Off'}
+                    <PuzzleIcon size={12} />
+                    <span>{isClustered ? 'Clusters On' : 'Clusters Off'}</span>
                   </button>
                 );
               })()}
@@ -6559,8 +6911,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   className="domain-hud-btn"
                   onClick={onCollapseAllClusters}
                   title={`Collapse ${expandedClusters.length} expanded cluster(s)`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
-                  {`⊟\u00A0Collapse\u00A0(${expandedClusters.length})`}
+                  <CollapseSquareIcon size={12} />
+                  <span>{`Collapse (${expandedClusters.length})`}</span>
                 </button>
               )}
               {onRefresh && (
@@ -6569,8 +6923,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   className="domain-hud-btn refresh-btn"
                   onClick={onRefresh}
                   title={isMatrixMode ? 'Reload Architecture Matrix' : 'Reload Architecture Map'}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
-                  {'🔄\u00A0Refresh'}
+                  <RefreshCwIcon size={12} />
+                  <span>Refresh</span>
                 </button>
               )}
             </div>
@@ -6635,7 +6991,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               }}
               title="Open Graph Inspector & Controls in Secondary Side Bar (Info, Settings)"
             >
-              <span className="btn-icon">🗂️</span>
+              <span className="btn-icon" style={{ display: 'inline-flex', alignItems: 'center' }}><GroupGridIcon size={12} /></span>
               <span className="btn-text">Inspector</span>
               {hiddenCount > 0 && (
                 <span style={{ fontSize: '9.5px', marginLeft: 4, background: 'rgba(239, 68, 68, 0.35)', padding: '1px 5px', borderRadius: '10px' }}>
@@ -6792,9 +7148,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
               }}
             >
-              ✨ Identify Domains
+              <SparklesIcon size={13} />
+              <span>Identify Domains</span>
             </button>
             {onSetClusterMode && (
               <button
@@ -7003,13 +7363,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     const zoomFactor = Math.max(0.75, Math.min(1.35, 1 / cyTransform.zoom));
                     const strokeW = Math.max(1, Math.min(3, 1.5 / cyTransform.zoom));
                     const dashPattern = `${Math.round(8 / cyTransform.zoom)} ${Math.round(6 / cyTransform.zoom)}`;
-                    const guideFontSize = Math.min(14, Math.max(9, 11 * zoomFactor));
+                    const guideFontSize = Math.min(21, Math.max(13.5, 16.5 * zoomFactor));
                     const shortLabel = g.shortLabel || (g.label.includes(':') ? g.label.split(':')[0] : g.label);
                     const labelText = `${shortLabel} (${g.count})`;
-                    const textWidth = labelText.length * guideFontSize * 0.48;
-                    const hPad = Math.max(6, Math.min(11, 8 * zoomFactor));
+                    const textWidth = labelText.length * guideFontSize * 0.56;
+                    const hPad = Math.max(10, Math.min(18, 13 * zoomFactor));
                     const badgeWidth = textWidth + hPad * 2;
-                    const badgeHeight = Math.max(18, Math.min(28, 22 * zoomFactor));
+                    const badgeHeight = Math.max(26, Math.min(40, 32 * zoomFactor));
                     const badgeY = -g.radius - badgeHeight - Math.min(10, 6 * zoomFactor);
 
                     return (
@@ -7029,19 +7389,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                           width={badgeWidth}
                           height={badgeHeight}
                           rx={Math.min(6, 4 * zoomFactor)}
-                          fill="rgba(15, 23, 42, 0.88)"
-                          stroke="rgba(56, 189, 248, 0.45)"
+                          fill="#0d1320"
+                          stroke="rgba(56, 189, 248, 0.35)"
                           strokeWidth={strokeW}
                         />
                         <text
                           x={0}
                           y={badgeY + badgeHeight / 2}
-                          fill="#38bdf8"
-                          fontFamily="'Bahnschrift Condensed', 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif"
-                          fontStretch="condensed"
+                          fill="#93c5fd"
+                          fontFamily='system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
                           fontSize={`${guideFontSize.toFixed(1)}px`}
-                          fontWeight="600"
-                          letterSpacing="-0.02em"
+                          fontWeight="400"
                           textAnchor="middle"
                           dominantBaseline="central"
                         >
@@ -7673,12 +8031,28 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 >
                   <span>Hide Downstream</span>
                 </button>
+                {!isGroupNode && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      toggleTypeGrouping(contextMenu.nodeKind);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>
+                      {groupedTypes.has(contextMenu.nodeKind)
+                        ? `Ungroup ${getEntityBadgeMeta(contextMenu.nodeKind).label}s`
+                        : `Group all ${getEntityBadgeMeta(contextMenu.nodeKind).label}s`}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="context-menu-item"
                   onClick={() => hideAllOfKind(contextMenu.nodeKind)}
                 >
-                  <span>Hide all {contextMenu.nodeKind}s</span>
+                  <span>Hide all {getEntityBadgeMeta(contextMenu.nodeKind).label}s</span>
                 </button>
               </div>
             );

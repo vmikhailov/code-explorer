@@ -20,6 +20,7 @@ import {
   ChevronDownIcon,
   EyeIcon,
   EyeOffIcon,
+  FileTextIcon,
 } from '../../components/Icons';
 
 export interface DomainOrbitsPanelProps {
@@ -442,7 +443,7 @@ export const DomainOrbitsPanel: React.FC<DomainOrbitsPanelProps> = ({
           </>
         ) : (
           <div style={{ padding: '24px 16px', fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.5, textAlign: 'center' }}>
-            <div style={{ fontSize: '24px', marginBottom: '8px' }}>📑</div>
+            <div style={{ marginBottom: '8px', color: '#94a3b8' }}><FileTextIcon size={22} /></div>
             <div>
               Tier hierarchy and arrangement are active when a <strong>Concentric</strong> or <strong>Swimlanes</strong> layout algorithm is selected.
             </div>

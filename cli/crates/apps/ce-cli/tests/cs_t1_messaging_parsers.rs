@@ -241,6 +241,20 @@ public class UserCreatedNotificationHandler : INotificationHandler<UserCreatedEv
         pub_targets.iter().any(|n| n.contains("UserCreatedEvent")),
         "Expected PUBLISHES_TO for UserCreatedEvent, got: {pub_targets:?}"
     );
+
+    // MediatR is in-process CQRS: it must emit ZERO `Topic` nodes and represent commands/events
+    // strictly as L4 `Message` nodes.
+    let topics = query_strings(&store, "MATCH (t:Topic) RETURN t.name");
+    assert!(
+        topics.is_empty(),
+        "MediatR (in-process) must not emit any Topic nodes, got: {topics:?}"
+    );
+    let messages = query_strings(&store, "MATCH (m:Message) RETURN m.name");
+    assert!(
+        messages.iter().any(|n| n.contains("CreateUserCommand"))
+            && messages.iter().any(|n| n.contains("UserCreatedEvent")),
+        "MediatR must emit L4 Message nodes for CreateUserCommand and UserCreatedEvent, got: {messages:?}"
+    );
 }
 
 #[test]

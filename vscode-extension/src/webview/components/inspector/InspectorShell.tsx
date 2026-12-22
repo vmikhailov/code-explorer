@@ -1,6 +1,7 @@
 import React from 'react';
 import { getVsCodeApi } from '../../vscodeApi';
 import type { InspectorOverviewState } from './inspectorContext';
+import { FolderOpenIcon, Orbit3DIcon } from '../Icons';
 
 export interface InspectorTabDef {
   id: string;
@@ -156,7 +157,9 @@ export const InspectorOverviewCard: React.FC<{
   <div className="inspector-project-overview">
     <div className="inspector-project-card">
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ fontSize: 22 }}>{overview.icon || '📁'}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', color: '#94a3b8' }}>
+          {overview.icon ? overview.icon : <FolderOpenIcon size={20} />}
+        </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <h4
             style={{
@@ -266,7 +269,7 @@ export const InspectorEmptyState: React.FC = () => (
       gap: '12px',
     }}
   >
-    <div style={{ fontSize: '28px', opacity: 0.75 }}>🪐</div>
+    <div style={{ opacity: 0.75, color: '#94a3b8' }}><Orbit3DIcon size={28} /></div>
     <div style={{ fontSize: '13px', fontWeight: 600, color: '#e2e8f0' }}>
       Graph Inspector &amp; Settings
     </div>

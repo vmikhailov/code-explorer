@@ -160,6 +160,26 @@ pub fn apply_docker_uast_semantics<'a>(
                     if !img.is_empty() {
                         n = n.with_prop("image", img);
                     }
+                    if let Some(bargs) =
+                        ann_args(arena, *annotations, src, "docker:build").first()
+                    {
+                        let bctx = bargs.first().copied().unwrap_or("");
+                        let df = bargs.get(1).copied().unwrap_or("");
+                        if !bctx.is_empty() {
+                            n = n.with_prop("build_context", bctx);
+                        }
+                        if !df.is_empty() {
+                            n = n.with_prop("dockerfile", df);
+                        }
+                    }
+                    let env_hosts: Vec<&str> = ann_args(arena, *annotations, src, "docker:env_host")
+                        .into_iter()
+                        .filter_map(|args| args.first().copied())
+                        .filter(|h| !h.is_empty())
+                        .collect();
+                    if !env_hosts.is_empty() {
+                        n = n.with_prop("env_service_hosts", json!(env_hosts));
+                    }
                     if !ports.is_empty() {
                         n = n.with_prop("ports", json!(ports));
                     }

@@ -25,6 +25,9 @@ import {
   CrosshairIcon,
   FolderOpenIcon,
   PlusIcon,
+  CompassIcon,
+  BarChartIcon,
+  SearchIcon,
 } from './Icons';
 import { EntityNodeBadge, EntityCodeBadge } from '../domain/entityBadges';
 
@@ -89,6 +92,7 @@ export function DeclarativeInspector<
   const setIsEdgeInspectorCollapsed = props.onToggleEdgeCollapse || setLocalEdgeCollapsed;
 
   const [expandedConnEvidenceKey, setExpandedConnEvidenceKey] = useState<string | null>(null);
+  const [expandedEdgeBreakdownKeys, setExpandedEdgeBreakdownKeys] = useState<Record<string, boolean>>({});
   const [groupMemberFilter, setGroupMemberFilter] = useState('');
   const [navHistory, setNavHistory] = useState<TNode[]>([]);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -98,6 +102,11 @@ export function DeclarativeInspector<
   const [showCodeEvidence, setShowCodeEvidence] = useState(true);
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const selectedEdgeKey = (selectedEdge as { id?: string } | null)?.id ?? '';
+  useEffect(() => {
+    setExpandedEdgeBreakdownKeys({});
+  }, [selectedEdgeKey, selectedEdge]);
 
   useEffect(() => {
     setCopiedTitle(false);
@@ -779,19 +788,20 @@ export function DeclarativeInspector<
               overflowY: 'auto',
               flex: 1,
               minHeight: 0,
-              padding: '10px 12px',
+              padding: '8px 10px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 8,
+              gap: 4,
             }}
           >
             <div
               style={{
-                fontSize: '10.5px',
+                fontSize: '10px',
                 fontWeight: 700,
                 textTransform: 'uppercase',
                 letterSpacing: '0.05em',
                 color: '#94a3b8',
+                marginBottom: 2,
               }}
             >
               {titleText}
@@ -800,53 +810,109 @@ export function DeclarativeInspector<
               const isDirectCall = conn.category === 'service_call' && !conn.isTransitive;
               const isMsg = conn.category === 'messaging';
               const isDb = conn.category === 'database';
-              const tagColor = isDirectCall
-                ? '#34d399'
+              const isDeploy = conn.category === 'deployment';
+              const isLib = conn.category === 'library';
+              const tagPalette = isDirectCall
+                ? { fg: '#38bdf8', bg: 'rgba(56, 189, 248, 0.14)', border: 'rgba(56, 189, 248, 0.32)' }
+                : isLib
+                ? { fg: '#34d399', bg: 'rgba(52, 211, 153, 0.14)', border: 'rgba(52, 211, 153, 0.32)' }
                 : isMsg
-                ? '#fbbf24'
+                ? { fg: '#fbbf24', bg: 'rgba(251, 191, 36, 0.14)', border: 'rgba(251, 191, 36, 0.32)' }
                 : isDb
-                ? '#c084fc'
-                : '#34d399';
-              const tagLabel = isDirectCall ? 'RPC' : isMsg ? 'EVENT' : isDb ? 'DB' : conn.kind;
+                ? { fg: '#c084fc', bg: 'rgba(192, 132, 252, 0.14)', border: 'rgba(192, 132, 252, 0.32)' }
+                : isDeploy
+                ? { fg: '#a78bfa', bg: 'rgba(167, 139, 250, 0.14)', border: 'rgba(167, 139, 250, 0.34)' }
+                : { fg: '#38bdf8', bg: 'rgba(56, 189, 248, 0.14)', border: 'rgba(56, 189, 248, 0.32)' };
+              const tagLabel = isDirectCall ? 'RPC' : isLib ? 'LIB' : isMsg ? 'EVENT' : isDb ? 'DB' : isDeploy ? 'DEPLOYS' : conn.kind;
+              const isOverflowRow = conn.label.startsWith('+');
+              const edgeEndpoints = edge as { sourceName?: string; targetName?: string };
+              const hasConcreteEndpoints =
+                !isOverflowRow &&
+                Boolean(conn.sourceName || conn.targetName) &&
+                (conn.sourceName !== edgeEndpoints.sourceName || conn.targetName !== edgeEndpoints.targetName);
+              const showHeaderVerb =
+                hasConcreteEndpoints &&
+                Boolean(conn.label) &&
+                conn.label.toUpperCase() !== tagLabel.toUpperCase();
+              const canShowEvidence = !isOverflowRow && Boolean(conn.sourceId && conn.targetId);
+              const rowEvKey = `${selectedEdgeKey || 'edge'}:${idx}`;
+              const isEvExpanded =
+                expandedEdgeBreakdownKeys[rowEvKey] !== undefined
+                  ? expandedEdgeBreakdownKeys[rowEvKey]
+                  : items.length === 1;
+              const toggleRowEvidence = () => {
+                if (!canShowEvidence) return;
+                setExpandedEdgeBreakdownKeys((prev) => ({
+                  ...prev,
+                  [rowEvKey]: !(prev[rowEvKey] !== undefined ? prev[rowEvKey] : items.length === 1),
+                }));
+              };
 
               return (
                 <div
                   key={idx}
                   style={{
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    background: 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid rgba(255, 255, 255, 0.06)',
+                    padding: '5px 8px',
+                    borderRadius: 5,
+                    background: 'rgba(255, 255, 255, 0.025)',
+                    border: '1px solid rgba(255, 255, 255, 0.07)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 4,
+                    gap: 3,
+                    minWidth: 0,
+                    overflow: 'hidden',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      minWidth: 0,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
                       <span
                         style={{
-                          fontSize: '9.5px',
-                          fontWeight: 700,
-                          padding: '1px 6px',
-                          borderRadius: 4,
-                          background: tagColor,
-                          color: '#000',
+                          fontSize: '8.5px',
+                          fontWeight: 600,
+                          letterSpacing: '0.04em',
+                          padding: '0px 5px',
+                          lineHeight: '15px',
+                          borderRadius: 3,
+                          background: tagPalette.bg,
+                          color: tagPalette.fg,
+                          border: `1px solid ${tagPalette.border}`,
                           textTransform: 'uppercase',
                         }}
                       >
                         {tagLabel}
                       </span>
+                      {showHeaderVerb && (
+                        <span
+                          style={{
+                            fontSize: '9.5px',
+                            fontWeight: 500,
+                            letterSpacing: '0.03em',
+                            color: '#94a3b8',
+                            textTransform: 'uppercase',
+                          }}
+                        >
+                          {conn.label}
+                        </span>
+                      )}
                       {conn.isTransitive && (
                         <span
                           style={{
-                            fontSize: '8.5px',
-                            fontWeight: 700,
-                            padding: '1px 5px',
-                            borderRadius: 4,
-                            background: 'rgba(192, 132, 252, 0.25)',
+                            fontSize: '8px',
+                            fontWeight: 600,
+                            padding: '0px 4px',
+                            lineHeight: '14px',
+                            borderRadius: 3,
+                            background: 'rgba(192, 132, 252, 0.16)',
                             color: '#c084fc',
-                            border: '1px solid rgba(192, 132, 252, 0.4)',
+                            border: '1px solid rgba(192, 132, 252, 0.34)',
                             textTransform: 'uppercase',
                           }}
                         >
@@ -856,13 +922,14 @@ export function DeclarativeInspector<
                       {conn.isInferred && (
                         <span
                           style={{
-                            fontSize: '8.5px',
-                            fontWeight: 700,
-                            padding: '1px 5px',
-                            borderRadius: 4,
-                            background: 'rgba(56, 189, 248, 0.2)',
+                            fontSize: '8px',
+                            fontWeight: 600,
+                            padding: '0px 4px',
+                            lineHeight: '14px',
+                            borderRadius: 3,
+                            background: 'rgba(56, 189, 248, 0.16)',
                             color: '#38bdf8',
-                            border: '1px solid rgba(56, 189, 248, 0.4)',
+                            border: '1px solid rgba(56, 189, 248, 0.34)',
                             textTransform: 'uppercase',
                           }}
                         >
@@ -870,56 +937,97 @@ export function DeclarativeInspector<
                         </span>
                       )}
                     </div>
-                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                      {conn.count} {conn.count === 1 ? 'call' : 'calls'}
-                    </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <span
+                        title={`${conn.count} ${conn.count === 1 ? 'call' : 'calls'}`}
+                        style={{ fontSize: '10px', color: '#64748b', whiteSpace: 'nowrap' }}
+                      >
+                        {conn.count}×
+                      </span>
+                      {canShowEvidence && (
+                        <button
+                          type="button"
+                          className={`inspector-evidence-chip-toggle ${isEvExpanded ? 'is-open' : ''}`}
+                          onClick={toggleRowEvidence}
+                          title={isEvExpanded ? 'Hide code evidence' : 'Show code evidence'}
+                        >
+                          {isEvExpanded ? <ChevronDownIcon size={10} /> : <ChevronRightIcon size={10} />}
+                          <span>Evidence</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  {(() => {
-                    const isOverflowRow = conn.label.startsWith('+');
-                    const edgeEndpoints = edge as { sourceName?: string; targetName?: string };
-                    const hasConcreteEndpoints =
-                      !isOverflowRow &&
-                      Boolean(conn.sourceName || conn.targetName) &&
-                      (conn.sourceName !== edgeEndpoints.sourceName || conn.targetName !== edgeEndpoints.targetName);
-                    if (hasConcreteEndpoints) {
-                      return (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                          <div
+                  {hasConcreteEndpoints ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'baseline',
+                        columnGap: 5,
+                        rowGap: 1,
+                        fontSize: '11px',
+                        lineHeight: 1.3,
+                        minWidth: 0,
+                      }}
+                    >
+                      {conn.sourceName && (
+                        <span
+                          title={conn.sourceName}
+                          style={{
+                            fontWeight: 500,
+                            color: '#e2e8f0',
+                            overflowWrap: 'anywhere',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {conn.sourceName}
+                        </span>
+                      )}
+                      {conn.targetName && (
+                        <>
+                          <span style={{ color: '#64748b', flexShrink: 0 }}>→</span>
+                          <span
+                            title={conn.targetName}
                             style={{
-                              fontSize: '12px',
-                              fontWeight: 600,
-                              color: '#f1f5f9',
+                              color: tagPalette.fg,
+                              fontWeight: 500,
+                              overflowWrap: 'anywhere',
                               wordBreak: 'break-word',
                             }}
                           >
-                            <span>{conn.sourceName}</span>
-                            <span style={{ color: '#64748b', margin: '0 5px' }}>→</span>
-                            <span style={{ color: tagColor }}>{conn.targetName}</span>
-                          </div>
-                          {conn.label && (
-                            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
-                              {conn.label}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    }
-                    return (
-                      <div style={{ fontSize: '12px', fontWeight: 500, color: '#f1f5f9' }}>{conn.label}</div>
-                    );
-                  })()}
-                  {conn.viaNames && conn.viaNames.length > 0 && (
-                    <div style={{ fontSize: '10px', color: '#64748b' }}>Via: {conn.viaNames.join(' ➔ ')}</div>
+                            {conn.targetName}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 500,
+                        lineHeight: 1.3,
+                        color: '#e2e8f0',
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      {conn.label}
+                    </div>
                   )}
-                  {!conn.label.startsWith('+') && conn.sourceId && conn.targetId && (
+                  {conn.viaNames && conn.viaNames.length > 0 && (
+                    <div style={{ fontSize: '9.5px', color: '#64748b', overflowWrap: 'anywhere', lineHeight: 1.25 }}>
+                      Via: {conn.viaNames.join(' → ')}
+                    </div>
+                  )}
+                  {canShowEvidence && isEvExpanded && (
                     <EdgeEvidenceSection
-                      sourceIds={[conn.sourceId]}
-                      targetIds={[conn.targetId]}
+                      sourceIds={[conn.sourceId!]}
+                      targetIds={[conn.targetId!]}
                       edgeKind={conn.category}
                       onOpenFile={onOpenFile}
-                      defaultExpanded={items.length === 1}
-                      lazy={items.length > 1}
+                      defaultExpanded={true}
+                      lazy={false}
                       compact
+                      headless
                     />
                   )}
                 </div>
@@ -1286,7 +1394,7 @@ export function DeclarativeInspector<
                       checked={showTierReason}
                       onChange={(e) => setShowTierReason(e.target.checked)}
                     />
-                    <span>🧭 Show Tier Explainability</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><CompassIcon size={12} /><span>Show Tier Explainability</span></span>
                   </label>
                   <label className={`domain-hud-checkbox-label ${showKpiMetrics ? 'is-active' : ''}`} style={{ fontSize: '11px' }}>
                     <input
@@ -1295,7 +1403,7 @@ export function DeclarativeInspector<
                       checked={showKpiMetrics}
                       onChange={(e) => setShowKpiMetrics(e.target.checked)}
                     />
-                    <span>📊 Show KPI Summary Cards</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><BarChartIcon size={12} /><span>Show KPI Summary Cards</span></span>
                   </label>
                   <label className={`domain-hud-checkbox-label ${showCodeEvidence ? 'is-active' : ''}`} style={{ fontSize: '11px' }}>
                     <input
@@ -1304,7 +1412,7 @@ export function DeclarativeInspector<
                       checked={showCodeEvidence}
                       onChange={(e) => setShowCodeEvidence(e.target.checked)}
                     />
-                    <span>🔍 Show Source Code Evidence</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><SearchIcon size={12} /><span>Show Source Code Evidence</span></span>
                   </label>
                   <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
                     <button

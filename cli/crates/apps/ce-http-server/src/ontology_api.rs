@@ -82,13 +82,14 @@ pub fn build_ontology_layers_dto(ctx: &ServerContext) -> Value {
                 .ok()
                 .map(|tax| tax.node_kinds.into_iter().map(|nk| (nk.kind, nk.count)).collect())
                 .unwrap_or_default();
-            // Exclude internal `mediatr` / `in-memory` / `is_internal='true'` topics to match C# `GetMetadataAsync`.
+            // Exclude in-process / internal topics using the canonical ontology broker list.
             if let Ok(res) = s.execute_sql(
                 &format!(
                     "SELECT count(*) FROM nodes WHERE kind = {} \
-                     AND coalesce(json_extract(properties, '$.is_internal'), 'false') <> 'true' \
-                     AND coalesce(json_extract(properties, '$.broker_type'), '') NOT IN ('mediatr', 'in-memory');",
-                    NodeKind::Topic.id()
+                     AND coalesce(json_extract(properties, '$.is_internal'), 'false') NOT IN ('true', '1', 1) \
+                     AND coalesce(json_extract(properties, '$.broker_type'), '') NOT IN ({});",
+                    NodeKind::Topic.id(),
+                    ce_ontology::BrokerKind::IN_PROCESS_SQL_IN,
                 ),
                 &BTreeMap::new(),
             ) && let Some(cnt) = res.rows.first().and_then(|r| r.first()).and_then(Value::as_u64)

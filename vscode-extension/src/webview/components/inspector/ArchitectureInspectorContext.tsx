@@ -76,6 +76,9 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
     minOrbitNodeDistance,
     autoRelayoutOnFilter,
     hideSingleConnectionDbs,
+    muteFoundationLibEdges,
+    hidePrivateLibs,
+    hideFoundationLibs,
     hideIsolatedNodes,
     showTransitiveEdges,
     counts,
@@ -273,11 +276,15 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
         {currentTab === 'visibility' && (
           <DomainVisibilityPanel
             nodeDetailMap={nodeDetailMap}
+            rawEdges={rawEdges}
             echelonMap={echelonMap}
             hiddenNodeIds={hiddenNodeIds}
             hiddenTypes={hiddenTypes}
             hiddenOrbitTiers={hiddenOrbitTiers}
             hideSingleConnectionDbs={hideSingleConnectionDbs}
+            muteFoundationLibEdges={muteFoundationLibEdges}
+            hidePrivateLibs={hidePrivateLibs}
+            hideFoundationLibs={hideFoundationLibs}
             hideIsolatedNodes={hideIsolatedNodes}
             showTransitiveEdges={showTransitiveEdges}
             counts={counts}
@@ -285,6 +292,9 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             onRestoreAll={() => dispatch({ type: 'RESTORE_ALL_HIDDEN' })}
             onToggleType={(kind) => dispatch({ type: 'TOGGLE_TYPE_VISIBILITY', kind })}
             onToggleSingleConnectionDbs={() => dispatch({ type: 'TOGGLE_SINGLE_CONN_DBS' })}
+            onToggleMuteFoundationLibEdges={() => dispatch({ type: 'TOGGLE_MUTE_FOUNDATION_LIBS' })}
+            onTogglePrivateLibs={() => dispatch({ type: 'TOGGLE_PRIVATE_LIBS' })}
+            onToggleFoundationLibs={() => dispatch({ type: 'TOGGLE_FOUNDATION_LIBS' })}
             onToggleIsolatedNodes={() => dispatch({ type: 'TOGGLE_ISOLATED_NODES' })}
             onToggleTransitiveEdges={() => dispatch({ type: 'TOGGLE_TRANSITIVE_EDGES' })}
             isCollapsed={false}
@@ -292,14 +302,20 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             groupedTypes={groupedTypes}
             onToggleTypeGrouping={(kind) => dispatch({ type: 'TOGGLE_TYPE_GROUPING', kind })}
             customGroups={customGroups}
-            onCreateCustomGroup={(name, nodeIds) =>
-              dispatch({ type: 'CREATE_CUSTOM_GROUP', name, nodeIds })
+            onCreateCustomGroup={(name, nodeIds, rule) =>
+              dispatch({ type: 'CREATE_CUSTOM_GROUP', name, nodeIds, rule })
+            }
+            onCreateCustomGroups={(groups) =>
+              dispatch({ type: 'CREATE_CUSTOM_GROUPS', groups })
             }
             onToggleCustomGroupCollapse={(groupId) =>
               dispatch({ type: 'TOGGLE_CUSTOM_GROUP_COLLAPSE', groupId })
             }
             onDeleteCustomGroup={(groupId) =>
               dispatch({ type: 'DELETE_CUSTOM_GROUP', groupId })
+            }
+            onDeleteCustomGroupBatch={(batchId) =>
+              dispatch({ type: 'DELETE_CUSTOM_GROUP_BATCH', batchId })
             }
             onSelectGroupNode={(groupId) => dispatch({ type: 'SELECT_NODE_BY_ID', id: groupId })}
             customPresetsSlot={customPresetsSlot}
@@ -322,6 +338,8 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             nodeSizingMode={nodeSizingMode}
             edgeCurveMode={edgeCurveMode}
             edgeLabelsOnHover={edgeLabelsOnHover}
+            labelScale={state.labelScale ?? 1.0}
+            nodeLabelMode={state.nodeLabelMode ?? 'show'}
             curveFactor={curveFactor}
             wheelSensitivity={wheelSensitivity}
             onSetNodeContentMode={(mode) => dispatch({ type: 'SET_NODE_CONTENT_MODE', mode })}
@@ -329,6 +347,12 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             onSetEdgeCurveMode={(mode) => dispatch({ type: 'SET_EDGE_CURVE_MODE', mode })}
             onSetEdgeLabelsOnHover={(onHover) =>
               dispatch({ type: 'SET_EDGE_LABELS_ON_HOVER', onHover })
+            }
+            onSetLabelScale={(labelScale) =>
+              dispatch({ type: 'SET_LABEL_SCALE', labelScale })
+            }
+            onSetNodeLabelMode={(mode) =>
+              dispatch({ type: 'SET_NODE_LABEL_MODE', mode })
             }
             onSetCurveFactor={(factor) =>
               dispatch({ type: 'SET_CURVE_FACTOR', curveFactor: factor })

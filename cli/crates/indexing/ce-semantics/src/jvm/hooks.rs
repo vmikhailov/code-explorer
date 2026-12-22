@@ -1293,23 +1293,28 @@ pub fn apply_java_uast_semantics<'a>(
                                         &api_id,
                                         RelationshipKind::UsesApi,
                                     ));
-                                    let db_id = ids::database_id("cache", &cache_name);
-                                    if seen_nodes.insert(db_id.clone()) {
+                                    let cache_id = format!("cache:{}", cache_name.to_ascii_lowercase());
+                                    let cache_rel = match simple {
+                                        "CachePut" => RelationshipKind::WritesCache,
+                                        "CacheEvict" => RelationshipKind::InvalidatesCache,
+                                        _ => RelationshipKind::ReadsCache,
+                                    };
+                                    if seen_nodes.insert(cache_id.clone()) {
                                         out.parsed.add_node(
                                             ExtractedNode::new(
-                                                &db_id,
-                                                NodeKind::Database,
+                                                &cache_id,
+                                                NodeKind::Cache,
                                                 cache_name.as_str(),
                                             )
                                             .with_path(ctx.file_path)
                                             .with_file_path(ctx.file_path)
-                                            .with_prop("engine", "cache"),
+                                            .with_prop("engine", "memory"),
                                         );
                                     }
                                     out.parsed.add_edge(ExtractedEdge::new(
                                         &fn_id,
-                                        &db_id,
-                                        RelationshipKind::UsesDb,
+                                        &cache_id,
+                                        cache_rel,
                                     ));
                                 }
                                 _ => {}

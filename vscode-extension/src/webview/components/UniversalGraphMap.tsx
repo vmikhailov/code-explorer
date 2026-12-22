@@ -20,6 +20,17 @@ import {
   DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
 } from '../layout/orbitConfig';
 import { computeConcentricEquispacedLayout } from '../layout/concentricEquispacedLayout';
+import {
+  computeConcentricGravityLayout,
+  computeConcentricOnionLayout,
+  computeConcentricCentralityLayout,
+  computeConcentricBackboneLayout,
+} from '../layout/concentricExperimentalLayouts';
+import {
+  CONCENTRIC_ALGORITHM_OPTIONS,
+  isSelfLayeredConcentric,
+} from '../layout/layoutCatalog';
+import { LayoutSelectorPair } from './LayoutSelectorPair';
 import { computeConcentricBarycentricLayout } from '../layout/projectMapLayout';
 import { computeConcentricPolarForceLayout } from '../layout/concentricPolarForceLayout';
 import { computeSwimlanesLayout, SwimlaneGuide, TierDefinition } from '../layout/swimlanesLayout';
@@ -28,7 +39,16 @@ import {
   DomainMermaidHandle,
   MermaidDirection,
 } from '../domain/components/DomainMermaidView';
-import { CopyIcon, CheckIcon } from './Icons';
+import {
+  CopyIcon,
+  CheckIcon,
+  MaximizeFitIcon,
+  RefreshCwIcon,
+  GroupGridIcon,
+  ArrowDownIcon,
+  ArrowRightIcon,
+  CodeBracesIcon,
+} from './Icons';
 import { UniversalGraph3DCanvas } from './UniversalGraph3DCanvas';
 import { getVsCodeApi } from '../vscodeApi';
 import {
@@ -37,8 +57,11 @@ import {
   ConnectionDetailItem,
   EntityKind,
   CustomNodeGroup,
+  CustomNodeGroupInput,
+  SmartGroupRule,
   NodeContentMode,
   NodeSizingMode,
+  NodeLabelMode,
   EdgeCurveMode,
   DomainLayoutName,
   GraphCyNodeDefinition,
@@ -46,12 +69,14 @@ import {
 } from '../domain/types';
 import { getNodeBadgeSvgDataUri, getEntityBadgeMeta, resolveEntityKind } from '../domain/entityBadges';
 import { matchesSearchTokens } from '../domain/searchUtils';
+import { resolveGroupMemberIds } from '../domain/smartGrouping';
 import {
   OrbitLegendItem,
   GROUP_NODE_SIZE,
   buildAllOrbitLegendItems,
   applyEdgeCurveMode,
   applyEdgeLabelVisibility,
+  applyNodeLabelMode,
 } from './DomainArchitectureView';
 import { RawEdgeInfo } from '../domain/inspectorSchema';
 import {
@@ -165,15 +190,15 @@ export interface UniversalGraphMapProps {
 }
 
 const DEFAULT_ALLOWED_LAYOUTS: Array<{ id: DomainLayoutName; label: string }> = [
-  { id: 'concentric', label: '🎯 Concentric (Chord Min)' },
-  { id: 'concentric-equispaced', label: '⭕ Concentric (Equispaced)' },
-  { id: 'concentric-barycentric', label: '🧭 Concentric (Barycentric)' },
-  { id: 'concentric-polar-force', label: '🧲 Concentric (Polar Force)' },
-  { id: 'orbital-3d', label: '🪐 3D Orbital Constellation' },
-  { id: 'swimlanes', label: '🏊 Architectural Swimlanes' },
-  { id: 'mermaid', label: '🧜‍♀️ Mermaid Flowchart' },
-  { id: 'cose', label: '🌐 Force-Directed (CoSE)' },
-  { id: 'dagre', label: '📐 Hierarchical (Dagre)' },
+  ...CONCENTRIC_ALGORITHM_OPTIONS.filter((o) => o.id !== 'concentric-sectors').map((o) => ({
+    id: o.id,
+    label: o.label,
+  })),
+  { id: 'orbital-3d', label: '3D Orbital' },
+  { id: 'swimlanes', label: 'Swimlanes' },
+  { id: 'dagre', label: 'Dagre (Hierarchy)' },
+  { id: 'cose', label: 'CoSE (Force-Directed)' },
+  { id: 'mermaid', label: 'Mermaid' },
 ];
 
 const DEFAULT_SEVEN_TIER_ORBIT_CONFIG: OrbitConfig = {
@@ -214,26 +239,24 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'background-clip': 'node',
       'background-width': '100%',
       'background-height': '100%',
-      'border-width': 3,
+      'border-width': 1.5,
       'border-color': 'data(borderColor)',
-      'border-opacity': 0.9,
+      'border-opacity': 0.65,
       'label': 'data(displayLabel)',
-      'color': '#f8fafc',
-      'font-size': '10.5px',
-      'font-weight': 600,
+      'color': '#e2e8f0',
+      'font-size': '16px',
+      'font-weight': 400,
       'font-family': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       'text-valign': 'bottom',
       'text-halign': 'center',
       'text-margin-y': 7,
       'text-wrap': 'wrap',
-      'text-max-width': '130px',
-      'text-background-color': '#090d16',
-      'text-background-opacity': 0.92,
+      'text-max-width': '195px',
+      'text-background-color': '#0d1320',
+      'text-background-opacity': 0.8,
       'text-background-padding': '3px',
       'text-background-shape': 'roundrectangle',
-      'text-border-color': 'rgba(255, 255, 255, 0.14)',
-      'text-border-width': 1,
-      'text-border-opacity': 0.6,
+      'text-border-width': 0,
       'transition-property': 'background-color, border-color, width, height, opacity',
       'transition-duration': 0.2,
     },
@@ -250,14 +273,13 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     style: {
       'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 68) * (2 / Math.sqrt(3))),
       'height': 'data(size)',
-      'border-width': 4.5,
-      'border-style': 'double',
-      'border-color': '#cbd5e1',
-      'border-opacity': 0.92,
+      'border-width': 1.8,
+      'border-style': 'solid',
+      'border-color': 'rgba(255, 255, 255, 0.3)',
+      'border-opacity': 0.85,
       'underlay-opacity': 0,
-      'font-weight': 700,
-      'text-border-color': 'rgba(165, 180, 252, 0.45)',
-      'text-border-width': 1.2,
+      'font-weight': 500,
+      'text-border-width': 0,
     },
   },
   {
@@ -288,6 +310,25 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     },
   },
   {
+    selector: 'node.label-hidden',
+    style: {
+      'text-opacity': 0,
+    },
+  },
+  {
+    selector: 'node.label-hover-only',
+    style: {
+      'text-opacity': 0,
+    },
+  },
+  {
+    selector: 'node.label-hover-only.hovered, node.label-hover-only:selected',
+    style: {
+      'text-opacity': 1,
+      'z-index': 999,
+    },
+  },
+  {
     selector: 'edge',
     style: {
       'width': 1.5,
@@ -297,17 +338,15 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'arrow-scale': 1.5,
       'curve-style': 'bezier',
       'label': 'data(label)',
-      'font-size': '8.5px',
-      'font-weight': 'bold',
+      'font-size': '13px',
+      'font-weight': 500,
       'color': '#e2e8f0',
       'text-rotation': 'autorotate',
-      'text-background-color': '#090d16',
-      'text-background-opacity': 0.94,
-      'text-background-padding': '3px',
+      'text-background-color': '#0d1320',
+      'text-background-opacity': 0.92,
+      'text-background-padding': '2.5px',
       'text-background-shape': 'roundrectangle',
-      'text-border-color': 'rgba(255, 255, 255, 0.1)',
-      'text-border-width': 1,
-      'text-border-opacity': 0.7,
+      'text-border-width': 0,
       'opacity': 0.8,
     },
   },
@@ -510,8 +549,8 @@ export function parseUniversalGraph(
       groupType: isServerGroup ? 'category' : undefined,
       groupKind: isServerGroup ? kind : undefined,
       displayTag: p.sub_kind || badgeMeta.code,
-      bgColor: p.color || p.bgColor || badgeMeta.bgColor,
-      borderColor: p.borderColor || badgeMeta.borderColor,
+      bgColor: badgeMeta.kind === 'Unknown' ? p.color || p.bgColor || badgeMeta.bgColor : badgeMeta.bgColor,
+      borderColor: badgeMeta.kind === 'Unknown' ? p.borderColor || badgeMeta.borderColor : badgeMeta.borderColor,
       primaryFilePath,
       primaryLineStart,
       properties: p,
@@ -656,13 +695,31 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
   const synthesizedGroupNodes: SelectedNodeDetail[] = [];
   const synthesizedGroupCyNodes: GraphCyNodeDefinition[] = [];
 
-  // 1. Custom Groups (precedence over category collapse)
+  // 1. Custom & Smart Groups (precedence over category collapse)
+  const candidateDetails: SelectedNodeDetail[] = [];
+  for (const id of candidateNodeIds) {
+    const d = parsedGraph.detailMap.get(id);
+    if (d) candidateDetails.push(d);
+  }
+
   for (const group of customGroups) {
     if (!group.collapsed) continue;
-    const memberIds = group.nodeIds.filter((id) => candidateNodeIds.has(id));
+    const resolvedIds = resolveGroupMemberIds(
+      group,
+      candidateDetails,
+      activeRawEdges,
+      parsedGraph.echelonMap
+    );
+    const memberIds = resolvedIds.filter((id) => candidateNodeIds.has(id) && !nodeToGroupId.has(id));
     if (memberIds.length < 1) continue;
 
     const groupId = `group:custom:${group.id}`;
+    if (hiddenNodeIds.has(groupId)) {
+      for (const mId of memberIds) {
+        candidateNodeIds.delete(mId);
+      }
+      continue;
+    }
     for (const mId of memberIds) {
       nodeToGroupId.set(mId, groupId);
     }
@@ -878,7 +935,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     originalSourceName: string;
     originalTargetId: string;
     originalTargetName: string;
-    category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+    category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
     label: string;
     count: number;
     kind?: string;
@@ -1450,12 +1507,24 @@ const UniversalGraphGroupingOverlays: React.FC<UniversalGraphGroupingOverlaysPro
               >
                 <span>Hide Downstream</span>
               </button>
+              {!isGroupNode && (
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  onClick={() => {
+                    toggleTypeGrouping(contextMenu.nodeKind);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Group all {getEntityBadgeMeta(contextMenu.nodeKind).label}s</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="context-menu-item"
                 onClick={() => hideAllOfKind(contextMenu.nodeKind)}
               >
-                <span>Hide all {contextMenu.nodeKind}s</span>
+                <span>Hide all {getEntityBadgeMeta(contextMenu.nodeKind).label}s</span>
               </button>
             </div>
           );
@@ -1568,7 +1637,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const [airFactor, setAirFactor] = useState<number>(() => {
     const v = parseFloat(readStored('air_v2', '1.0'));
-    return Number.isFinite(v) && v >= 0.55 && v <= 1.8 ? v : 1.0;
+    return Number.isFinite(v) && v >= 0.1 && v <= 3.0 ? v : 1.0;
   });
 
   const [orbitGapFactor, setOrbitGapFactor] = useState<number>(() => {
@@ -1706,16 +1775,36 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     });
   }, []);
 
-  const createCustomGroup = useCallback((name: string, nodeIds: string[]) => {
+  const createCustomGroup = useCallback((name: string, nodeIds: string[], rule?: SmartGroupRule) => {
     const uniqueIds = Array.from(new Set(nodeIds));
-    if (uniqueIds.length === 0) return;
+    if (uniqueIds.length === 0 && !rule) return;
     const newGroup: CustomNodeGroup = {
       id: 'cg_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 6),
       name: name.trim() || `Group (${uniqueIds.length})`,
       nodeIds: uniqueIds,
       collapsed: true,
+      ...(rule ? { rule } : {}),
     };
     setCustomGroups((prev) => [...prev, newGroup]);
+    setMultiSelectedNodeIds(new Set());
+  }, []);
+
+  const createCustomGroups = useCallback((inputs: CustomNodeGroupInput[]) => {
+    if (!inputs || inputs.length === 0) return;
+    const ts = Date.now().toString(36);
+    const created: CustomNodeGroup[] = inputs
+      .filter((item) => item.nodeIds.length > 0 || Boolean(item.rule))
+      .map((item, idx) => ({
+        id: `cg_${ts}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+        name: item.name.trim() || `Group (${item.nodeIds.length})`,
+        nodeIds: Array.from(new Set(item.nodeIds)),
+        collapsed: true,
+        ...(item.rule ? { rule: item.rule } : {}),
+        ...(item.batchId ? { batchId: item.batchId } : {}),
+        ...(item.batchLabel ? { batchLabel: item.batchLabel } : {}),
+      }));
+    if (created.length === 0) return;
+    setCustomGroups((prev) => [...prev, ...created]);
     setMultiSelectedNodeIds(new Set());
   }, []);
 
@@ -1727,6 +1816,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const deleteCustomGroup = useCallback((groupId: string) => {
     setCustomGroups((prev) => prev.filter((g) => g.id !== groupId));
+  }, []);
+
+  const deleteCustomGroupBatch = useCallback((batchId: string) => {
+    setCustomGroups((prev) => prev.filter((g) => g.batchId !== batchId));
   }, []);
 
   const removeNodeFromCustomGroup = useCallback((groupId: string, nodeId: string) => {
@@ -1767,7 +1860,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const [nodeContentMode, setNodeContentMode] = useState<NodeContentMode>(() => {
     const v = readStored('nodeContentMode', defaultNodeContentMode);
-    return v === 'icon' || v === 'icon-code' || v === 'metric' ? v : defaultNodeContentMode;
+    return v === 'icon' || v === 'code' || v === 'icon-code' || v === 'metric' ? v : defaultNodeContentMode;
   });
 
   const [nodeSizingMode, setNodeSizingMode] = useState<NodeSizingMode>(() => {
@@ -1790,8 +1883,19 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   });
 
   const [fontSize, setFontSize] = useState<number>(() => {
-    const v = parseInt(readStored('fontSize', '10'), 10);
-    return Number.isFinite(v) && v >= 7 && v <= 24 ? v : 10;
+    const v = parseInt(readStored('fontSize', '15'), 10);
+    return Number.isFinite(v) && v >= 7 && v <= 36 ? v : 15;
+  });
+
+  const [labelScale, setLabelScale] = useState<number>(() => {
+    const v = parseFloat(readStored('labelScale', '1.0'));
+    return Number.isFinite(v) && v >= 0.5 && v <= 1.8 ? v : 1.0;
+  });
+
+  const [nodeLabelMode, setNodeLabelMode] = useState<NodeLabelMode>(() => {
+    const saved = readStored('nodeLabelMode', '');
+    if (saved === 'show' || saved === 'hover' || saved === 'hide') return saved;
+    return readStored('showNodeLabels', 'true') === 'false' ? 'hide' : 'show';
   });
 
   const [curveFactor, setCurveFactor] = useState<number>(() => {
@@ -1869,12 +1973,34 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     [parsedGraph.outAdj]
   );
 
-  const hideNode = useCallback((nodeId: string) => {
-    setHiddenNodeIds((prev) => new Set(prev).add(nodeId));
-    setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
-    setContextMenu(null);
-    cyRef.current?.elements().removeClass(CLS_HIGHLIGHTED_DIMMED);
-  }, []);
+  const hideNode = useCallback(
+    (nodeId: string) => {
+      const groupDetail = effectiveDetailMapRef.current.get(nodeId);
+      const isClientGroup =
+        nodeId.startsWith(CUSTOM_GROUP_PREFIX) || nodeId.startsWith(KIND_GROUP_PREFIX);
+      let idsToHide: string[] = [nodeId];
+      if (isClientGroup) {
+        if (groupDetail?.memberIds && groupDetail.memberIds.length > 0) {
+          idsToHide = groupDetail.memberIds;
+        } else if (nodeId.startsWith(CUSTOM_GROUP_PREFIX)) {
+          const cgId = nodeId.slice(CUSTOM_GROUP_PREFIX.length);
+          const cg = customGroups.find((g) => g.id === cgId);
+          if (cg && cg.nodeIds.length > 0) {
+            idsToHide = cg.nodeIds;
+          }
+        }
+      }
+      setHiddenNodeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idsToHide) next.add(id);
+        return next;
+      });
+      setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
+      setContextMenu(null);
+      cyRef.current?.elements().removeClass(CLS_HIGHLIGHTED_DIMMED);
+    },
+    [customGroups]
+  );
 
   const hideDownstreamNodes = useCallback(
     (rootNodeId: string) => {
@@ -2058,10 +2184,31 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const handleFontSizeChange = useCallback(
     (size: number) => {
-      const clamped = Math.max(7, Math.min(24, Math.round(size)));
+      const clamped = Math.max(7, Math.min(36, Math.round(size)));
       setFontSize(clamped);
       writeStored('fontSize', String(clamped));
-      cyRef.current?.nodes().style('font-size', `${clamped}px`);
+      const eff = Math.max(8, Math.round(clamped * labelScale));
+      cyRef.current?.nodes().style('font-size', `${eff}px`).style('text-max-width', `${Math.max(130, Math.round(eff * 12))}px`);
+    },
+    [writeStored, labelScale]
+  );
+
+  const handleLabelScaleChange = useCallback(
+    (scale: number) => {
+      const clamped = Math.max(0.5, Math.min(1.8, Math.round(scale * 20) / 20));
+      setLabelScale(clamped);
+      writeStored('labelScale', String(clamped));
+      const eff = Math.max(8, Math.round(fontSize * clamped));
+      cyRef.current?.nodes().style('font-size', `${eff}px`).style('text-max-width', `${Math.max(130, Math.round(eff * 12))}px`);
+    },
+    [writeStored, fontSize]
+  );
+
+  const handleNodeLabelModeChange = useCallback(
+    (mode: NodeLabelMode) => {
+      setNodeLabelMode(mode);
+      writeStored('nodeLabelMode', mode);
+      applyNodeLabelMode(cyRef.current, mode);
     },
     [writeStored]
   );
@@ -2157,6 +2304,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       edgeLabelsOnHover,
       baseIconSize,
       fontSize,
+      labelScale,
+      nodeLabelMode,
       curveFactor,
       wheelSensitivity,
       inspectorOverview,
@@ -2197,6 +2346,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     edgeLabelsOnHover,
     baseIconSize,
     fontSize,
+    labelScale,
+    nodeLabelMode,
     curveFactor,
     wheelSensitivity,
     inspectorOverviewSlot,
@@ -2232,12 +2383,16 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     handleEdgeLabelsOnHoverChange,
     handleBaseIconSizeChange,
     handleFontSizeChange,
+    handleLabelScaleChange,
+    handleNodeLabelModeChange,
     handleCurveFactorChange,
     handleWheelSensitivityChange,
     toggleTypeGrouping,
     createCustomGroup,
+    createCustomGroups,
     toggleCustomGroupCollapse,
     deleteCustomGroup,
+    deleteCustomGroupBatch,
     removeNodeFromCustomGroup,
     writeStored,
   });
@@ -2259,12 +2414,16 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     handleEdgeLabelsOnHoverChange,
     handleBaseIconSizeChange,
     handleFontSizeChange,
+    handleLabelScaleChange,
+    handleNodeLabelModeChange,
     handleCurveFactorChange,
     handleWheelSensitivityChange,
     toggleTypeGrouping,
     createCustomGroup,
+    createCustomGroups,
     toggleCustomGroupCollapse,
     deleteCustomGroup,
+    deleteCustomGroupBatch,
     removeNodeFromCustomGroup,
     writeStored,
   };
@@ -2374,7 +2533,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           break;
         case 'CREATE_CUSTOM_GROUP':
           if (Array.isArray(act.nodeIds)) {
-            ctx.createCustomGroup(act.name || '', act.nodeIds);
+            ctx.createCustomGroup(act.name || '', act.nodeIds, act.rule);
+          }
+          break;
+        case 'CREATE_CUSTOM_GROUPS':
+          if (Array.isArray(act.groups)) {
+            ctx.createCustomGroups(act.groups);
           }
           break;
         case 'TOGGLE_CUSTOM_GROUP_COLLAPSE':
@@ -2388,6 +2552,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
             if (selectedNodeId === `group:custom:${act.groupId}`) {
               setSelectedNodeId(null);
             }
+          }
+          break;
+        case 'DELETE_CUSTOM_GROUP_BATCH':
+          if (act.batchId) {
+            ctx.deleteCustomGroupBatch(act.batchId);
+            setSelectedNodeId(null);
           }
           break;
         case 'UNGROUP_NODE': {
@@ -2460,7 +2630,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           break;
         case 'SET_SPACING':
           if (typeof act.spacingFactor === 'number') {
-            const cAir = Math.max(0.55, Math.min(1.8, Math.round(act.spacingFactor * 20) / 20));
+            const cAir = Math.max(0.1, Math.min(3.0, Math.round(act.spacingFactor * 20) / 20));
             setAirFactor(cAir);
             ctx.writeStored('air_v2', cAir.toFixed(2));
             ctx.handleSpacingChange(cAir);
@@ -2468,7 +2638,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           break;
         case 'SET_DENSITY_PRESET':
           if (typeof act.air === 'number' && typeof act.orbitGap === 'number') {
-            const cAir = Math.max(0.55, Math.min(1.8, Math.round(act.air * 20) / 20));
+            const cAir = Math.max(0.1, Math.min(3.0, Math.round(act.air * 20) / 20));
             const cGap = Math.max(0.6, Math.min(2.0, Math.round(act.orbitGap * 20) / 20));
             setAirFactor(cAir);
             setOrbitGapFactor(cGap);
@@ -2511,6 +2681,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         case 'SET_FONT_SIZE':
           if (typeof act.fontSize === 'number') ctx.handleFontSizeChange(act.fontSize);
           break;
+        case 'SET_LABEL_SCALE':
+          if (typeof act.labelScale === 'number') ctx.handleLabelScaleChange(act.labelScale);
+          break;
+        case 'SET_NODE_LABEL_MODE':
+          if (act.mode) ctx.handleNodeLabelModeChange(act.mode);
+          break;
         case 'SET_CURVE_FACTOR':
           if (typeof act.curveFactor === 'number') ctx.handleCurveFactorChange(act.curveFactor);
           break;
@@ -2547,6 +2723,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
     const cy = cytoscape({
       container: containerRef.current,
+      pixelRatio: Math.max(window.devicePixelRatio || 1, 2),
       boxSelectionEnabled: false,
       autounselectify: false,
       minZoom: 0.08,
@@ -2707,10 +2884,14 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       if (visibleNodes.length > 0) {
         cy.add([...visibleNodes, ...visibleEdges]);
       }
-      cy.nodes().style('font-size', `${fontSize}px`);
+      const effFont = Math.max(8, Math.round(fontSize * labelScale));
+      cy.nodes()
+        .style('font-size', `${effFont}px`)
+        .style('text-max-width', `${Math.max(130, Math.round(effFont * 12))}px`);
     });
 
     applyEdgeLabelVisibility(cy, edgeLabelsOnHover);
+    applyNodeLabelMode(cy, nodeLabelMode);
 
     if (visibleNodes.length === 0) {
       setConcentricGuides([]);
@@ -2802,7 +2983,39 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       const effMinArc = autoConcentric.minOrbitNodeDistance;
 
       let layoutResult: ConcentricLayoutResult;
-      if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
+      if (!useFastLargeLayout && layoutName === 'concentric-gravity') {
+        layoutResult = computeConcentricGravityLayout(
+          visibleNodesInput,
+          visibleEdgesInput,
+          1.0,
+          effOrbitDist,
+          effMinArc
+        );
+      } else if (!useFastLargeLayout && layoutName === 'concentric-onion') {
+        layoutResult = computeConcentricOnionLayout(
+          visibleNodesInput,
+          visibleEdgesInput,
+          1.0,
+          effOrbitDist,
+          effMinArc
+        );
+      } else if (!useFastLargeLayout && layoutName === 'concentric-centrality') {
+        layoutResult = computeConcentricCentralityLayout(
+          visibleNodesInput,
+          visibleEdgesInput,
+          1.0,
+          effOrbitDist,
+          effMinArc
+        );
+      } else if (!useFastLargeLayout && layoutName === 'concentric-backbone') {
+        layoutResult = computeConcentricBackboneLayout(
+          visibleNodesInput,
+          visibleEdgesInput,
+          1.0,
+          effOrbitDist,
+          effMinArc
+        );
+      } else if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
         layoutResult = computeConcentricBarycentricLayout(
           visibleNodesInput,
           visibleEdgesInput,
@@ -2844,22 +3057,24 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         );
       }
 
-      // Relabel merged orbits
-      const orbitByFirstLevel = new Map(activeOrbitConfig.orbits.map((o) => [o[0], o]));
-      for (const orbit of layoutResult.populatedOrbits) {
-        const entry = orbitByFirstLevel.get(orbit.levelIndex);
-        if (entry && entry.length > 1) {
-          const mergedTitle = orbitTitle(entry, customTitlesByTier);
-          orbit.title = mergedTitle;
-          orbit.label = `${orbit.shortLabel}: ${mergedTitle}`;
+      // Relabel merged orbits (only for orbit-config-tiered layouts, not self-layered experimental layouts)
+      if (!isSelfLayeredConcentric(layoutName)) {
+        const orbitByFirstLevel = new Map(activeOrbitConfig.orbits.map((o) => [o[0], o]));
+        for (const orbit of layoutResult.populatedOrbits) {
+          const entry = orbitByFirstLevel.get(orbit.levelIndex);
+          if (entry && entry.length > 1) {
+            const mergedTitle = orbitTitle(entry, customTitlesByTier);
+            orbit.title = mergedTitle;
+            orbit.label = `${orbit.shortLabel}: ${mergedTitle}`;
+          }
         }
-      }
-      for (const guide of layoutResult.guides) {
-        const entry = orbitByFirstLevel.get(guide.levelIndex);
-        if (entry && entry.length > 1) {
-          const mergedTitle = orbitTitle(entry, customTitlesByTier);
-          guide.title = mergedTitle;
-          guide.label = `${guide.shortLabel}: ${mergedTitle}`;
+        for (const guide of layoutResult.guides) {
+          const entry = orbitByFirstLevel.get(guide.levelIndex);
+          if (entry && entry.length > 1) {
+            const mergedTitle = orbitTitle(entry, customTitlesByTier);
+            guide.title = mergedTitle;
+            guide.label = `${guide.shortLabel}: ${mergedTitle}`;
+          }
         }
       }
 
@@ -3279,20 +3494,13 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
             <div className="domain-hud-controls-left">
               {headerControlsSlot}
 
-              <div className="domain-hud-layout-select" title="Graph Layout Algorithm">
-                <select
-                  value={layoutName}
-                  onChange={(e) => handleLayoutChange(e.target.value as DomainLayoutName)}
-                  className="domain-layout-dropdown"
-                  title="Graph Layout"
-                >
-                  {allowedLayouts.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <LayoutSelectorPair
+                layoutName={layoutName}
+                onChangeLayout={handleLayoutChange}
+                allowedLayouts={allowedLayouts}
+                includeDomainSectors={false}
+                includeNetworkExtras={false}
+              />
 
               <div className="domain-hud-control-group" title="Viewport Controls">
                 <button type="button" className="domain-hud-btn" onClick={handleZoomOut} title="Zoom Out">
@@ -3309,8 +3517,15 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                 <button type="button" className="domain-hud-btn" onClick={handleZoomIn} title="Zoom In">
                   +
                 </button>
-                <button type="button" className="domain-hud-btn fit-btn" onClick={handleFitView} title="Fit to Screen">
-                  {'⛶\u00A0Fit'}
+                <button
+                  type="button"
+                  className="domain-hud-btn fit-btn"
+                  onClick={handleFitView}
+                  title="Fit to Screen"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  <MaximizeFitIcon size={12} />
+                  <span>Fit</span>
                 </button>
                 {layoutName !== 'mermaid' && (
                   <div className="domain-hud-air-group">
@@ -3319,12 +3534,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                       <input
                         id={`ce-ugm-air-${storagePrefix}`}
                         type="range"
-                        min="0.55"
-                        max="1.80"
+                        min="0.10"
+                        max="3.00"
                         step="0.05"
                         value={airFactor}
                         onChange={(e) => {
-                          const v = Math.max(0.55, Math.min(1.8, Math.round(parseFloat(e.target.value) * 20) / 20));
+                          const v = Math.max(0.1, Math.min(3.0, Math.round(parseFloat(e.target.value) * 20) / 20));
                           setAirFactor(v);
                           writeStored('air_v2', v.toFixed(2));
                           if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
@@ -3385,16 +3600,20 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                       className="domain-hud-btn"
                       onClick={() => setMermaidDirection((d) => (d === 'TD' ? 'LR' : 'TD'))}
                       title={`Switch Mermaid flow direction (current: ${mermaidDirection})`}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     >
-                      {mermaidDirection === 'TD' ? '↓\u00A0TD' : '→\u00A0LR'}
+                      {mermaidDirection === 'TD' ? <ArrowDownIcon size={12} /> : <ArrowRightIcon size={12} />}
+                      <span>{mermaidDirection}</span>
                     </button>
                     <button
                       type="button"
                       className={`domain-hud-btn${mermaidShowCode ? ' active' : ''}`}
                       onClick={() => setMermaidShowCode((v) => !v)}
                       title="Toggle between Mermaid SVG diagram and Markdown source"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     >
-                      {mermaidShowCode ? 'Diagram' : '{ }\u00A0Code'}
+                      {!mermaidShowCode && <CodeBracesIcon size={12} />}
+                      <span>{mermaidShowCode ? 'Diagram' : 'Code'}</span>
                     </button>
                     <button
                       type="button"
@@ -3419,8 +3638,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                     className="domain-hud-btn refresh-btn"
                     onClick={onRefresh}
                     title="Reload Graph"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    {'🔄\u00A0Refresh'}
+                    <RefreshCwIcon size={12} />
+                    <span>Refresh</span>
                   </button>
                 )}
               </div>
@@ -3497,7 +3718,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                 }}
                 title="Open Graph Inspector & Controls in Secondary Side Bar (Info, Orbits, Visibility, Settings)"
               >
-                <span className="btn-icon">🗂️</span>
+                <span className="btn-icon" style={{ display: 'inline-flex', alignItems: 'center' }}><GroupGridIcon size={12} /></span>
                 <span className="btn-text">Inspector</span>
                 {hiddenCount > 0 && (
                   <span
@@ -3599,13 +3820,13 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                       const zoomFactor = Math.max(0.75, Math.min(1.35, 1 / cyTransform.zoom));
                       const strokeW = Math.max(1, Math.min(3, 1.5 / cyTransform.zoom));
                       const dashPattern = `${Math.round(8 / cyTransform.zoom)} ${Math.round(6 / cyTransform.zoom)}`;
-                      const guideFontSize = Math.min(14, Math.max(9, 11 * zoomFactor));
+                      const guideFontSize = Math.min(21, Math.max(13.5, 16.5 * zoomFactor));
                       const shortLabel = g.shortLabel || (g.label.includes(':') ? g.label.split(':')[0] : g.label);
                       const labelText = `${shortLabel}: ${g.title} (${g.count})`;
-                      const textWidth = labelText.length * guideFontSize * 0.47;
-                      const hPad = Math.max(6, Math.min(11, 8 * zoomFactor));
+                      const textWidth = labelText.length * guideFontSize * 0.56;
+                      const hPad = Math.max(10, Math.min(18, 13 * zoomFactor));
                       const badgeWidth = textWidth + hPad * 2;
-                      const badgeHeight = Math.max(18, Math.min(28, 22 * zoomFactor));
+                      const badgeHeight = Math.max(26, Math.min(40, 32 * zoomFactor));
                       const badgeY = -g.radius - badgeHeight - Math.min(10, 6 * zoomFactor);
 
                       return (
@@ -3625,19 +3846,17 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                             width={badgeWidth}
                             height={badgeHeight}
                             rx={Math.min(6, 4 * zoomFactor)}
-                            fill="rgba(15, 23, 42, 0.88)"
-                            stroke="rgba(56, 189, 248, 0.45)"
+                            fill="#0d1320"
+                            stroke="rgba(56, 189, 248, 0.35)"
                             strokeWidth={strokeW}
                           />
                           <text
                             x={0}
                             y={badgeY + badgeHeight / 2}
-                            fill="#38bdf8"
-                            fontFamily="'Bahnschrift Condensed', 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif"
-                            fontStretch="condensed"
+                            fill="#93c5fd"
+                            fontFamily='system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
                             fontSize={`${guideFontSize.toFixed(1)}px`}
-                            fontWeight="600"
-                            letterSpacing="-0.02em"
+                            fontWeight="400"
                             textAnchor="middle"
                             dominantBaseline="central"
                           >

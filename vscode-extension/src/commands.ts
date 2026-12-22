@@ -549,14 +549,13 @@ export function registerWorkspaceLifecycleCommands(
           const supervisor = EngineSupervisor.getInstance();
           let lastPct = 0;
           try {
-            supervisor?.setScanning(true, 'Initializing…');
+            supervisor?.setScanning(true);
             if (!transport.hasWorkspace(workspaceRoot)) {
-              progress.report({ message: 'Initializing .ce workspace...' });
+              progress.report({ message: 'Initializing workspace — 0%' });
               await processManager.runCliCommand(workspaceRoot, ['init']);
             }
 
-            progress.report({ message: 'Scanning workspace (ce index)...' });
-            supervisor?.setScanning(true, 'Scanning 0%…');
+            progress.report({ message: 'Indexing workspace — 0%' });
             await processManager.runCliCommand(
               workspaceRoot,
               ['index', '--progress', 'standard'],
@@ -565,25 +564,20 @@ export function registerWorkspaceLifecycleCommands(
                 const pctMatch = line.match(/\[(?:L[1-5](?:-[1-5])?|DB|CE)\]\s*\[\s*(\d+(?:\.\d+)?)%\]\s*(.*)$/);
                 if (pctMatch) {
                   const pct = Math.min(100, Math.max(0, Number(pctMatch[1])));
-                  const msg = pctMatch[2].trim();
+                  const rawMsg = pctMatch[2].trim();
+                  // Strip volatile per-file suffix (`— path/to/file.cs`) to keep notification calm and readable
+                  const phaseOnly = rawMsg.split(/\s+[—–-]\s+/)[0]?.trim() || 'Indexing workspace';
                   const increment = Math.max(0, pct - lastPct);
                   lastPct = Math.max(lastPct, pct);
-                  progress.report({ increment, message: `${Math.round(pct)}% — ${msg}` });
-                  supervisor?.setScanning(true, `Scanning ${Math.round(pct)}%…`);
-                } else if (
-                  /\[(?:L[1-5](?:-[1-5])?|DB|CE)\]/.test(line) ||
-                  line.includes('Successfully') ||
-                  line.includes('Parsing project')
-                ) {
-                  progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
+                  progress.report({ increment, message: `${phaseOnly} — ${Math.round(pct)}%` });
                 }
               }
             );
 
             if (lastPct < 100) {
-              progress.report({ increment: 100 - lastPct, message: 'Starting graph server...' });
+              progress.report({ increment: 100 - lastPct, message: 'Starting graph server — 100%' });
             } else {
-              progress.report({ message: 'Starting graph server...' });
+              progress.report({ message: 'Starting graph server — 100%' });
             }
             await transport.ensureConnected(workspaceRoot);
             treeDataProvider.refresh();

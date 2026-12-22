@@ -1,5 +1,22 @@
 import React, { useMemo } from 'react';
 import { ViewMode } from '../commands';
+import {
+  GlobeIcon,
+  PuzzleIcon,
+  LandmarkIcon,
+  GitBranchIcon,
+  DnaIcon,
+  PaletteIcon,
+  SettingsIcon,
+  RefreshCwIcon,
+  SparklesIcon,
+  CpuIcon,
+  FlaskIcon,
+  MaximizeFitIcon,
+  FolderOpenIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+} from './Icons';
 
 export interface ToolbarProps {
   viewMode: ViewMode;
@@ -138,7 +155,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               : 'Nothing to go back (Alt+Left)'
           }
         >
-          ◀
+          <ChevronLeftIcon size={13} />
         </button>
         <button
           className="history-nav-btn forward"
@@ -150,20 +167,20 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               : 'Nothing to go forward (Alt+Right)'
           }
         >
-          ▶
+          <ChevronRightIcon size={13} />
         </button>
       </div>
 
       {/* View Title Badge */}
       <div className="view-mode-title-badge">
-        <span className="view-mode-badge-text">
-          {viewMode === 'semantic' && '🌐 Architecture Map'}
-          {viewMode === 'contexts' && '🧩 Bounded Context Map'}
-          {viewMode === 'layers' && '🏛️ Architecture Tiers'}
-          {viewMode === 'flow' && '🔀 Project Flow'}
-          {viewMode === 'ontology' && '🧬 Ontology Map'}
-          {viewMode === 'icon-legend' && '🎨 Icon & Shape Legend'}
-          {viewMode === 'settings' && '⚙️ Settings & AI Models'}
+        <span className="view-mode-badge-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {viewMode === 'semantic' && <><GlobeIcon size={14} /><span>Architecture Map</span></>}
+          {viewMode === 'contexts' && <><PuzzleIcon size={14} /><span>Bounded Context Map</span></>}
+          {viewMode === 'layers' && <><LandmarkIcon size={14} /><span>Architecture Tiers</span></>}
+          {viewMode === 'flow' && <><GitBranchIcon size={14} /><span>Project Flow</span></>}
+          {viewMode === 'ontology' && <><DnaIcon size={14} /><span>Ontology Map</span></>}
+          {viewMode === 'icon-legend' && <><PaletteIcon size={14} /><span>Icon &amp; Shape Legend</span></>}
+          {viewMode === 'settings' && <><SettingsIcon size={14} /><span>Settings &amp; AI Models</span></>}
         </span>
       </div>
 
@@ -173,7 +190,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         {viewMode === 'c1' && (
           <div className="c1-controls button-group">
             <button onClick={onRefresh} title="Reload C1 system context" className="ctrl-btn icon-btn">
-              <span className="btn-icon">🔄</span>
+              <span className="btn-icon"><RefreshCwIcon size={13} /></span>
               <span className="btn-text">Refresh</span>
             </button>
           </div>
@@ -182,7 +199,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         {viewMode === 'semantic' && (
           <div className="semantic-controls button-group">
             <button onClick={onRefresh} title="Reload semantic architecture" className="ctrl-btn icon-btn">
-              <span className="btn-icon">🔄</span>
+              <span className="btn-icon"><RefreshCwIcon size={13} /></span>
               <span className="btn-text">Refresh</span>
             </button>
           </div>
@@ -196,7 +213,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 title="Distill architectural intents with local SLM"
                 className="ctrl-btn icon-btn highlight"
               >
-                <span className="btn-icon">✨</span>
+                <span className="btn-icon"><SparklesIcon size={13} /></span>
                 <span className="btn-text">Distill Intents</span>
               </button>
             )}
@@ -206,12 +223,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 title="Manage local AI intent model"
                 className="ctrl-btn icon-btn"
               >
-                <span className="btn-icon">🧠</span>
+                <span className="btn-icon"><CpuIcon size={13} /></span>
                 <span className="btn-text">AI Model</span>
               </button>
             )}
             <button onClick={onRefresh} title="Reload Bounded Contexts" className="ctrl-btn icon-btn">
-              <span className="btn-icon">🔄</span>
+              <span className="btn-icon"><RefreshCwIcon size={13} /></span>
               <span className="btn-text">Refresh</span>
             </button>
           </div>
@@ -224,11 +241,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               onClick={onToggleShowTests}
               title={showTests ? 'Hide test projects' : 'Show test projects'}
             >
-              <span className="btn-icon">🧪</span>
+              <span className="btn-icon"><FlaskIcon size={13} /></span>
               <span className="btn-text">{showTests ? 'Hide Tests' : 'Show Tests'}</span>
             </button>
             <button onClick={onRefresh} title="Reload Architecture Tiers" className="ctrl-btn icon-btn">
-              <span className="btn-icon">🔄</span>
+              <span className="btn-icon"><RefreshCwIcon size={13} /></span>
               <span className="btn-text">Refresh</span>
             </button>
           </div>
@@ -252,7 +269,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   ))
                 ) : (
                   groupedProjects.map((group) => (
-                    <optgroup key={group.folder} label={`📁 ${group.folder}`}>
+                    <optgroup key={group.folder} label={group.folder}>
                       {group.projects.map((p) => (
                         <option key={p} value={p}>
                           {p}
@@ -267,12 +284,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <div className="button-group">
               {onFitView && (
                 <button onClick={onFitView} title="Fit diagram to viewport" className="ctrl-btn icon-btn">
-                  <span className="btn-icon">⛶</span>
+                  <span className="btn-icon"><MaximizeFitIcon size={13} /></span>
                   <span className="btn-text">Fit</span>
                 </button>
               )}
               <button onClick={onRefresh} title="Reload project dependencies" className="ctrl-btn icon-btn">
-                <span className="btn-icon">🔄</span>
+                <span className="btn-icon"><RefreshCwIcon size={13} /></span>
                 <span className="btn-text">Refresh</span>
               </button>
             </div>
@@ -286,7 +303,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               onClick={onToggleGroupLayers}
               title={groupLayers ? 'Disable layer grouping (show flat graph)' : 'Group projects into system layers'}
             >
-              <span className="btn-icon">📁</span>
+              <span className="btn-icon"><FolderOpenIcon size={13} /></span>
               <span className="btn-text">{groupLayers ? 'Ungroup' : 'Group'}</span>
             </button>
             <input
@@ -302,48 +319,13 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             </button>
             <div className="button-group">
               <button onClick={onRefresh} title="Reload full architecture" className="ctrl-btn icon-btn">
-                <span className="btn-icon">🔄</span>
+                <span className="btn-icon"><RefreshCwIcon size={13} /></span>
                 <span className="btn-text">Refresh</span>
               </button>
             </div>
           </div>
         )}
       </div>
-
-      {/* Live Scan Progress (active during indexing) */}
-      {isScanning && (
-        <div className="graph-manage-group">
-          <div className="scan-progress-container" title={scanProgress?.currentFile || 'Scanning workspace...'}>
-            <div className="scan-progress-header">
-              <span>
-                <span className="scan-spinner">🔄</span>
-                <span className="scan-phase-text">
-                  {scanProgress?.stage === 'discovery'
-                    ? 'Discovering'
-                    : scanProgress?.stage === 'layer1'
-                      ? 'Topology'
-                      : scanProgress?.stage === 'layer2'
-                        ? 'Projects'
-                        : scanProgress?.stage === 'layer3_4'
-                          ? 'Parsing'
-                          : scanProgress?.stage === 'layer5'
-                            ? 'Linking'
-                            : scanProgress?.stage === 'persist'
-                              ? 'Saving'
-                              : scanProgress?.phase || 'Scanning'}
-                </span>
-              </span>
-              <span>{Math.round(scanProgress?.percentage || 0)}%</span>
-            </div>
-            <div className="scan-progress-bar-bg">
-              <div
-                className="scan-progress-bar-fill"
-                style={{ width: `${Math.max(5, Math.min(100, scanProgress?.percentage || 0))}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </header>
   );
 };

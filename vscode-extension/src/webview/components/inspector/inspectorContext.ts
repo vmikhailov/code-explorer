@@ -11,7 +11,7 @@ import type {
   SelectedEdgeDetail,
   EntityKind,
 } from '../DomainArchitectureView';
-import type { CustomNodeGroup, NodeContentMode, NodeSizingMode } from '../../domain/types';
+import type { CustomNodeGroup, NodeContentMode, NodeSizingMode, NodeLabelMode } from '../../domain/types';
 import type { RawEdgeInfo } from '../../domain/components/DomainInspector';
 import type { EdgeCategory } from '../flowEdgeRenderer';
 
@@ -83,6 +83,9 @@ export interface InspectorSyncedState {
   hiddenNodeIds: string[];
   hiddenTypes: EntityKind[];
   hideSingleConnectionDbs: boolean;
+  muteFoundationLibEdges?: boolean;
+  hidePrivateLibs?: boolean;
+  hideFoundationLibs?: boolean;
   hideIsolatedNodes: boolean;
   showTransitiveEdges: boolean;
   counts: {
@@ -92,6 +95,10 @@ export interface InspectorSyncedState {
     cli?: number;
     testSuites?: number;
     libraries?: number;
+    foundationLibs?: number;
+    foundationLibThreshold?: number;
+    privateLibs?: number;
+    sharedLibs?: number;
     databases?: number;
     singleConnDbs?: number;
     sharedDbs?: number;
@@ -109,6 +116,8 @@ export interface InspectorSyncedState {
   edgeLabelsOnHover: boolean;
   baseIconSize: number;
   fontSize: number;
+  labelScale?: number;
+  nodeLabelMode?: NodeLabelMode;
   curveFactor: number;
   wheelSensitivity: number;
   defaultOrbitConfig?: OrbitConfig;

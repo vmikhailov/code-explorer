@@ -856,7 +856,14 @@ export function buildLayerCategoryItems(
         }
       );
       item.description = `${cat.count.toLocaleString()}`;
-      const resolvedCatIcon = cat.icon === 'flask' ? 'beaker' : cat.icon;
+      const resolvedCatIcon =
+        cat.icon === 'flask'
+          ? 'beaker'
+          : cat.icon === 'shield-check'
+            ? 'shield'
+            : cat.icon === 'shield-alert'
+              ? 'bracket'
+              : cat.icon;
       item.iconPath = new vscode.ThemeIcon(resolvedCatIcon || 'symbol-misc');
       if (!isServiceWorkload && !isDatabase) {
         item.command = {

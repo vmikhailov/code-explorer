@@ -3,12 +3,23 @@ import {
   DomainLayoutName,
   EdgeCurveMode,
 } from '../../components/DomainArchitectureView';
-import { NodeContentMode, NodeSizingMode } from '../types';
+import { NodeContentMode, NodeSizingMode, NodeLabelMode } from '../types';
 import { LAYOUT_DENSITY_PRESETS } from '../../layout/concentricLayout';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  SlidersLayoutIcon,
+  SparklesIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  PaletteIcon,
+  MaximizeFitIcon,
+  GitBranchIcon,
+  TagIcon,
+  FileTextIcon,
+  SearchIcon,
 } from '../../components/Icons';
+import { LayoutSelectorPair } from '../../components/LayoutSelectorPair';
 
 export interface DomainSettingsPanelProps {
   layoutName: DomainLayoutName;
@@ -24,6 +35,8 @@ export interface DomainSettingsPanelProps {
   nodeSizingMode: NodeSizingMode;
   edgeCurveMode: EdgeCurveMode;
   edgeLabelsOnHover: boolean;
+  labelScale?: number;
+  nodeLabelMode?: NodeLabelMode;
   curveFactor: number;
   wheelSensitivity: number;
 
@@ -31,6 +44,8 @@ export interface DomainSettingsPanelProps {
   onSetNodeSizingMode: (mode: NodeSizingMode) => void;
   onSetEdgeCurveMode: (mode: EdgeCurveMode) => void;
   onSetEdgeLabelsOnHover: (onHover: boolean) => void;
+  onSetLabelScale?: (scale: number) => void;
+  onSetNodeLabelMode?: (mode: NodeLabelMode) => void;
   onSetCurveFactor: (factor: number) => void;
   onSetWheelSensitivity: (sens: number) => void;
 
@@ -50,12 +65,16 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
   nodeSizingMode,
   edgeCurveMode,
   edgeLabelsOnHover,
+  labelScale = 1.0,
+  nodeLabelMode = 'show',
   curveFactor,
   wheelSensitivity,
   onSetNodeContentMode,
   onSetNodeSizingMode,
   onSetEdgeCurveMode,
   onSetEdgeLabelsOnHover,
+  onSetLabelScale,
+  onSetNodeLabelMode,
   onSetCurveFactor,
   onSetWheelSensitivity,
   isMatrixMode = false,
@@ -106,29 +125,20 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '4px' }}>
             {/* Graph Layout Selector */}
             {onSetLayout && (
-              <div className="display-setting-row" title="Select graph layout algorithm">
+              <div className="display-setting-row" title="Select diagram type and layout algorithm">
                 <div className="setting-label-row">
-                  <span className="setting-icon">📐</span>
-                  <span className="setting-name">Graph Layout</span>
+                  <span className="setting-icon"><SlidersLayoutIcon size={12} /></span>
+                  <span className="setting-name">Diagram &amp; Algorithm</span>
                 </div>
-                <select
-                  value={layoutName}
-                  onChange={(e) => onSetLayout(e.target.value as DomainLayoutName)}
-                  title="Graph Layout Algorithm"
-                  className="domain-layout-dropdown"
-                  style={{ width: '100%', marginTop: '3px' }}
-                >
-                  <option value="concentric">🎯 Concentric (Original)</option>
-                  <option value="concentric-equispaced">🪐 Concentric: Equispaced</option>
-                  <option value="concentric-polar-force">🪐 Concentric: Polar Force</option>
-                  <option value="concentric-sectors">🪐 Concentric: Domain Sectors</option>
-                  <option value="swimlanes">🏊 Swimlanes (Pipeline)</option>
-                  <option value="mermaid">🧜 Mermaid</option>
-                  <option value="dagre">📊 Dagre Flow</option>
-                  <option value="clusters">🏝️ Domain Islands (Bounded Contexts)</option>
-                  <option value="hive">🕸️ Hive Plot (Multi-Axis)</option>
-                  <option value="cose">⚡ Force (COSE)</option>
-                </select>
+                <div style={{ marginTop: '4px' }}>
+                  <LayoutSelectorPair
+                    layoutName={layoutName}
+                    onChangeLayout={onSetLayout}
+                    includeDomainSectors={true}
+                    includeNetworkExtras={true}
+                    stacked={true}
+                  />
+                </div>
               </div>
             )}
 
@@ -139,7 +149,7 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                 title="Display density preset — fine-tune Air & Gap directly on the top toolbar"
               >
                 <div className="setting-label-row">
-                  <span className="setting-icon">✨</span>
+                  <span className="setting-icon"><SparklesIcon size={12} /></span>
                   <span className="setting-name">Display Density</span>
                   <span className="visibility-section-hint" style={{ fontSize: 10 }}>
                     {`Air ${airFactor.toFixed(2)}× · Gap ${orbitGapFactor.toFixed(2)}×`}
@@ -190,16 +200,20 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                   checked={autoRelayoutOnFilter}
                   onChange={(e) => onSetAutoRelayout(e.target.checked)}
                 />
-                <span>🔄 Auto-recalc layout</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <RefreshCwIcon size={11} />
+                  <span>Auto-recalc layout</span>
+                </span>
               </label>
               <button
                 type="button"
                 className="domain-hud-btn"
                 onClick={onForceRelayout}
                 title="Recalculate layout immediately"
-                style={{ padding: '2px 8px', fontSize: '11px', lineHeight: 1 }}
+                style={{ padding: '2px 8px', fontSize: '11px', lineHeight: 1, display: 'inline-flex', alignItems: 'center', gap: 4 }}
               >
-                ⟳ Re-layout
+                <RotateCcwIcon size={11} />
+                <span>Re-layout</span>
               </button>
             </div>
           </div>
@@ -226,26 +240,27 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
               {/* Node Content Mode */}
               <div className="display-setting-row" title="Choose what is displayed inside each node shape">
                 <div className="setting-label-row">
-                  <span className="setting-icon">🎨</span>
+                  <span className="setting-icon"><PaletteIcon size={12} /></span>
                   <span className="setting-name">Node Content</span>
                 </div>
                 <select
                   value={nodeContentMode}
                   onChange={(e) => onSetNodeContentMode(e.target.value as NodeContentMode)}
-                  title="Node Content: Clean Icon, Icon + 3-letter Code, or Metric"
+                  title="Node Content: Clean Icon, Code Only, Icon + Code, or Icon + Metric"
                   className="domain-layout-dropdown"
                   style={{ width: '100%', marginTop: '3px' }}
                 >
-                  <option value="icon">✨ Icon Only</option>
-                  <option value="icon-code">🏷️ Icon + Code</option>
-                  <option value="metric">📊 Icon + Metric</option>
+                  <option value="icon">Icon Only</option>
+                  <option value="code">Code Only</option>
+                  <option value="icon-code">Icon + Code</option>
+                  <option value="metric">Icon + Metric</option>
                 </select>
               </div>
 
               {/* Node Sizing Mode */}
               <div className="display-setting-row" title="Scale node size uniformly, by √Weight, or by degree">
                 <div className="setting-label-row">
-                  <span className="setting-icon">📏</span>
+                  <span className="setting-icon"><MaximizeFitIcon size={12} /></span>
                   <span className="setting-name">Node Size</span>
                 </div>
                 <select
@@ -255,9 +270,9 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                   className="domain-layout-dropdown"
                   style={{ width: '100%', marginTop: '3px' }}
                 >
-                  <option value="uniform">⚪ Uniform</option>
-                  <option value="sqrt-weight">📐 √Weight</option>
-                  <option value="degree">🔗 Degree</option>
+                  <option value="uniform">Uniform</option>
+                  <option value="sqrt-weight">√Weight</option>
+                  <option value="degree">Degree</option>
                 </select>
               </div>
             </div>
@@ -266,7 +281,7 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
               {/* Edge Curve Mode */}
               <div className="display-setting-row" title="Line Style: Straight, Bezier curve, or Bypass Inner Orbits">
                 <div className="setting-label-row">
-                  <span className="setting-icon">〰️</span>
+                  <span className="setting-icon"><GitBranchIcon size={12} /></span>
                   <span className="setting-name">Line Style</span>
                 </div>
                 <select
@@ -276,16 +291,16 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                   className="domain-layout-dropdown"
                   style={{ width: '100%', marginTop: '3px' }}
                 >
-                  <option value="bezier">〰️ Bezier</option>
-                  <option value="straight">📏 Straight</option>
-                  <option value="avoid-inner">🛡️ Bypass Orbits</option>
+                  <option value="bezier">Bezier</option>
+                  <option value="straight">Straight</option>
+                  <option value="avoid-inner">Bypass Orbits</option>
                 </select>
               </div>
 
               {/* Edge Labels Visibility */}
               <div className="display-setting-row" title="Control when edge text labels are shown: always or only on hover">
                 <div className="setting-label-row">
-                  <span className="setting-icon">🏷️</span>
+                  <span className="setting-icon"><TagIcon size={12} /></span>
                   <span className="setting-name">Edge Labels</span>
                 </div>
                 <select
@@ -301,11 +316,75 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
               </div>
             </div>
 
+            {/* Node Labels Visibility & Relative Font Scale */}
+            {onSetNodeLabelMode && (
+              <div className="display-setting-row" title="Control when node text labels are shown: always, on hover, or hidden">
+                <div className="setting-label-row">
+                  <span className="setting-icon"><FileTextIcon size={12} /></span>
+                  <span className="setting-name">Node Labels</span>
+                </div>
+                <select
+                  value={nodeLabelMode}
+                  onChange={(e) => onSetNodeLabelMode(e.target.value as NodeLabelMode)}
+                  title="Node Labels visibility"
+                  className="domain-layout-dropdown"
+                  style={{ width: '100%', marginTop: '3px' }}
+                >
+                  <option value="show">Show</option>
+                  <option value="hover">Show on Hover</option>
+                  <option value="hide">Hide</option>
+                </select>
+              </div>
+            )}
+
+            {onSetLabelScale && nodeLabelMode !== 'hide' && (
+              <div className="display-setting-row" title="Scale label font size relative to icon size (1.00× = default)">
+                <div className="setting-label-row">
+                  <span className="setting-icon">Aa</span>
+                  <span className="setting-name">Label Size (vs Icon)</span>
+                  <span
+                    className="domain-hud-value-badge"
+                    onClick={() => onSetLabelScale(1.0)}
+                    title="Click to reset label scale to 1.00×"
+                  >
+                    {labelScale.toFixed(2)}×
+                  </span>
+                </div>
+                <div className="setting-slider-row">
+                  <button
+                    type="button"
+                    className="domain-hud-step-btn"
+                    onClick={() => onSetLabelScale(Math.max(0.5, +(labelScale - 0.1).toFixed(2)))}
+                    title="Decrease label size"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="1.8"
+                    step="0.05"
+                    value={labelScale}
+                    onChange={(e) => onSetLabelScale(parseFloat(e.target.value))}
+                    className="domain-hud-slider"
+                  />
+                  <button
+                    type="button"
+                    className="domain-hud-step-btn"
+                    onClick={() => onSetLabelScale(Math.min(1.8, +(labelScale + 0.1).toFixed(2)))}
+                    title="Increase label size"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Line Curvature Control (when bezier) */}
             {edgeCurveMode === 'bezier' && (
               <div className="display-setting-row" title="Adjust edge curve intensity (0 = straight, 100 = full loop)">
                 <div className="setting-label-row">
-                  <span className="setting-icon">➰</span>
+                  <span className="setting-icon"><SlidersLayoutIcon size={12} /></span>
                   <span className="setting-name">Line Curvature</span>
                   <span
                     className="domain-hud-value-badge"
@@ -348,7 +427,7 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
             {/* Mouse Wheel Sensitivity */}
             <div className="display-setting-row" title="Adjust canvas zoom speed when using mouse wheel / trackpad">
               <div className="setting-label-row">
-                <span className="setting-icon">🖱️</span>
+                <span className="setting-icon"><SearchIcon size={12} /></span>
                 <span className="setting-name">Wheel Zoom Speed</span>
                 <span
                   className="domain-hud-value-badge"

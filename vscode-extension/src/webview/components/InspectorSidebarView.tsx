@@ -7,7 +7,13 @@ import type {
   SelectedEdgeDetail,
   EntityKind,
 } from './DomainArchitectureView';
-import type { NodeContentMode, NodeSizingMode } from '../domain/types';
+import type {
+  NodeContentMode,
+  NodeSizingMode,
+  NodeLabelMode,
+  SmartGroupRule,
+  CustomNodeGroupInput,
+} from '../domain/types';
 import { getVsCodeApi } from '../vscodeApi';
 import {
   InspectorContextEnvelope,
@@ -71,18 +77,25 @@ export type InspectorAction =
   | { type: 'RESTORE_ALL_HIDDEN' }
   | { type: 'TOGGLE_TYPE_VISIBILITY'; kind: EntityKind }
   | { type: 'TOGGLE_SINGLE_CONN_DBS' }
+  | { type: 'TOGGLE_MUTE_FOUNDATION_LIBS' }
+  | { type: 'TOGGLE_PRIVATE_LIBS' }
+  | { type: 'TOGGLE_FOUNDATION_LIBS' }
   | { type: 'TOGGLE_ISOLATED_NODES' }
   | { type: 'TOGGLE_TRANSITIVE_EDGES' }
   | { type: 'TOGGLE_TYPE_GROUPING'; kind: EntityKind }
-  | { type: 'CREATE_CUSTOM_GROUP'; name: string; nodeIds: string[] }
+  | { type: 'CREATE_CUSTOM_GROUP'; name: string; nodeIds: string[]; rule?: SmartGroupRule }
+  | { type: 'CREATE_CUSTOM_GROUPS'; groups: CustomNodeGroupInput[] }
   | { type: 'TOGGLE_CUSTOM_GROUP_COLLAPSE'; groupId: string }
   | { type: 'DELETE_CUSTOM_GROUP'; groupId: string }
+  | { type: 'DELETE_CUSTOM_GROUP_BATCH'; batchId: string }
   | { type: 'SET_NODE_CONTENT_MODE'; mode: NodeContentMode }
   | { type: 'SET_NODE_SIZING_MODE'; mode: NodeSizingMode }
   | { type: 'SET_EDGE_CURVE_MODE'; mode: EdgeCurveMode }
   | { type: 'SET_EDGE_LABELS_ON_HOVER'; onHover: boolean }
   | { type: 'SET_BASE_ICON_SIZE'; size: number }
   | { type: 'SET_FONT_SIZE'; fontSize: number }
+  | { type: 'SET_LABEL_SCALE'; labelScale: number }
+  | { type: 'SET_NODE_LABEL_MODE'; mode: NodeLabelMode }
   | { type: 'SET_CURVE_FACTOR'; curveFactor: number }
   | { type: 'SET_WHEEL_SENSITIVITY'; wheelSensitivity: number }
   | { type: 'TOGGLE_CUSTOM_PRESET'; presetId: string }
@@ -121,6 +134,10 @@ function applyOptimisticArchitectureAction(
       return { ...prev, edgeLabelsOnHover: action.onHover };
     case 'SET_FONT_SIZE':
       return { ...prev, fontSize: action.fontSize };
+    case 'SET_LABEL_SCALE':
+      return { ...prev, labelScale: action.labelScale };
+    case 'SET_NODE_LABEL_MODE':
+      return { ...prev, nodeLabelMode: action.mode };
     case 'SET_CURVE_FACTOR':
       return { ...prev, curveFactor: action.curveFactor };
     case 'SET_WHEEL_SENSITIVITY':

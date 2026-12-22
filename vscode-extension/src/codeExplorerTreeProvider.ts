@@ -1,6 +1,9 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ProcessManager, ServerInfo } from './processManager';
 import { ServerTransport } from './serverTransport';
+import { EngineSupervisor } from './engine/engineSupervisor';
 import { GateSuiteSummaryDto, DatabaseEvidenceResponseDto } from '../../proto/types';
 import { GateStateManager } from './gateStateManager';
 import {
@@ -114,6 +117,8 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
   private _serviceDetailsCache = new Map<string, ServiceOntologyDetailsDto>();
   private _boundedContextsCache: BoundedContextMapDto | null = null;
   private _metadataCache: MetadataDto | null = null;
+  private _metadataInFlight: Promise<MetadataDto | null> | null = null;
+  private _metadataFailedAt = 0;
 
   refresh(): void {
     this._ontologyCache = null;
@@ -124,6 +129,8 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     this._serviceDetailsCache.clear();
     this._boundedContextsCache = null;
     this._metadataCache = null;
+    this._metadataInFlight = null;
+    this._metadataFailedAt = 0;
     this._onDidChangeTreeData.fire();
   }
 
@@ -143,19 +150,33 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     if (this._metadataCache) {
       return this._metadataCache;
     }
+    if (this._metadataInFlight) {
+      return this._metadataInFlight;
+    }
+    if (this._metadataFailedAt > 0 && Date.now() - this._metadataFailedAt < 5000) {
+      return null;
+    }
     const serverInfo = await this.getServerInfo();
-    if (serverInfo) {
+    if (!serverInfo) {
+      return null;
+    }
+    this._metadataInFlight = (async () => {
       try {
         const meta = await this.transport.get<MetadataDto>('/api/metadata', { autoStart: false });
         if (meta) {
           this._metadataCache = meta;
+          this._metadataFailedAt = 0;
           return meta;
         }
       } catch (e: any) {
+        this._metadataFailedAt = Date.now();
         this.outputChannel.appendLine(`[TreeProvider] getMetadata error: ${e.message}`);
       }
-    }
-    return null;
+      return null;
+    })().finally(() => {
+      this._metadataInFlight = null;
+    });
+    return this._metadataInFlight;
   }
 
   private async getBoundedContextMap(): Promise<BoundedContextMapDto | null> {
@@ -243,10 +264,26 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     return null;
   }
 
+  private isScanOrMigrationActive(): boolean {
+    return Boolean(
+      WorkspaceProgressCoordinator.getInstance()?.getSnapshot().active ||
+        EngineSupervisor.getInstance()?.getStatus().isScanning
+    );
+  }
+
+  private hasGraphDatabase(root: string): boolean {
+    return (
+      fs.existsSync(path.join(root, '.ce', 'graph.db')) ||
+      fs.existsSync(path.join(root, '.codeexplorer', 'graph.db'))
+    );
+  }
+
   private async getServerInfo(): Promise<ServerInfo | null> {
+    if (this.isScanOrMigrationActive()) return null;
     const root = this.getWorkspaceRoot();
     if (!root) return null;
     if (!this.transport.hasWorkspace(root)) return null;
+    if (!this.hasGraphDatabase(root)) return null;
 
     return this.transport.getServerInfo();
   }
@@ -303,18 +340,6 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
       }
 
       const activity = WorkspaceProgressCoordinator.getInstance()?.getSnapshot();
-      let activeProgressItem: CodeExplorerTreeItem | null = null;
-      if (activity?.active) {
-        activeProgressItem = new CodeExplorerTreeItem(
-          'active-progress',
-          activity.treeLabel,
-          vscode.TreeItemCollapsibleState.None
-        );
-        activeProgressItem.id = 'codeExplorer.activeProgress';
-        activeProgressItem.description = activity.treeDescription;
-        activeProgressItem.iconPath = new vscode.ThemeIcon('sync~spin');
-        activeProgressItem.tooltip = `${activity.title}\n${activity.detailMessage}`;
-      }
 
       // Root level sections:
       const domainsCfg = loadDomainsFile(root);
@@ -399,16 +424,12 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
         vscode.TreeItemCollapsibleState.Collapsed
       );
       managementRoot.iconPath = new vscode.ThemeIcon(TREE_ICONS.TOOLS);
-      managementRoot.description = activity?.active && serverInfo
-        ? `Online :${serverInfo.port} · ${activity.statusBarLabel}`
-        : serverInfo
-          ? (metaCache ? `Online :${serverInfo.port} · ${metaCache.totalNodes.toLocaleString()} nodes` : `Online :${serverInfo.port}`)
-          : isStarting ? 'Starting...' : 'Offline';
+      managementRoot.description = serverInfo
+        ? (metaCache ? `Online :${serverInfo.port} · ${metaCache.totalNodes.toLocaleString()} nodes` : `Online :${serverInfo.port}`)
+        : isStarting ? 'Starting...' : 'Offline';
       managementRoot.tooltip = 'Graph server, SQLite WAL storage, AI models, and workspace lifecycle';
 
-      return activeProgressItem
-        ? [activeProgressItem, domainsRoot, diagramsRoot, layersRoot, gatesRoot, managementRoot]
-        : [domainsRoot, diagramsRoot, layersRoot, gatesRoot, managementRoot];
+      return [domainsRoot, diagramsRoot, layersRoot, gatesRoot, managementRoot];
     }
 
     if (element.itemType === 'root-gates') {
@@ -547,8 +568,15 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
   }
 
   private async getDatabaseListItems(): Promise<CodeExplorerTreeItem[]> {
+    const serverInfo = await this.getServerInfo();
+    if (!serverInfo) {
+      const label = this.isScanOrMigrationActive()
+        ? 'Scanning workspace…'
+        : TREE_LABELS.NO_DATABASES;
+      return [new CodeExplorerTreeItem(TREE_ITEM_TYPES.EMPTY_NOTICE, label, vscode.TreeItemCollapsibleState.None)];
+    }
     try {
-      const resp = await this.transport.get<NodesResponseDto>(DATABASE_NODES_ENDPOINT);
+      const resp = await this.transport.get<NodesResponseDto>(DATABASE_NODES_ENDPOINT, { autoStart: false });
       if (!resp || !resp.nodes || resp.nodes.length === 0) {
         return [new CodeExplorerTreeItem(TREE_ITEM_TYPES.EMPTY_NOTICE, TREE_LABELS.NO_DATABASES, vscode.TreeItemCollapsibleState.None)];
       }
@@ -575,11 +603,13 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
 
   private async getDatabaseEvidenceItems(databaseId?: string, serviceId?: string): Promise<CodeExplorerTreeItem[]> {
     if (!databaseId) return [];
+    const serverInfo = await this.getServerInfo();
+    if (!serverInfo) return [];
     try {
       const queryParams = new URLSearchParams({ id: databaseId });
       if (serviceId) queryParams.set(QUERY_PARAM_SERVICE, serviceId);
       const evidenceUrl = `/api/database/evidence?${queryParams.toString()}`;
-      const res = await this.transport.get<DatabaseEvidenceResponseDto>(evidenceUrl);
+      const res = await this.transport.get<DatabaseEvidenceResponseDto>(evidenceUrl, { autoStart: false });
       return buildDatabaseEvidenceItems(res);
     } catch (err: any) {
       const evErrorLabel = `Failed to load evidence: ${err?.message || err}`;

@@ -759,14 +759,41 @@ export const App: React.FC = () => {
   }, [graphLimits.maxNodes, graphLimits.maxEdges, connectionStatus, requestActiveViewData]);
 
   const singleCodeProject = useMemo(() => {
-    if (domainGraph?.metadata?.isClustered === 'true') return null;
+    const meta = domainGraph?.metadata as Record<string, string | undefined> | undefined;
+    if (
+      meta?.isClustered === 'true' ||
+      meta?.clustered === 'true' ||
+      meta?.clusterMode === 'domain' ||
+      meta?.clusterMode === 'role'
+    ) {
+      return null;
+    }
+    const nodes = domainGraph?.nodes ?? [];
+    if (
+      nodes.some(
+        (n) =>
+          n.properties?.is_cluster === 'true' ||
+          n.properties?.is_group === 'true' ||
+          n.kind === 'Cluster'
+      )
+    ) {
+      return null;
+    }
+    if (allProjects.length > 1) return null;
     const names = new Set(
-      (domainGraph?.nodes ?? [])
-        .filter((n) => isProjectKind(n.kind) && n.properties?.is_cluster !== 'true' && n.kind !== 'TestSuite' && n.properties?.role !== 'Test' && n.properties?.is_test !== 'true')
+      nodes
+        .filter(
+          (n) =>
+            isProjectKind(n.kind) &&
+            n.properties?.is_cluster !== 'true' &&
+            n.kind !== 'TestSuite' &&
+            n.properties?.role !== 'Test' &&
+            n.properties?.is_test !== 'true'
+        )
         .map((n) => n.name)
     );
     return names.size === 1 ? [...names][0] : null;
-  }, [domainGraph]);
+  }, [domainGraph, allProjects]);
 
   const handleToggleShowTests = useCallback(() => {
     const cmd = new ToggleShowTestsCommand(showTests, !showTests, setShowTests);
@@ -963,7 +990,10 @@ export const App: React.FC = () => {
       return;
     }
 
-    const isResourceNode = ['database', 'topic', 'cloudservice'].includes(selectedDrawerNode.kind?.toLowerCase() || '');
+    const isSyntheticGroup = /^(cluster|subcluster|group):/i.test(selectedDrawerNode.id || '');
+    const isResourceNode =
+      !isSyntheticGroup &&
+      ['database', 'topic', 'cloudservice'].includes(selectedDrawerNode.kind?.toLowerCase() || '');
     if (!isResourceNode) {
       setDrawerUsages(null);
       setDrawerUsagesLoading(false);
@@ -1202,12 +1232,9 @@ export const App: React.FC = () => {
               setIsScanning(false);
               vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: false });
               setActiveError((prev) => (prev?.code === 'SCHEMA_OUTDATED' ? null : prev));
-              const countInfo = scanEv.currentFile || `Completed (${scanEv.totalFiles || 0} nodes)`;
-              setScanNotification({ type: 'success', text: countInfo });
               if (scanEv.totalFiles) {
                 setGraphStats((prev) => ({ totalNodes: scanEv.totalFiles || prev?.totalNodes || 0, totalEdges: prev?.totalEdges || 0, serverVersion: prev?.serverVersion }));
               }
-              setTimeout(() => setScanNotification(null), 5000);
               // Auto-refresh active view only
               requestActiveViewData(viewModeRef.current);
             } else if (scanEv.phase === 'Failed') {
@@ -1432,9 +1459,9 @@ export const App: React.FC = () => {
       return;
     }
     setIsScanning(true);
-    setScanProgress({ phase: 'Starting', percentage: 0, currentFile: clear ? 'Full re-index...' : 'Scanning workspace...' });
+    setScanProgress({ phase: 'Starting', percentage: 0 });
     setScanNotification(null);
-    vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: true, scanLabel: 'Scanning 0%…' });
+    vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: true, explicit: true });
     sendWsMessage({
       type: 'TRIGGER_SCAN_REQUEST',
       requestId: `req_scan_${Date.now()}`,
@@ -1759,86 +1786,46 @@ export const App: React.FC = () => {
           const isMigratingStage = Boolean(
             scanProgress?.isMigrating || scanProgress?.stage === 'migration'
           );
-          const scanPhaseLabel = isMigratingStage
-            ? scanProgress?.fromVersion && scanProgress?.toVersion
-              ? `Migrating graph database (v${scanProgress.fromVersion} → v${scanProgress.toVersion})...`
-              : 'Migrating graph database schema...'
-            : scanProgress?.stage === 'discovery'
-              ? 'Discovering files...'
-              : scanProgress?.stage === 'layer1'
-                ? 'Building topology...'
-                : scanProgress?.stage === 'layer2'
-                  ? 'Detecting projects...'
-                  : scanProgress?.stage === 'layer3_4'
-                    ? 'Parsing files...'
-                    : scanProgress?.stage === 'layer5'
-                      ? 'Resolving links...'
-                      : scanProgress?.stage === 'persist'
-                        ? 'Saving graph...'
-                        : scanProgress?.phase === 'Indexing'
-                          ? 'Indexing Workspace...'
-                          : 'Scanning...';
-          const clampedPct = Math.min(100, Math.max(0, Math.round(scanProgress?.percentage || 0)));
+
+          // Progress details live exclusively in VS Code native Notification / Status Bar.
+          // When a diagram has not loaded yet, show only a minimal neutral spinner so the canvas
+          // never appears blank without duplicating percentages, progress bars, or filenames.
+          if (!needsInitialGraph) {
+            return null;
+          }
 
           return (
-            <>
-              {/* Show compact floating pill ONLY when a diagram is already loaded; otherwise show the central progress card */}
-              {isScanning && !needsInitialGraph && (
-                <div className="floating-scan-progress">
-                  <div className="scan-progress-content">
-                    <span className="scan-spinner">⚡</span>
-                    <span className="scan-phase-label">{scanPhaseLabel}</span>
-                    {scanProgress?.currentFile && (
-                      <span className="scan-file-label" title={scanProgress.currentFile}>
-                        {scanProgress.currentFile}
-                      </span>
-                    )}
-                    <span className="scan-percent-badge">{clampedPct}%</span>
-                  </div>
-                  <div className="scan-progress-track">
-                    <div className="scan-progress-bar" style={{ width: `${clampedPct}%` }} />
-                  </div>
+            <div className="view-loading-overlay">
+              <div className="view-loading-card">
+                <div className="view-loading-spinner" />
+                <div className="view-loading-content">
+                  <span className="view-loading-title">
+                    {isScanning
+                      ? isMigratingStage
+                        ? 'Waiting for database migration...'
+                        : 'Waiting for workspace index...'
+                      : viewMode === 'flow'
+                        ? `Loading dependencies for ${selectedProject || 'project'}...`
+                        : viewMode === 'contexts'
+                          ? 'Loading Bounded Context Map...'
+                          : viewMode === 'layers'
+                            ? 'Loading Architecture Tiers...'
+                            : viewMode === 'semantic'
+                              ? 'Loading Domain Architecture...'
+                              : viewMode === 'matrix'
+                                ? 'Loading Architecture Matrix...'
+                                : viewMode === 'c1'
+                                  ? 'Loading System Context...'
+                                  : 'Loading architecture graph...'}
+                  </span>
+                  <span className="view-loading-subtitle">
+                    {isScanning
+                      ? 'This view will load automatically once ready'
+                      : 'Querying CodeExplorer server'}
+                  </span>
                 </div>
-              )}
-
-              {/* Unified central loading / migration / initial-scan card (never stacked with floating-scan-progress) */}
-              {needsInitialGraph && (
-                <div className="view-loading-overlay">
-                  <div className="view-loading-card">
-                    <div className="view-loading-spinner" />
-                    <div className="view-loading-content" style={{ minWidth: isScanning ? 280 : undefined }}>
-                      <span className="view-loading-title">
-                        {isScanning
-                          ? `${scanPhaseLabel} (${clampedPct}%)`
-                          : viewMode === 'flow'
-                            ? `Loading dependencies for ${selectedProject || 'project'}...`
-                            : viewMode === 'contexts'
-                              ? 'Loading Bounded Context Map...'
-                              : viewMode === 'layers'
-                                ? 'Loading Architecture Tiers...'
-                                : viewMode === 'semantic'
-                                  ? 'Loading Domain Architecture...'
-                                  : viewMode === 'matrix'
-                                    ? 'Loading Architecture Matrix...'
-                                    : viewMode === 'c1'
-                                      ? 'Loading System Context...'
-                                      : 'Loading architecture graph...'}
-                      </span>
-                      <span className="view-loading-subtitle">
-                        {isScanning
-                          ? scanProgress?.currentFile || scanProgress?.message || 'Updating graph database...'
-                          : 'Querying CodeExplorer server'}
-                      </span>
-                      {isScanning && (
-                        <div className="scan-progress-track" style={{ marginTop: 8 }}>
-                          <div className="scan-progress-bar" style={{ width: `${clampedPct}%` }} />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
+              </div>
+            </div>
           );
         })()}
 

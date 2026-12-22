@@ -1757,6 +1757,9 @@ fn resolve_rule_topic_entry(
             return Some((format!("{}:{raw}", rule.broker), ce_ontology::TargetRefKind::Concrete));
         }
     }
+    if ce_ontology::BrokerKind::is_in_process_label(rule.broker) {
+        return None;
+    }
     rule.static_topic
         .map(|s| (s.to_owned(), ce_ontology::TargetRefKind::Concrete))
         .or_else(|| resolve_bull_queue_fallback(rule.broker, is_pub, call.receiver))
@@ -1790,21 +1793,16 @@ fn apply_messaging_rules(
         let Some((topic, target_kind)) = resolve_rule_topic_entry(rule, call, is_pub) else {
             continue;
         };
-        let tid = ids::topic_id(rule.broker, &topic);
-        let mut tnode = ExtractedNode::new(&tid, NodeKind::Topic, &topic)
-            .with_path(file_path)
-            .with_file_path(file_path)
-            .with_prop("broker", json!(rule.broker));
-        if !target_kind.is_concrete() {
-            tnode = tnode.with_prop("target_kind", json!(target_kind.as_str()));
-        }
-        pf.add_node(tnode);
-        let rel = if is_pub {
-            RelationshipKind::Publishes
-        } else {
-            RelationshipKind::Consumes
-        };
-        pf.add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+        crate::semantics_structural::emit_messaging_node(
+            pf,
+            &call.enclosing_id,
+            rule.broker,
+            &topic,
+            is_pub,
+            Some(file_path),
+            None,
+            Some(target_kind),
+        );
     }
 }
 

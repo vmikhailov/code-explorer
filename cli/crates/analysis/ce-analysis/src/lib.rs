@@ -36,7 +36,7 @@ pub use evidence::{
     NodeEvidenceReport, format_database_evidence_text, format_edge_evidence_text,
     format_node_evidence_text, get_database_evidence, get_edge_evidence, get_node_evidence,
     resolve_recorded_database_evidence, resolve_recorded_edge_evidence,
-    resolve_recorded_node_evidence,
+    resolve_recorded_node_evidence, strip_ui_prefix,
 };
 pub use models::{
     AffectedTestEntry, AffectedTestGroup, AffectedTestsReport, ArchitectureMapReport,

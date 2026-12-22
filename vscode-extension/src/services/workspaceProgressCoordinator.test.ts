@@ -30,7 +30,7 @@ test('formatWorkspaceActivity: formats startup DB schema migration (v7 -> v9) di
   assert.equal(mig.statusBarLabel, 'Migrating DB 48%…');
   assert.equal(mig.treeLabel, 'Migrating graph database (48%)');
   assert.equal(mig.treeDescription, 'v7 → v9');
-  assert.equal(mig.detailMessage, 'Encoding numeric enums for Method nodes...');
+  assert.equal(mig.detailMessage, 'Migrating database schema (v7 → v9)');
 });
 
 test('formatWorkspaceActivity: formats scan stages and idle state cleanly', () => {
@@ -56,7 +56,7 @@ test('formatWorkspaceActivity: formats scan stages and idle state cleanly', () =
   assert.equal(scan.title, 'CodeExplorer: Rebuilding Workspace Graph');
   assert.equal(scan.statusBarLabel, 'Parsing 63%…');
   assert.equal(scan.treeLabel, 'Rebuilding workspace graph (63%)');
-  assert.equal(scan.detailMessage, 'src/Orders.Api/OrdersController.cs');
+  assert.equal(scan.detailMessage, 'Parsing source files');
 });
 
 test('WorkspaceProgressCoordinator: attaches single-flight progress loop on server start migration and refreshes on completion', async () => {
@@ -163,23 +163,106 @@ test('WorkspaceProgressCoordinator: attaches single-flight progress loop on serv
   assert.equal(progressTitles.length, 1);
   assert.equal(progressTitles[0], 'CodeExplorer: Migrating Graph Database (v7 → v9)');
   assert.ok(
-    progressReports.some((r) => r.message?.includes('25% — Converting NodeKind column...')),
+    progressReports.some((r) => r.message === 'Migrating database schema (v7 → v9) — 25%'),
     `Expected 25% report, got ${JSON.stringify(progressReports)}`
   );
   assert.ok(
-    progressReports.some((r) => r.message?.includes('80% — Checkpointing WAL...')),
+    progressReports.some((r) => r.message === 'Migrating database schema (v7 → v9) — 80%'),
     `Expected 80% report, got ${JSON.stringify(progressReports)}`
   );
   assert.ok(
-    progressReports.some((r) => r.message?.includes('100% — Database schema migrated')),
+    progressReports.some((r) => r.message === 'Database schema migrated — 100%'),
     `Expected 100% final report, got ${JSON.stringify(progressReports)}`
   );
   assert.equal(completedCalls, 1);
   assert.equal(projectCountSet, 2);
+  // While a Notification toast is shown, Status Bar displays a quiet spinner without duplicate %
   assert.equal(statusBarUpdates[0]?.scanning, true);
-  assert.equal(statusBarUpdates[0]?.label, 'Migrating DB 25%…');
+  assert.equal(statusBarUpdates[0]?.label, undefined);
   assert.equal(statusBarUpdates[statusBarUpdates.length - 1]?.scanning, false);
   assert.equal(coordinator.getSnapshot().active, false);
+
+  coordinator.dispose();
+});
+
+test('WorkspaceProgressCoordinator: quiet background scan uses Status Bar only, while explicit triggerScan uses Notification toast', async () => {
+  const bgQueue: ServerStatusDto[] = [
+    {
+      status: 'scanning',
+      isScanning: true,
+      scanProgress: { stage: 'layer3_4', percentage: 40, currentFile: 'src/Foo.cs' },
+    },
+    { status: 'ok', isScanning: false },
+  ];
+  const explicitQueue: ServerStatusDto[] = [
+    {
+      status: 'scanning',
+      isScanning: true,
+      scanProgress: { stage: 'layer3_4', percentage: 70, currentFile: 'src/Bar.cs' },
+    },
+    { status: 'ok', isScanning: false },
+  ];
+  let activeQueue = bgQueue;
+  const statusBarUpdates: Array<{ scanning: boolean; label?: string }> = [];
+  const progressTitles: string[] = [];
+  const progressReports: Array<{ increment?: number; message?: string }> = [];
+
+  const fakeSupervisor: any = {
+    setScanning(scanning: boolean, label?: string) {
+      statusBarUpdates.push({ scanning, label });
+    },
+    setProjectCount() {},
+    ensureReady: async () => ({ port: 19999, httpUrl: 'http://127.0.0.1:19999', wsUrl: 'ws://127.0.0.1:19999/ws' }),
+  };
+  const fakeTransport: any = {
+    onDidServerStart: () => ({ dispose: () => {} }),
+    getServerInfo: () => ({ port: 19999, httpUrl: 'http://127.0.0.1:19999', wsUrl: 'ws://127.0.0.1:19999/ws' }),
+    get: async (apiPath: string) =>
+      apiPath === '/api/status' ? (activeQueue.shift() ?? { status: 'ok', isScanning: false }) : [],
+    post: async () => ({
+      success: true,
+      started: true,
+      isScanning: true,
+      scanProgress: { stage: 'discovery', percentage: 10, currentFile: 'src/A.cs' },
+    }),
+  };
+
+  const coordinator = new WorkspaceProgressCoordinator(
+    fakeSupervisor,
+    fakeTransport,
+    () => 'C:/Work/ATS',
+    { appendLine: () => {} },
+    {
+      pollIntervalMs: 10,
+      withProgress: async (title, task) => {
+        progressTitles.push(title);
+        await task({ report: (val) => progressReports.push(val) });
+      },
+    }
+  );
+
+  // 1. Quiet background scan via probeAndAttach -> NO Notification toast, Status Bar shows %
+  await coordinator.probeAndAttach();
+  assert.equal(progressTitles.length, 0, 'Background scan must not pop a Notification toast');
+  assert.ok(
+    statusBarUpdates.some((u) => u.scanning && u.label === 'Parsing 40%…'),
+    `Expected Status Bar percentage during background scan, got ${JSON.stringify(statusBarUpdates)}`
+  );
+
+  // 2. Explicit user triggerScan -> Notification toast with calm phase label, Status Bar without %
+  statusBarUpdates.length = 0;
+  activeQueue = explicitQueue;
+  await coordinator.triggerScan('C:/Work/ATS', true);
+  assert.equal(progressTitles.length, 1);
+  assert.equal(progressTitles[0], 'CodeExplorer: Rebuilding Workspace Graph');
+  assert.ok(
+    progressReports.some((r) => r.message === 'Parsing source files — 70%'),
+    `Expected calm phase+pct report without file path, got ${JSON.stringify(progressReports)}`
+  );
+  assert.ok(
+    statusBarUpdates.filter((u) => u.scanning).every((u) => u.label === undefined),
+    `Expected quiet Status Bar spinner during explicit Notification, got ${JSON.stringify(statusBarUpdates)}`
+  );
 
   coordinator.dispose();
 });

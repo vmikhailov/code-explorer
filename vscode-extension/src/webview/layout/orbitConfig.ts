@@ -149,6 +149,7 @@ export function moveKindToOrbit(cfg: OrbitConfig, kind: string, tier: number | n
 }
 
 export const DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD = 10;
+export const DEFAULT_SPARSE_RING_NODE_LIMIT = 3;
 
 export interface CompactOrbitNodeInput {
   kind?: string;
@@ -156,9 +157,13 @@ export interface CompactOrbitNodeInput {
 }
 
 /**
- * Automatically merges adjacent populated orbits whose combined node count is `<= maxCombinedNodes`
- * (default 10), preserving radial order and always merging the sparsest adjacent pair first
- * (tie-breaking toward outer orbits so core/entrypoint inner rings stay distinct when possible).
+ * Automatically merges adjacent populated orbits when:
+ * - at least one of the two rings is sparse (`<= sparseRingLimit`, default 3 nodes), AND
+ * - their combined node count is `<= maxCombinedNodes` (default 10),
+ * while:
+ * - keeping a single-node Orbit 0 center hub (`r = 0`, e.g. Gateway/App) anchored at the center,
+ * - never collapsing a multi-tier architecture down to a single flat ring (`populated.length > 2`),
+ * - preserving strict ascending radial order (including dynamically appended high tiers > 5).
  *
  * Empty (unpopulated) tiers between merged orbits are NOT folded into the merged orbit array,
  * so merged orbit titles and legend rows only reflect actually populated tiers.
@@ -166,7 +171,8 @@ export interface CompactOrbitNodeInput {
 export function compactSparseOrbits(
   baseConfig: OrbitConfig,
   nodes: ReadonlyArray<CompactOrbitNodeInput>,
-  maxCombinedNodes = DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD
+  maxCombinedNodes = DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
+  sparseRingLimit = DEFAULT_SPARSE_RING_NODE_LIMIT
 ): OrbitConfig {
   if (maxCombinedNodes <= 1 || nodes.length === 0) {
     return baseConfig;
@@ -176,6 +182,8 @@ export function compactSparseOrbits(
   const knownTiers = new Set(working.orbits.flat());
   const nodeTiers: number[] = [];
 
+  const appendedHighTiers: number[] = [];
+
   for (const n of nodes) {
     const rawTier =
       n.kind && n.kind in working.kindTiers ? working.kindTiers[n.kind] : Math.floor(n.echelonTier);
@@ -183,11 +191,16 @@ export function compactSparseOrbits(
     nodeTiers.push(clamped);
     if (!knownTiers.has(clamped)) {
       knownTiers.add(clamped);
-      working.orbits.push([clamped]);
+      appendedHighTiers.push(clamped);
     }
   }
 
-  // Keep any dynamically appended high tiers (>5) ordered ascending at the outer edge
+  // Keep any dynamically appended high tiers (>5) ordered strictly ascending at the outer edge
+  // so Databases (e.g. tier 7) can never be placed inside Libraries (e.g. tier 6) by input order.
+  appendedHighTiers.sort((a, b) => a - b);
+  for (const t of appendedHighTiers) {
+    working.orbits.push([t]);
+  }
   const countByTier = new Map<number, number>();
   for (const t of nodeTiers) {
     countByTier.set(t, (countByTier.get(t) ?? 0) + 1);
@@ -205,13 +218,18 @@ export function compactSparseOrbits(
       const c = countOrbit(working.orbits[i]);
       if (c > 0) populated.push({ orbitIdx: i, count: c });
     }
-    if (populated.length <= 1) break;
+    if (populated.length <= 2) break;
 
     let bestPairIdx = -1;
     let bestCombined = Infinity;
     for (let p = 0; p < populated.length - 1; p++) {
-      const combined = populated[p].count + populated[p + 1].count;
-      // Tie-break `<=` prefers outer pairs so inner entrypoint orbit stays intact when sums tie
+      // Never swallow a single-node center hub (e.g. API Gateway at r = 0) into Orbit 1
+      if (p === 0 && populated[0].count === 1) continue;
+      const a = populated[p].count;
+      const b = populated[p + 1].count;
+      if (Math.min(a, b) > sparseRingLimit) continue;
+      const combined = a + b;
+      // Tie-break `<=` prefers outer pairs so inner domain/service rings stay distinct when sums tie
       if (combined <= maxCombinedNodes && combined <= bestCombined) {
         bestCombined = combined;
         bestPairIdx = p;

@@ -15,6 +15,9 @@ import {
   XIcon,
   EditIcon,
   PlusIcon,
+  LightbulbIcon,
+  AlertTriangleIcon,
+  FileTextIcon,
 } from '../../components/Icons';
 import { useServerTransport, webviewTransport } from '../../services/webviewTransport';
 
@@ -562,7 +565,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
         {!loading && totalGates === 0 && (
           <div className="domain-panel-empty-state">
             <div className="domain-empty-card">
-              <span className="domain-empty-icon">🛡️</span>
+              <span className="domain-empty-icon"><ShieldIcon size={20} /></span>
               <h4 className="domain-empty-title">No Gates Configured</h4>
               <p className="domain-empty-desc">
                 Define architectural invariants as OpenCypher rules in{' '}
@@ -764,11 +767,11 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
                         fontSize: '10.5px',
                       }}
                     >
-                      💡 {gate.remediation}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><LightbulbIcon size={12} /><span>{gate.remediation}</span></span>
                     </div>
                   )}
                   {gate.errorMessage && (
-                    <div style={{ color: '#fca5a5', fontSize: '10.5px' }}>⚠️ {gate.errorMessage}</div>
+                    <div style={{ color: '#fca5a5', fontSize: '10.5px', display: 'flex', alignItems: 'center', gap: 5 }}><AlertTriangleIcon size={12} /><span>{gate.errorMessage}</span></div>
                   )}
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
@@ -886,9 +889,12 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
                             <div style={{ fontSize: '10px', color: '#94a3b8' }}>→ {v.target}</div>
                           )}
                           {v.file && (
-                            <div style={{ fontSize: '10px', color: '#38bdf8' }}>
-                              📄 {v.file}
-                              {v.line > 0 ? `:${v.line}` : ''}
+                            <div style={{ fontSize: '10px', color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <FileTextIcon size={11} />
+                              <span>
+                                {v.file}
+                                {v.line > 0 ? `:${v.line}` : ''}
+                              </span>
                             </div>
                           )}
                         </div>

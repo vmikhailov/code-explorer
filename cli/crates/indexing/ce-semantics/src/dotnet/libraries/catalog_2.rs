@@ -82,7 +82,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 subscribe_methods: &[],
                 receiver_hints: &["mediat", "mediator", "sender", "publisher", "bus"],
                 topic_arg_index: 0,
-                static_topic: Some("mediatr-request"),
+                static_topic: None,
             }],
             outbound_http_rules: &[],
             sql_sink_rules: &[],

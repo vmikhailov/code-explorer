@@ -2,14 +2,15 @@
    Domain Microservice Map (Macro Architecture) Styles
    ========================================================================== */
 
-.domain-map-canvas-container {
+.domain-map-canvas-container,
+.domain-architecture-container {
   width: 100%;
   height: 100%;
   position: relative;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 50%, #111827 0%, #080c14 100%);
+  background: #0d1320;
 }
 
 .domain-cytoscape-wrapper {
@@ -1651,6 +1652,93 @@
   color: #94a3b8;
 }
 
+/* Compact borderless evidence disclosure inside Connection Details cards */
+.inspector-evidence-inline {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.inspector-evidence-inline-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: calc(100% + 10px);
+  margin: 0 -5px;
+  padding: 3px 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.inspector-evidence-inline-toggle:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+}
+
+.inspector-evidence-inline-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.inspector-evidence-count {
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748b;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  line-height: 1.5;
+}
+
+.inspector-evidence-chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.inspector-evidence-chip-toggle:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+}
+
+.inspector-evidence-chip-toggle.is-open {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.inspector-evidence-headless {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  min-width: 0;
+}
+
 /* Connection Lists — no nested scrollbars; outer .inspector-body scrolls smoothly */
 .inspector-connection-list,
 .inspector-conn-list {
@@ -2881,7 +2969,7 @@ body.ce-inspector-webview-body {
 }
 
 .domain-hud-slider-pill input[type="range"] {
-  width: 64px;
+  width: 128px;
   height: 14px;
   margin: 0;
   cursor: pointer;

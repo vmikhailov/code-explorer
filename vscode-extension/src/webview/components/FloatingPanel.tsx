@@ -407,7 +407,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       role="complementary"
       aria-label={ariaLabel || (typeof title === 'string' ? title : 'Floating Panel')}
     >
-      {isCollapsed ? (
+      {isCollapsed && !docked ? (
         /* Minimalist collapsed pill clinging to docked corner */
         <div
           className="floating-dock-collapsed-pill"
@@ -467,7 +467,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
                   </button>
                 )}
 
-                {onToggleCollapse && (
+                {onToggleCollapse && !docked && (
                   <button
                     type="button"
                     className="floating-dock-btn collapse-btn"

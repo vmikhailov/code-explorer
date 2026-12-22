@@ -7,8 +7,9 @@ import {
   NodeShape,
   resolveEntityKind,
 } from './entityBadges';
-import { HEXAGON_INNER_DASHED_PATH } from './iconRegistry';
 import { BUNDLED_ONTOLOGY_SCHEMA } from './ontologyModel';
+import { deriveVisibilityEntityTypes } from './components/DomainVisibilityPanel';
+import { EntityKind, SelectedNodeDetail } from './types';
 
 test('entityBadges: getEntityBadgeMeta maps all standard, L1-L5, and alias kinds with 3-shape grammar', () => {
   const cases: Array<{ kind: string; expectedCode: string; expectedBgColor: string; expectedShape: NodeShape }> = [
@@ -89,6 +90,46 @@ test('entityBadges: resolveEntityKind refines Type sub-kinds and preserves Folde
   assert.equal(resolveEntityKind('Type', { sub_kind: 'class' }), 'Type');
   assert.equal(resolveEntityKind('Folder'), 'Folder');
   assert.equal(resolveEntityKind('File'), 'File');
+  assert.equal(resolveEntityKind('Project', { role: 'CliTool' }), 'CliTool');
+  assert.equal(resolveEntityKind('Project', { entity_kind: 'ScriptProject' }), 'CliTool');
+  assert.equal(resolveEntityKind('CLI Tool'), 'CliTool');
+  assert.equal(resolveEntityKind('Workload', { primary_role: 'Worker' }), 'Worker');
+});
+
+test('DomainVisibilityPanel: deriveVisibilityEntityTypes includes CliTool, server-grouped categories, and server clusters without double-counting client groups', () => {
+  const mk = (id: string, kind: EntityKind, extra?: Partial<SelectedNodeDetail>): SelectedNodeDetail => ({
+    id,
+    name: id,
+    displayName: id,
+    kind,
+    displayTag: kind,
+    bgColor: '#334155',
+    borderColor: '#1e293b',
+    projects: [],
+    inboundCallsCount: 0,
+    outboundCallsCount: 0,
+    dbCount: 0,
+    messagingCount: 0,
+    ...extra,
+  });
+
+  const detailMap = new Map<string, SelectedNodeDetail>([
+    ['cli:1', mk('cli:1', 'CliTool')],
+    ['cli:2', mk('cli:2', 'CliTool')],
+    ['group:kind:CliTool', mk('group:kind:CliTool', 'CliTool', { isGroup: true, groupType: 'category' })],
+    ['srv-grp:worker', mk('srv-grp:worker', 'Worker', { isGroup: true, groupType: 'category', properties: { is_group: 'true', member_count: '4' } })],
+    ['cluster:domain:core', mk('cluster:domain:core', 'Group', { isGroup: true, groupType: 'cluster', properties: { is_cluster: 'true', member_count: '12' } })],
+    ['cluster:shared:dbs', mk('cluster:shared:dbs', 'Database', { isGroup: true, groupType: 'cluster', properties: { is_cluster: 'true', clusterKind: 'SharedInfra', member_count: '3' } })],
+  ]);
+
+  const items = deriveVisibilityEntityTypes(detailMap, new Set<EntityKind>(['CliTool', 'Topic']));
+  const byKind = new Map(items.map((it) => [it.kind, it]));
+
+  assert.equal(byKind.get('CliTool')?.count, 2, 'Client-synthesized group:kind:CliTool must not double-count raw CliTool nodes');
+  assert.equal(byKind.get('Worker')?.count, 4, 'Server-grouped category must surface with its member_count');
+  assert.equal(byKind.get('Group')?.count, 1, 'Server domain cluster must appear in Entity Types');
+  assert.equal(byKind.get('Database')?.count, 1, 'Server shared infra cluster must appear in Entity Types');
+  assert.equal(byKind.get('Topic')?.count, 0, 'Active groupedType missing from detailMap must stay visible to allow ungrouping');
 });
 
 test('entityBadges: getNodeBadgeSvgDataUri defaults to icon-only without 3-letter acronym and supports icon-code and metric modes', () => {
@@ -108,15 +149,32 @@ test('entityBadges: getNodeBadgeSvgDataUri defaults to icon-only without 3-lette
   assert.ok(decodedMetric.includes('42f'), 'metric mode should contain metric text');
 });
 
-test('entityBadges: getNodeBadgeSvgDataUri with isGroup returns flat-top dashed hexagonal frame and high-contrast count pill', () => {
-  const uriIcon = getNodeBadgeSvgDataUri('Topic', { isGroup: true, count: 14 });
+test('entityBadges: getNodeBadgeSvgDataUri with isGroup renders pure icon in icon-only mode and count pill in metric/icon-code modes', () => {
+  const uriIcon = getNodeBadgeSvgDataUri('Topic', { isGroup: true, count: 14, contentMode: 'icon' });
   const decodedIcon = decodeURIComponent(uriIcon.replace('data:image/svg+xml;utf8,', ''));
-  assert.ok(decodedIcon.includes('stroke-dasharray="4 2"'), 'Should contain dashed cluster contour');
-  assert.ok(decodedIcon.includes(HEXAGON_INNER_DASHED_PATH), 'Group badge should use flat-top hexagonal inner contour');
-  assert.ok(decodedIcon.includes('rgba(9, 13, 22, 0.80)'), 'Group badge should include high-contrast count pill');
-  assert.ok(decodedIcon.includes('×14'), 'Should contain count indicator ×14');
+  assert.ok(decodedIcon.includes('viewBox="0 0 74 64"'), 'Group badge should use hexagonal viewBox');
+  assert.ok(!decodedIcon.includes('stroke-dasharray'), 'Group badge should not include inner dashed contour noise');
+  assert.ok(!decodedIcon.includes('×14'), 'Icon Only mode must NOT render ×14 metric badge');
+  assert.ok(!decodedIcon.includes('rgba(9, 13, 22, 0.56)'), 'Icon Only mode must NOT render count pill backdrop');
+  assert.ok(!decodedIcon.includes('<text'), 'Icon Only mode must NOT render text inside icon');
+
+  const uriMetric = getNodeBadgeSvgDataUri('Topic', { isGroup: true, count: 14, contentMode: 'metric' });
+  const decodedMetric = decodeURIComponent(uriMetric.replace('data:image/svg+xml;utf8,', ''));
+  assert.ok(decodedMetric.includes('rgba(9, 13, 22, 0.56)'), 'Metric mode group badge should include clean frosted count pill');
+  assert.ok(decodedMetric.includes('×14'), 'Metric mode should contain count indicator ×14');
 
   const uriCode = getNodeBadgeSvgDataUri('Topic', { isGroup: true, count: 14, contentMode: 'icon-code' });
   const decodedCode = decodeURIComponent(uriCode.replace('data:image/svg+xml;utf8,', ''));
   assert.ok(decodedCode.includes('MSG ×14'), 'icon-code group should contain MSG ×14');
+
+  const uriCodeOnlySingle = getNodeBadgeSvgDataUri('Service', { contentMode: 'code' });
+  const decodedCodeOnlySingle = decodeURIComponent(uriCodeOnlySingle.replace('data:image/svg+xml;utf8,', ''));
+  assert.ok(decodedCodeOnlySingle.includes('>SVC</text>'), 'code mode single node should render centered SVC text');
+  assert.ok(!decodedCodeOnlySingle.includes('<g'), 'code mode single node should NOT render vector icon glyph');
+
+  const uriCodeOnlyGroup = getNodeBadgeSvgDataUri('Topic', { isGroup: true, count: 14, contentMode: 'code' });
+  const decodedCodeOnlyGroup = decodeURIComponent(uriCodeOnlyGroup.replace('data:image/svg+xml;utf8,', ''));
+  assert.ok(decodedCodeOnlyGroup.includes('>×14</text>'), 'code mode group should render centered ×14 text');
+  assert.ok(!decodedCodeOnlyGroup.includes('<g'), 'code mode group should NOT render vector icon glyph');
+  assert.ok(!decodedCodeOnlyGroup.includes('rgba(9, 13, 22, 0.56)'), 'code mode group should NOT render bottom frosted pill');
 });

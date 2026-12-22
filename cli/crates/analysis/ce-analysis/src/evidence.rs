@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 
 use ce_ontology::{
     decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql, NodeKind, RelationshipKind,
-    RolledUpEvidenceProps, PROJECT_AND_WORKLOAD_KINDS,
+    RolledUpEvidenceProps, Urn, PROJECT_AND_WORKLOAD_KINDS,
 };
 use ce_storage::GraphStore;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -120,40 +120,49 @@ struct LoadedNode {
     props: Map<String, Value>,
 }
 
-/// Strips legacy UI prefixes (`svc:`, `proj:`, `db:`, `ext:`, `topic:`, etc.).
+const UI_SHORT_PREFIXES: &[&str] = &["svc", "proj", "lib", "ext", "tbl", "ep", "pkg", "node"];
+
+const RESOURCE_URN_SHORT_DOMAINS: &[&str] = &["top", "es", "ext"];
+
+fn is_resource_urn_domain(domain: &str) -> bool {
+    matches!(
+        NodeKind::from_label(domain),
+        Some(NodeKind::Topic | NodeKind::Database | NodeKind::ExternalService)
+    ) || RESOURCE_URN_SHORT_DOMAINS
+        .iter()
+        .any(|d| domain.eq_ignore_ascii_case(d))
+}
+
+/// Strips ontology/UI prefixes (`service:`, `domain:`, `topic:`, `svc:`, `db:`, etc.)
+/// and extracts clean names from workspace resource URNs (`ws:top:<broker>:<name>`).
 pub fn strip_ui_prefix(raw: &str) -> String {
-    let trimmed = raw.trim();
-    for prefix in [
-        "svc:",
-        "service:",
-        "proj:",
-        "project:",
-        "lib:",
-        "library:",
-        "app:",
-        "worker:",
-        "cli:",
-        "db:",
-        "database:",
-        "ext:",
-        "external:",
-        "topic:",
-        "queue:",
-        "tbl:",
-        "table:",
-        "ep:",
-        "endpoint:",
-        "pkg:",
-        "package:",
-        "node:",
-    ] {
-        if let Some(rest) = trimmed
-            .get(..prefix.len())
-            .filter(|p| p.eq_ignore_ascii_case(prefix))
-            .map(|_| &trimmed[prefix.len()..])
+    let trimmed = raw.trim().trim_end_matches(':');
+    if let Some(urn) = Urn::try_parse(trimmed) {
+        if matches!(urn.prefix, "ws" | "workspace")
+            && let Some(path) = urn.path
         {
-            return rest.trim().to_owned();
+            let clean_path = path.trim_end_matches(':');
+            if is_resource_urn_domain(urn.domain)
+                && let Some((_, tail)) = clean_path.rsplit_once(':')
+                && !tail.is_empty()
+            {
+                return tail.to_owned();
+            }
+            return clean_path.to_owned();
         }
+        if urn.prefix.starts_with("urn:ce")
+            && let Some(name) = urn.name
+        {
+            return name.trim_end_matches(':').to_owned();
+        }
+    }
+    if let Some((pref, rest)) = trimmed.split_once(':')
+        && (NodeKind::from_label(pref).is_some()
+            || UI_SHORT_PREFIXES
+                .iter()
+                .any(|p| pref.eq_ignore_ascii_case(p)))
+    {
+        return rest.trim().trim_end_matches(':').to_owned();
     }
     trimmed.to_owned()
 }
@@ -191,6 +200,24 @@ pub fn resolve_recorded_edge_evidence(
     let kind_clause = kind_filter
         .map(|k| format!(" AND e.kind = {}", k.id()))
         .unwrap_or_default();
+    let rev_msg_clause = match kind_filter {
+        None
+        | Some(
+            RelationshipKind::PublishesTo
+            | RelationshipKind::PublishedBy
+            | RelationshipKind::Publishes
+            | RelationshipKind::Produces
+            | RelationshipKind::SubscribesTo
+            | RelationshipKind::SubscribedBy
+            | RelationshipKind::Subscribes
+            | RelationshipKind::Consumes,
+        ) => format!(
+            " OR (e.from_id IN ({tgt_list}) AND e.to_id IN ({src_list}) AND e.kind IN ({}, {}))",
+            RelationshipKind::PublishedBy.id(),
+            RelationshipKind::SubscribedBy.id(),
+        ),
+        _ => String::new(),
+    };
 
     let sql = format!(
         "SELECT e.from_id, e.to_id, e.kind, json(e.properties), \
@@ -198,7 +225,7 @@ pub fn resolve_recorded_edge_evidence(
          FROM edges e \
          JOIN nodes sf ON sf.nid = e.from_id \
          JOIN nodes st ON st.nid = e.to_id \
-         WHERE e.from_id IN ({src_list}) AND e.to_id IN ({tgt_list}){kind_clause} \
+         WHERE ((e.from_id IN ({src_list}) AND e.to_id IN ({tgt_list}){kind_clause}){rev_msg_clause}) \
            AND e.properties IS NOT NULL \
            AND json_extract(e.properties, '$.evidence_ids') IS NOT NULL;"
     );
@@ -1149,20 +1176,55 @@ fn load_matching_nodes(
         }
         let clean = strip_ui_prefix(trimmed);
         let mut params = BTreeMap::new();
+        params.insert("raw_exact".into(), json!(trimmed));
+        params.insert("clean_exact".into(), json!(&clean));
         params.insert("raw".into(), json!(trimmed.to_ascii_lowercase()));
         params.insert("clean".into(), json!(clean.to_ascii_lowercase()));
         let kind_clause = kind_filter
-            .map(|k| format!(" AND kind = {}", k.id()))
+            .map(|k| format!(" AND n.kind = {}", k.id()))
             .unwrap_or_default();
         let n_fp = resolved_fp_sql("n");
-        let sql = format!(
+
+        // Fast path 1: exact `idx_nodes_id` lookup (O(log N), < 0.1ms).
+        let exact_sql = format!(
             "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
              FROM nodes n \
-             WHERE (lower(n.id) = @raw OR lower(n.id) = @clean OR lower(coalesce(n.name, '')) = @clean){kind_clause} \
-             ORDER BY CASE WHEN lower(n.id) = @raw THEN 0 WHEN n.kind IN ({wk_sql}) THEN 1 WHEN n.kind IN ({res_sql}) THEN 2 ELSE 3 END \
+             WHERE (n.id = @raw_exact OR n.id = @clean_exact){kind_clause} \
              LIMIT 10;"
         );
-        for row in store.execute_sql(&sql, &params)?.rows {
+        let mut rows = store.execute_sql(&exact_sql, &params)?.rows;
+
+        // Fast path 2: indexed `idx_nodes_kind` scan over architectural + resource kinds (~100-300 rows).
+        if rows.is_empty() {
+            let scoped_kinds = if let Some(k) = kind_filter {
+                k.id().to_string()
+            } else {
+                format!("{wk_sql}, {res_sql}")
+            };
+            let scoped_sql = format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
+                 FROM nodes n \
+                 WHERE n.kind IN ({scoped_kinds}) \
+                   AND (lower(n.id) = @raw OR lower(n.id) = @clean OR lower(coalesce(n.name, '')) = @clean) \
+                 ORDER BY CASE WHEN lower(n.id) = @raw THEN 0 WHEN n.kind IN ({wk_sql}) THEN 1 ELSE 2 END \
+                 LIMIT 10;"
+            );
+            rows = store.execute_sql(&scoped_sql, &params)?.rows;
+        }
+
+        // Fallback 3: case-insensitive lookup across all kinds (only when no kind filter was specified).
+        if rows.is_empty() && kind_filter.is_none() {
+            let fallback_sql = format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
+                 FROM nodes n \
+                 WHERE (lower(n.id) = @raw OR lower(n.id) = @clean OR lower(coalesce(n.name, '')) = @clean) \
+                 ORDER BY CASE WHEN lower(n.id) = @raw THEN 0 ELSE 1 END \
+                 LIMIT 10;"
+            );
+            rows = store.execute_sql(&fallback_sql, &params)?.rows;
+        }
+
+        for row in rows {
             if let Some(node) = row_to_loaded_node(&row)
                 && seen.insert(node.nid)
             {

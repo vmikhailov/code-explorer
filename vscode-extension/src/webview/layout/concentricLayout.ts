@@ -122,8 +122,8 @@ export function computeAutoLayoutSizing(
   const n = Math.max(1, visibleNodeCount);
   const orbits = Math.max(1, orbitCount);
   const maxPerOrbit = Math.max(1, maxNodesPerOrbit);
-  const air = Math.max(0.5, Math.min(2.0, options?.air ?? 1.0));
-  const orbitGap = Math.max(0.5, Math.min(2.2, options?.orbitGap ?? 1.0));
+  const air = Math.max(0.1, Math.min(3.0, options?.air ?? 1.0));
+  const orbitGap = Math.max(0.2, Math.min(2.2, options?.orbitGap ?? 1.0));
 
   // Smooth log interpolation for baseIconSize: 64px (<=4 nodes) -> 36px (>=140 nodes)
   const logMin = Math.log(4);
@@ -134,17 +134,17 @@ export function computeAutoLayoutSizing(
   // Account for hexagonal group/cluster frames (~1.31x baseIconSize)
   const renderedNodeSize = hasGroups ? Math.round(baseIconSize * (68 / 52)) : baseIconSize;
 
-  // Label-safe arc clearance: never narrower than ~2.1x renderedNodeSize (or ~115px label budget) * air
+  // Label-safe arc clearance scaled smoothly by `air` (down to 0.1x for ultra-compact packing)
   const estLabelW = Math.max(renderedNodeSize * 2.12, hasGroups ? 168 : 114);
   const rawMinArc = Math.max(renderedNodeSize * 2.12, estLabelW) * air;
-  const minOrbitNodeDistance = Math.max(85, Math.min(420, Math.round(rawMinArc / 5) * 5));
+  const minOrbitNodeDistance = Math.max(24, Math.min(720, Math.round(rawMinArc / 5) * 5));
 
   // Edge-density-aware radial step scaled independently by `orbitGap`
   const avgCross = Math.max(0, options?.avgCrossEdges ?? 0);
   const densityBoost = Math.min(0.65, Math.sqrt(avgCross) * 0.12);
   const baseRadialMult = orbits <= 3 ? 1.85 : 2.0;
   const rawOrbitDist = renderedNodeSize * (baseRadialMult + densityBoost) * air * orbitGap;
-  const orbitDistance = Math.max(110, Math.min(720, Math.round(rawOrbitDist / 10) * 10));
+  const orbitDistance = Math.max(30, Math.min(1200, Math.round(rawOrbitDist / 10) * 10));
 
   // Simulate outer radius R_max matching computeConcentricLayout + computeConcentricOrbitFit,
   // then solve `fontSize` directly for crisp ~11.5px on-screen legibility.
@@ -172,11 +172,11 @@ export function computeAutoLayoutSizing(
   const avail = Math.max(120, Math.min(vpW, vpH) - 96);
   const estimatedFitZoom = Math.max(0.16, Math.min(1.35, avail / (2 * halfExtent)));
 
-  // Target ~11.8px on small graphs tapering gently to ~10.4px on dense 100+ node graphs
-  const targetScreenPx = 11.8 - t * 1.4;
-  const maxFontForIcon = Math.min(24, Math.max(11, Math.round(baseIconSize * 0.36)));
+  // Target ~17.7px on small graphs tapering gently to ~15.6px on dense 100+ node graphs
+  const targetScreenPx = 17.7 - t * 2.1;
+  const maxFontForIcon = Math.min(36, Math.max(17, Math.round(baseIconSize * 0.54)));
   const rawFont = Math.round(targetScreenPx / estimatedFitZoom);
-  const fontSize = Math.max(10, Math.min(maxFontForIcon, rawFont));
+  const fontSize = Math.max(15, Math.min(maxFontForIcon, rawFont));
 
   // Spacing multiplier returned as 1.0 because `air` and `orbitGap` are already baked directly into
   // `minOrbitNodeDistance` and `orbitDistance` (preventing double-scaling inside layouts).
@@ -316,10 +316,42 @@ function computeTopologicalEchelonsInternal(
       !isExternalOrLibraryKind(n.kind)
   );
   const coreIds = new Set(coreNodes.map((n) => n.id));
+  // Detect ubiquitous foundation libraries purely by fan-in (>= max(4, 25% of core workloads))
+  // and split them onto their own orbit between service libraries and databases whenever both exist.
+  const workloadCount = coreNodes.filter((n) => n.kind !== 'Topic').length;
+  const foundationThreshold = Math.max(4, Math.ceil(workloadCount * 0.25));
+  const libCallers = new Map<string, Set<string>>();
+  for (const e of rawEdges) {
+    if (e.source === e.target) continue;
+    let set = libCallers.get(e.target);
+    if (!set) {
+      set = new Set<string>();
+      libCallers.set(e.target, set);
+    }
+    set.add(e.source);
+  }
+  const foundationLibIds = new Set<string>();
+  let hasNonFoundationExt = false;
+  for (const n of allNodes) {
+    if (n.explicitTier !== undefined) continue;
+    if (n.kind === 'Library' || n.kind === 'SharedLibrary') {
+      const fanIn = libCallers.get(n.id)?.size ?? 0;
+      if (fanIn >= foundationThreshold) {
+        foundationLibIds.add(n.id);
+      } else {
+        hasNonFoundationExt = true;
+      }
+    } else if (isExternalOrLibraryKind(n.kind)) {
+      hasNonFoundationExt = true;
+    }
+  }
+  const splitFoundationOrbit = foundationLibIds.size > 0 && hasNonFoundationExt;
+
   const hasTable = allNodes.some((n) => isTableOrDataObjectKind(n.kind));
   const hasDb = allNodes.some((n) => isDatabaseOrStorageKind(n.kind));
   const hasExt = allNodes.some((n) => isExternalOrLibraryKind(n.kind));
-  const reservedTail = (hasTable ? 1 : 0) + (hasDb ? 1 : 0) + (hasExt ? 1 : 0);
+  const reservedTail =
+    (hasTable ? 1 : 0) + (hasDb ? 1 : 0) + (hasExt ? 1 : 0) + (splitFoundationOrbit ? 1 : 0);
   const maxCoreOrbits = Math.max(1, MAX_DYNAMIC_ORBITS - reservedTail);
 
   const coreEdges: Array<{ source: string; target: string }> = [];
@@ -443,18 +475,23 @@ function computeTopologicalEchelonsInternal(
     maxOrbit = res.maxOrbit;
   }
 
-  // Tail order from inner to outer: External Services & Libraries (penultimate) -> Tables -> Databases & Storage (outermost)
+  // Tail order from inner to outer:
+  // Service Libraries & Externals -> Foundation Libraries (if split) -> Tables -> Databases & Storage (outermost)
   const extTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
+  const foundationTier = splitFoundationOrbit
+    ? Math.min(MAX_DYNAMIC_ORBITS - 1, extTier + 1)
+    : extTier;
+  const lastLibOrExtTier = splitFoundationOrbit ? foundationTier : extTier;
   const tableTier =
     coreNodes.length === 0 && !hasExt
       ? 0
-      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasExt ? extTier + 1 : maxOrbit + 1);
+      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasExt ? lastLibOrExtTier + 1 : maxOrbit + 1);
   const dbTier =
     coreNodes.length === 0 && !hasExt && !hasTable
       ? 0
       : Math.min(
           MAX_DYNAMIC_ORBITS - 1,
-          hasTable ? tableTier + 1 : hasExt ? extTier + 1 : maxOrbit + 1
+          hasTable ? tableTier + 1 : hasExt ? lastLibOrExtTier + 1 : maxOrbit + 1
         );
 
   const echelonMap = new Map<string, number>();
@@ -465,6 +502,8 @@ function computeTopologicalEchelonsInternal(
       echelonMap.set(n.id, tableTier);
     } else if (isDatabaseOrStorageKind(n.kind)) {
       echelonMap.set(n.id, dbTier);
+    } else if (splitFoundationOrbit && foundationLibIds.has(n.id)) {
+      echelonMap.set(n.id, foundationTier);
     } else if (isExternalOrLibraryKind(n.kind)) {
       echelonMap.set(n.id, extTier);
     } else {
@@ -561,7 +600,8 @@ export function optimizeSlotAssignment(
   nodeAngles: Map<string, number>,
   nodeRadii: Map<string, number>,
   graphAdj: Map<string, Array<{ neighborId: string; weight: number }>>,
-  preserveInitialOrder = false
+  preserveInitialOrder = false,
+  blockIdByNode?: Map<string, string>
 ): void {
   const N = nodeIds.length;
   if (N === 0 || slotAngles.length === 0) return;
@@ -590,7 +630,10 @@ export function optimizeSlotAssignment(
         const rV = nodeRadii.get(v) ?? orbitRadius;
         const aV = nodeAngles.get(v)!;
         if (rV > 0) {
-          ext.push({ x: rV * Math.cos(aV), y: rV * Math.sin(aV), weight });
+          const degV = Math.max(1, (graphAdj.get(v) || []).length);
+          const hubDamp = 1 / Math.sqrt(degV);
+          const dirBoost = rV < orbitRadius ? 2.2 : rV > orbitRadius ? 0.65 : 1.0;
+          ext.push({ x: rV * Math.cos(aV), y: rV * Math.sin(aV), weight: weight * hubDamp * dirBoost });
         }
       }
     }
@@ -699,6 +742,11 @@ export function optimizeSlotAssignment(
     iter++;
     for (let i = 0; i < N; i++) {
       for (let j = i + 1; j < N; j++) {
+        if (blockIdByNode) {
+          const bi = blockIdByNode.get(assignment[i]);
+          const bj = blockIdByNode.get(assignment[j]);
+          if ((bi !== undefined || bj !== undefined) && bi !== bj) continue;
+        }
         if (swapCostDelta(i, j) < -1e-4) {
           const u = assignment[i];
           const v = assignment[j];
@@ -1062,23 +1110,190 @@ export function computeConcentricLayout(
 
   const ORBIT_SPREAD_FACTOR = 0.65;
 
+  // Hub-damped, inner-owner-prioritized barycentric angle + primary-owner contiguous block detection.
+  // Private satellites (nodes whose only inner-ring neighbor is one service P, plus 1-hop intra-ring
+  // satellites of P) stay anchored tightly to angle(P) as a contiguous fan so shared outer hubs
+  // (e.g. Core libraries or shared DBs) never rip a service's libraries apart or interleave them.
+  const hubDampedWeight = (neighborId: string, baseWeight: number, currentRadius: number): number => {
+    const deg = Math.max(1, (graphAdj.get(neighborId) || []).length);
+    const rN = nodeRadii.get(neighborId) ?? currentRadius;
+    const dirBoost = rN < currentRadius ? 2.5 : rN > currentRadius ? 0.6 : 1.0;
+    return (baseWeight * dirBoost) / Math.sqrt(deg);
+  };
+
+  const computeOwnerBlocks = (orbitNodeIds: string[], orbitRadius: number): {
+    ownerByNode: Map<string, string>;
+    multiBlockIdByNode: Map<string, string>;
+  } => {
+    const ringSet = new Set(orbitNodeIds);
+    const ownerByNode = new Map<string, string>();
+    const innerOwnersByNode = new Map<string, string[]>();
+
+    let adjacentInnerRadius = 0;
+    for (const id of orbitNodeIds) {
+      const innerOwners: string[] = [];
+      for (const { neighborId } of graphAdj.get(id) || []) {
+        const rN = nodeRadii.get(neighborId) ?? 0;
+        if (rN > 0 && rN < orbitRadius && nodeAngles.has(neighborId)) {
+          innerOwners.push(neighborId);
+          if (rN > adjacentInnerRadius) adjacentInnerRadius = rN;
+        }
+      }
+      innerOwnersByNode.set(id, innerOwners);
+      if (innerOwners.length === 1) {
+        ownerByNode.set(id, innerOwners[0]);
+      }
+    }
+
+    // Pass 2: 1-hop intra-ring propagation for indirect private satellites (e.g. Service -> Logic -> Data)
+    for (const id of orbitNodeIds) {
+      if (ownerByNode.has(id) || (innerOwnersByNode.get(id)?.length ?? 0) > 0) continue;
+      const candidateOwners = new Set<string>();
+      for (const { neighborId } of graphAdj.get(id) || []) {
+        if (ringSet.has(neighborId)) {
+          const own = ownerByNode.get(neighborId);
+          if (own) candidateOwners.add(own);
+        }
+      }
+      if (candidateOwners.size === 1) {
+        ownerByNode.set(id, Array.from(candidateOwners)[0]);
+      }
+    }
+
+    // Pass 3: Dominant inner-owner resolution for service-owned libraries also referenced by a gateway
+    // or 1-2 peer consumers (e.g. Customer.GraphQL used by Customer + WebAppGateway, with intra-ring
+    // edges to Customer.Contracts / Customer.Logic). Ubiquitous foundation libs (fan-in >= 4) stay free.
+    for (const id of orbitNodeIds) {
+      if (ownerByNode.has(id)) continue;
+      const candidates = innerOwnersByNode.get(id) ?? [];
+      if (candidates.length < 2 || candidates.length > 3) continue;
+
+      const intraNbrs = (graphAdj.get(id) || [])
+        .map((n) => n.neighborId)
+        .filter((nid) => ringSet.has(nid));
+
+      let bestOwner = '';
+      let bestScore = -1;
+      let secondScore = -1;
+
+      for (const cand of candidates) {
+        let score = 1 / Math.sqrt(Math.max(1, (graphAdj.get(cand) || []).length));
+        const rC = nodeRadii.get(cand) ?? 0;
+        if (adjacentInnerRadius > 0 && Math.abs(rC - adjacentInnerRadius) < 1e-3) {
+          score += 1.0;
+        }
+        for (const nbr of intraNbrs) {
+          if (ownerByNode.get(nbr) === cand) {
+            score += 3.0;
+          } else if (innerOwnersByNode.get(nbr)?.includes(cand)) {
+            score += 1.5;
+          }
+        }
+        if (score > bestScore) {
+          secondScore = bestScore;
+          bestScore = score;
+          bestOwner = cand;
+        } else if (score > secondScore) {
+          secondScore = score;
+        }
+      }
+
+      if (bestOwner && bestScore >= secondScore + 1.0) {
+        ownerByNode.set(id, bestOwner);
+      }
+    }
+
+    const membersByOwner = new Map<string, number>();
+    for (const own of ownerByNode.values()) {
+      membersByOwner.set(own, (membersByOwner.get(own) ?? 0) + 1);
+    }
+    const multiBlockIdByNode = new Map<string, string>();
+    for (const [id, own] of ownerByNode.entries()) {
+      if ((membersByOwner.get(own) ?? 0) >= 2) {
+        multiBlockIdByNode.set(id, own);
+      }
+    }
+    return { ownerByNode, multiBlockIdByNode };
+  };
+
+  const computeIdealAngleForOrbitNode = (
+    id: string,
+    orbitRadius: number,
+    ownerByNode: Map<string, string>,
+    multiBlockIdByNode: Map<string, string>,
+    fallbackAngle?: number
+  ): number | null => {
+    const primaryOwner = multiBlockIdByNode.get(id);
+    if (primaryOwner && nodeAngles.has(primaryOwner)) {
+      const ownerAngle = nodeAngles.get(primaryOwner)!;
+      // Nudge slightly (±0.025 rad) toward secondary non-owner pulls to minimize crossings inside the fan
+      // without ever breaking contiguity around ownerAngle.
+      const secondary = (graphAdj.get(id) || []).filter(
+        (n) =>
+          n.neighborId !== primaryOwner &&
+          nodeAngles.has(n.neighborId) &&
+          (nodeRadii.get(n.neighborId) ?? 0) > 0
+      );
+      if (secondary.length > 0) {
+        const secAngle = circularMean(
+          secondary.map((n) => ({
+            angle: nodeAngles.get(n.neighborId)!,
+            weight: hubDampedWeight(n.neighborId, n.weight, orbitRadius),
+          }))
+        );
+        const delta = Math.atan2(Math.sin(secAngle - ownerAngle), Math.cos(secAngle - ownerAngle));
+        const clampedNudge = Math.max(-0.025, Math.min(0.025, delta * 0.04));
+        return normalizeAngle(ownerAngle + clampedNudge);
+      }
+      return ownerAngle;
+    }
+
+    const singleOwner = ownerByNode.get(id);
+    if (singleOwner && nodeAngles.has(singleOwner)) {
+      const ownerAngle = nodeAngles.get(singleOwner)!;
+      const others = (graphAdj.get(id) || []).filter(
+        (n) =>
+          n.neighborId !== singleOwner &&
+          nodeAngles.has(n.neighborId) &&
+          (nodeRadii.get(n.neighborId) ?? 0) > 0
+      );
+      if (others.length === 0) return ownerAngle;
+      return circularMean([
+        { angle: ownerAngle, weight: hubDampedWeight(singleOwner, 3.0, orbitRadius) },
+        ...others.map((n) => ({
+          angle: nodeAngles.get(n.neighborId)!,
+          weight: hubDampedWeight(n.neighborId, n.weight * 0.5, orbitRadius),
+        })),
+      ]);
+    }
+
+    const nbrs = (graphAdj.get(id) || []).filter(
+      (n) => nodeAngles.has(n.neighborId) && (nodeRadii.get(n.neighborId) ?? 1) > 0
+    );
+    if (nbrs.length > 0) {
+      return circularMean(
+        nbrs.map((n) => ({
+          angle: nodeAngles.get(n.neighborId)!,
+          weight: hubDampedWeight(n.neighborId, n.weight, orbitRadius),
+        }))
+      );
+    }
+    return fallbackAngle ?? null;
+  };
+
   // Outward sweep for subsequent rings
   if (firstNonZeroRingIdx !== -1) {
     for (let idx = firstNonZeroRingIdx + 1; idx < populatedOrbits.length; idx++) {
       const orbit = populatedOrbits[idx];
+      const { ownerByNode, multiBlockIdByNode } = computeOwnerBlocks(orbit.nodeIds, orbit.radius);
       const connected: string[] = [];
       const disconnected: string[] = [];
       const ideal = new Map<string, number>();
 
       orbit.nodeIds.forEach((id) => {
-        const nbrs = (graphAdj.get(id) || []).filter(
-          (n) => nodeAngles.has(n.neighborId) && (nodeRadii.get(n.neighborId) ?? 1) > 0
-        );
-        if (nbrs.length > 0) {
-          ideal.set(
-            id,
-            circularMean(nbrs.map((n) => ({ angle: nodeAngles.get(n.neighborId)!, weight: n.weight })))
-          );
+        const ang = computeIdealAngleForOrbitNode(id, orbit.radius, ownerByNode, multiBlockIdByNode);
+        if (ang !== null) {
+          ideal.set(id, ang);
           connected.push(id);
         } else {
           disconnected.push(id);
@@ -1125,7 +1340,7 @@ export function computeConcentricLayout(
         (a, b) => toUnrolled(relaxed.get(a) ?? 0) - toUnrolled(relaxed.get(b) ?? 0)
       );
       const slotAngles = sortedIds.map((id) => relaxed.get(id) ?? 0);
-      optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
+      optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true, multiBlockIdByNode);
     }
 
     // Multi-pass iterative barycentric + 2-opt relaxation to globally minimize chord lengths
@@ -1133,19 +1348,17 @@ export function computeConcentricLayout(
       // Inward sweep (preserve innermost non-zero ring as a full-circle anchor so orbits don't collapse to one side)
       for (let idx = populatedOrbits.length - 2; idx > firstNonZeroRingIdx; idx--) {
         const orbit = populatedOrbits[idx];
+        const { ownerByNode, multiBlockIdByNode } = computeOwnerBlocks(orbit.nodeIds, orbit.radius);
         const ideal = new Map<string, number>();
         orbit.nodeIds.forEach((id) => {
-          const nbrs = (graphAdj.get(id) || []).filter(
-            (n) => nodeAngles.has(n.neighborId) && (nodeRadii.get(n.neighborId) ?? 1) > 0
+          const ang = computeIdealAngleForOrbitNode(
+            id,
+            orbit.radius,
+            ownerByNode,
+            multiBlockIdByNode,
+            nodeAngles.get(id) ?? 0.0
           );
-          if (nbrs.length > 0) {
-            ideal.set(
-              id,
-              circularMean(nbrs.map((n) => ({ angle: nodeAngles.get(n.neighborId)!, weight: n.weight })))
-            );
-          } else {
-            ideal.set(id, nodeAngles.get(id) ?? 0.0);
-          }
+          ideal.set(id, ang ?? nodeAngles.get(id) ?? 0.0);
         });
         const relaxed = relaxOrbitWithBadgeExclusion(
           orbit.nodeIds,
@@ -1165,25 +1378,23 @@ export function computeConcentricLayout(
           (a, b) => toUnrolled(relaxed.get(a) ?? 0) - toUnrolled(relaxed.get(b) ?? 0)
         );
         const slotAngles = sortedIds.map((id) => relaxed.get(id) ?? 0);
-        optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
+        optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true, multiBlockIdByNode);
       }
 
       // Outward sweep
       for (let idx = firstNonZeroRingIdx + 1; idx < populatedOrbits.length; idx++) {
         const orbit = populatedOrbits[idx];
+        const { ownerByNode, multiBlockIdByNode } = computeOwnerBlocks(orbit.nodeIds, orbit.radius);
         const ideal = new Map<string, number>();
         orbit.nodeIds.forEach((id) => {
-          const nbrs = (graphAdj.get(id) || []).filter(
-            (n) => nodeAngles.has(n.neighborId) && (nodeRadii.get(n.neighborId) ?? 1) > 0
+          const ang = computeIdealAngleForOrbitNode(
+            id,
+            orbit.radius,
+            ownerByNode,
+            multiBlockIdByNode,
+            nodeAngles.get(id) ?? 0.0
           );
-          if (nbrs.length > 0) {
-            ideal.set(
-              id,
-              circularMean(nbrs.map((n) => ({ angle: nodeAngles.get(n.neighborId)!, weight: n.weight })))
-            );
-          } else {
-            ideal.set(id, nodeAngles.get(id) ?? 0.0);
-          }
+          ideal.set(id, ang ?? nodeAngles.get(id) ?? 0.0);
         });
         const relaxed = relaxOrbitWithBadgeExclusion(
           orbit.nodeIds,
@@ -1203,7 +1414,7 @@ export function computeConcentricLayout(
           (a, b) => toUnrolled(relaxed.get(a) ?? 0) - toUnrolled(relaxed.get(b) ?? 0)
         );
         const slotAngles = sortedIds.map((id) => relaxed.get(id) ?? 0);
-        optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
+        optimizeSlotAssignment(sortedIds, slotAngles, orbit.radius, nodeAngles, nodeRadii, graphAdj, true, multiBlockIdByNode);
       }
     }
     // Sparse-orbit collinearity & transit-edge staggering pass:

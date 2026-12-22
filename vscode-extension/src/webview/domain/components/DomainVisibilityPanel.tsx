@@ -1,9 +1,23 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import { SelectedNodeDetail, EntityKind, CustomNodeGroup } from '../types';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import {
+  SelectedNodeDetail,
+  EntityKind,
+  CustomNodeGroup,
+  CustomNodeGroupInput,
+  SmartGroupKey,
+  SmartGroupRule,
+} from '../types';
 import { FloatingPanel } from '../../components/FloatingPanel';
-import { EyeIcon, GroupGridIcon, RotateCcwIcon, XIcon, SettingsIcon } from '../../components/Icons';
+import { EyeIcon, GroupGridIcon, RotateCcwIcon, XIcon, SettingsIcon, ZapIcon, LayersIcon } from '../../components/Icons';
 import { EntityNodeBadge, getEntityBadgeMeta } from '../entityBadges';
 import { matchesSearchPattern } from '../searchUtils';
+import {
+  SmartEdgeLike,
+  computeSmartPartitions,
+  getAvailableSmartKeys,
+  getSmartGroupKeyMeta,
+  resolveGroupMemberIds,
+} from '../smartGrouping';
 
 export interface HiddenItem {
   id: string;
@@ -16,19 +30,25 @@ export interface HiddenItem {
 
 export interface DomainVisibilityPanelProps {
   nodeDetailMap: Map<string, SelectedNodeDetail>;
+  rawEdges?: SmartEdgeLike[];
   echelonMap?: Map<string, number>;
   hiddenNodeIds?: Set<string>;
   hiddenTypes?: Set<EntityKind>;
   hiddenOrbitTiers?: Set<number>;
   hideSingleConnectionDbs?: boolean;
+  muteFoundationLibEdges?: boolean;
+  hidePrivateLibs?: boolean;
+  hideFoundationLibs?: boolean;
   hideIsolatedNodes?: boolean;
   showTransitiveEdges?: boolean;
   groupedTypes?: Set<EntityKind>;
   onToggleTypeGrouping?: (kind: EntityKind) => void;
   customGroups?: CustomNodeGroup[];
-  onCreateCustomGroup?: (name: string, nodeIds: string[]) => void;
+  onCreateCustomGroup?: (name: string, nodeIds: string[], rule?: SmartGroupRule) => void;
+  onCreateCustomGroups?: (groups: CustomNodeGroupInput[]) => void;
   onToggleCustomGroupCollapse?: (groupId: string) => void;
   onDeleteCustomGroup?: (groupId: string) => void;
+  onDeleteCustomGroupBatch?: (batchId: string) => void;
   onSelectGroupNode?: (groupId: string) => void;
   counts?: {
     ingress?: number;
@@ -37,6 +57,10 @@ export interface DomainVisibilityPanelProps {
     cli?: number;
     testSuites?: number;
     libraries?: number;
+    foundationLibs?: number;
+    foundationLibThreshold?: number;
+    privateLibs?: number;
+    sharedLibs?: number;
     databases?: number;
     singleConnDbs?: number;
     sharedDbs?: number;
@@ -50,6 +74,9 @@ export interface DomainVisibilityPanelProps {
   onRestoreAll?: () => void;
   onToggleType?: (kind: EntityKind) => void;
   onToggleSingleConnectionDbs?: () => void;
+  onToggleMuteFoundationLibEdges?: () => void;
+  onTogglePrivateLibs?: () => void;
+  onToggleFoundationLibs?: () => void;
   onToggleIsolatedNodes?: () => void;
   onToggleTransitiveEdges?: () => void;
   isCollapsed?: boolean;
@@ -61,7 +88,7 @@ export interface DomainVisibilityPanelProps {
   customPresetsSlot?: React.ReactNode;
 }
 
-interface EntityTypeItem {
+export interface EntityTypeItem {
   kind: EntityKind;
   label: string;
   icon: string;
@@ -69,11 +96,68 @@ interface EntityTypeItem {
   count: number;
 }
 
+export function isClientSynthesizedGroupId(id: string): boolean {
+  return id.startsWith('group:kind:') || id.startsWith('group:custom:');
+}
+
+/**
+ * Derives the visible entity type summary cards from `nodeDetailMap`.
+ * - Skips client-synthesized group nodes (`group:kind:*` / `group:custom:*`) so underlying raw
+ *   members are not double-counted.
+ * - Counts server-grouped category nodes (`properties.is_group === 'true'`) by their `member_count`
+ *   and server cluster nodes (`isGroup` without `group:` prefix) as 1 visible cluster node,
+ *   so every ontological entity type visible on the canvas (including `CliTool`, `Worker`, etc.)
+ *   appears in the Inspector and can be hidden or grouped.
+ * - Keeps active `groupedTypes` entries visible even if server-side collapsing removed raw members.
+ */
+export function deriveVisibilityEntityTypes(
+  nodeDetailMap: Map<string, SelectedNodeDetail>,
+  groupedTypes?: Set<EntityKind>
+): EntityTypeItem[] {
+  const countsByKind = new Map<EntityKind, number>();
+  for (const [id, node] of nodeDetailMap.entries()) {
+    if (isClientSynthesizedGroupId(id)) continue;
+    if (node.isGroup) {
+      if (node.properties?.is_group === 'true') {
+        const mc = parseInt(node.properties.member_count || '1', 10);
+        const weight = Number.isFinite(mc) && mc > 0 ? mc : 1;
+        countsByKind.set(node.kind, (countsByKind.get(node.kind) ?? 0) + weight);
+      } else {
+        countsByKind.set(node.kind, (countsByKind.get(node.kind) ?? 0) + 1);
+      }
+      continue;
+    }
+    countsByKind.set(node.kind, (countsByKind.get(node.kind) ?? 0) + 1);
+  }
+  if (groupedTypes) {
+    for (const kind of groupedTypes) {
+      if (!countsByKind.has(kind)) {
+        countsByKind.set(kind, 0);
+      }
+    }
+  }
+  return Array.from(countsByKind.entries())
+    .map(([kind, count]) => {
+      const meta = getEntityBadgeMeta(kind);
+      return {
+        kind,
+        label: meta.label,
+        icon: meta.code,
+        color: meta.bgColor,
+        count,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
 export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (props) => {
   const hiddenNodeIds = props.hiddenNodeIds || new Set<string>();
   const hiddenTypes = props.hiddenTypes || new Set<EntityKind>();
   const hiddenOrbitTiers = props.hiddenOrbitTiers || new Set<number>();
   const hideSingleConnectionDbs = !!props.hideSingleConnectionDbs;
+  const muteFoundationLibEdges = props.muteFoundationLibEdges !== false;
+  const hidePrivateLibs = !!props.hidePrivateLibs;
+  const hideFoundationLibs = !!props.hideFoundationLibs;
   const hideIsolatedNodes = !!props.hideIsolatedNodes;
   const showTransitiveEdges = !!props.showTransitiveEdges;
   const unhideNode = props.onUnhideNode;
@@ -82,6 +166,9 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
   const setIsHiddenPanelCollapsed = props.onToggleCollapse;
   const toggleType = props.onToggleType;
   const toggleSingleConnDbs = props.onToggleSingleConnectionDbs;
+  const toggleMuteFoundationLibs = props.onToggleMuteFoundationLibEdges;
+  const togglePrivateLibs = props.onTogglePrivateLibs;
+  const toggleFoundationLibs = props.onToggleFoundationLibs;
   const toggleIsolated = props.onToggleIsolatedNodes;
   const toggleTransitive = props.onToggleTransitiveEdges;
   const nodeDetailMap = props.nodeDetailMap;
@@ -90,29 +177,154 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
   const toggleTypeGrouping = props.onToggleTypeGrouping;
   const customGroups: CustomNodeGroup[] = props.customGroups || [];
   const createCustomGroup = props.onCreateCustomGroup;
+  const createCustomGroups = props.onCreateCustomGroups;
   const toggleCustomGroupCollapse = props.onToggleCustomGroupCollapse;
   const deleteCustomGroup = props.onDeleteCustomGroup;
+  const deleteCustomGroupBatch = props.onDeleteCustomGroupBatch;
   const onSelectGroupNode = props.onSelectGroupNode;
+  const rawEdges: SmartEdgeLike[] = props.rawEdges || [];
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCreatingGroup, setIsCreatingGroup] = useState(false);
+  const [isSmartGrouping, setIsSmartGrouping] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [groupEntitySearch, setGroupEntitySearch] = useState('');
+  const [saveAsDynamicRule, setSaveAsDynamicRule] = useState(false);
   const [groupSelectedNodeIds, setGroupSelectedNodeIds] = useState<Set<string>>(new Set());
+
+  // Smart Group builder state
+  const [smartScopeKind, setSmartScopeKind] = useState<EntityKind | 'ALL'>('ALL');
+  const [smartKey, setSmartKey] = useState<SmartGroupKey>('prefix');
+  const [smartDepth, setSmartDepth] = useState<number>(2);
+  const [smartSelectedBuckets, setSmartSelectedBuckets] = useState<Set<string>>(new Set());
+
+  // All visible raw nodes eligible for smart grouping & live rule evaluation
+  const visibleRawNodes = useMemo(() => {
+    const list: SelectedNodeDetail[] = [];
+    for (const [id, node] of nodeDetailMap.entries()) {
+      if (isClientSynthesizedGroupId(id)) continue;
+      if (hiddenNodeIds.has(id)) continue;
+      if (hiddenTypes.has(node.kind)) continue;
+      if (node.isGroup) continue;
+      list.push(node);
+    }
+    return list;
+  }, [nodeDetailMap, hiddenNodeIds, hiddenTypes]);
+
+  const smartScopeKinds = useMemo(
+    () => (smartScopeKind === 'ALL' ? undefined : [smartScopeKind]),
+    [smartScopeKind]
+  );
+
+  const smartScopeOptions = useMemo(() => {
+    const counts = new Map<EntityKind, number>();
+    for (const n of visibleRawNodes) {
+      counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .filter(([, c]) => c >= 2)
+      .map(([kind, count]) => ({
+        kind,
+        label: getEntityBadgeMeta(kind).label,
+        count,
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [visibleRawNodes]);
+
+  const availableSmartKeys = useMemo(
+    () =>
+      isSmartGrouping
+        ? getAvailableSmartKeys(visibleRawNodes, rawEdges, smartScopeKinds, props.echelonMap)
+        : [],
+    [isSmartGrouping, visibleRawNodes, rawEdges, smartScopeKinds, props.echelonMap]
+  );
+
+  // Auto-select the first productive key (and its recommended depth) when opening or changing scope
+  useEffect(() => {
+    if (!isSmartGrouping || availableSmartKeys.length === 0) return;
+    const currentOpt = availableSmartKeys.find((k) => k.key === smartKey);
+    if (!currentOpt || currentOpt.bucketCount === 0) {
+      const firstUseful = availableSmartKeys.find((k) => k.bucketCount > 0);
+      if (firstUseful) {
+        setSmartKey(firstUseful.key);
+        setSmartDepth(firstUseful.recommendedDepth);
+      }
+    }
+  }, [isSmartGrouping, availableSmartKeys, smartKey]);
+
+  const smartBuckets = useMemo(() => {
+    if (!isSmartGrouping) return [];
+    return computeSmartPartitions(visibleRawNodes, rawEdges, {
+      scopeKinds: smartScopeKinds,
+      key: smartKey,
+      depth: smartDepth,
+      minSize: 2,
+      echelonMap: props.echelonMap,
+    });
+  }, [isSmartGrouping, visibleRawNodes, rawEdges, smartScopeKinds, smartKey, smartDepth, props.echelonMap]);
+
+  // Select all preview buckets by default whenever buckets change
+  useEffect(() => {
+    setSmartSelectedBuckets(new Set(smartBuckets.map((b) => b.keyValue)));
+  }, [smartBuckets]);
+
+  const handleApplySmartGroups = useCallback(() => {
+    const chosen = smartBuckets.filter((b) => smartSelectedBuckets.has(b.keyValue));
+    if (chosen.length === 0) return;
+
+    const meta = getSmartGroupKeyMeta(smartKey);
+    const depthSuffix = meta.supportsDepth ? ` ·${smartDepth}` : '';
+    const scopeSuffix =
+      smartScopeKind === 'ALL' ? '' : ` · ${getEntityBadgeMeta(smartScopeKind).label}s`;
+    const batchId = `sb_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
+    const batchLabel = `By ${meta.shortLabel}${depthSuffix}${scopeSuffix}`;
+
+    const inputs: CustomNodeGroupInput[] = chosen.map((b) => ({
+      name: b.label,
+      nodeIds: b.nodeIds,
+      rule: {
+        scopeKinds: smartScopeKinds,
+        key: smartKey,
+        keyValue: b.keyValue,
+        ...(meta.supportsDepth ? { depth: smartDepth } : {}),
+      },
+      batchId,
+      batchLabel,
+    }));
+
+    if (createCustomGroups) {
+      createCustomGroups(inputs);
+    } else if (createCustomGroup) {
+      for (const item of inputs) {
+        createCustomGroup(item.name, item.nodeIds, item.rule);
+      }
+    }
+    setIsSmartGrouping(false);
+  }, [
+    smartBuckets,
+    smartSelectedBuckets,
+    smartKey,
+    smartDepth,
+    smartScopeKind,
+    smartScopeKinds,
+    createCustomGroups,
+    createCustomGroup,
+  ]);
 
   const availableNodesForGroup = useMemo(() => {
     const list: SelectedNodeDetail[] = [];
     const q = groupEntitySearch.trim();
-    for (const [id, node] of nodeDetailMap.entries()) {
-      if (hiddenNodeIds.has(id)) continue;
-      if (hiddenTypes.has(node.kind)) continue;
-      if (node.isGroup) continue;
+    for (const node of visibleRawNodes) {
       if (q) {
         const fields = [
           node.displayName,
           node.name,
           node.kind,
           node.displayTag,
+          node.language,
+          node.framework,
+          node.domain,
+          node.primaryFilePath,
           node.id,
         ];
         if (!matchesSearchPattern(fields, q)) continue;
@@ -121,7 +333,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
     }
     list.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
     return list;
-  }, [nodeDetailMap, hiddenNodeIds, hiddenTypes, groupEntitySearch]);
+  }, [visibleRawNodes, groupEntitySearch]);
 
   const areAllMatchingSelected = useMemo(() => {
     if (availableNodesForGroup.length === 0) return false;
@@ -146,42 +358,83 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
 
   const handleCreateGroupSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (groupSelectedNodeIds.size === 0 || !createCustomGroup) return;
-    const name = newGroupName.trim() || `Group (${groupSelectedNodeIds.size})`;
-    createCustomGroup(name, Array.from(groupSelectedNodeIds));
+    const q = groupEntitySearch.trim();
+    const useRule = saveAsDynamicRule && q.length > 0;
+    const effectiveIds = useRule
+      ? availableNodesForGroup.map((n) => n.id)
+      : Array.from(groupSelectedNodeIds);
+    if (effectiveIds.length === 0 || !createCustomGroup) return;
+    const name = newGroupName.trim() || (useRule ? q : `Group (${effectiveIds.length})`);
+    createCustomGroup(name, effectiveIds, useRule ? { query: q } : undefined);
     setNewGroupName('');
     setGroupEntitySearch('');
+    setSaveAsDynamicRule(false);
     setGroupSelectedNodeIds(new Set());
     setIsCreatingGroup(false);
   };
+
+  // Resolve live member counts for custom/smart groups so dynamic rules display accurate counts
+  const resolvedGroupCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of customGroups) {
+      if (g.rule) {
+        map.set(
+          g.id,
+          resolveGroupMemberIds(g, visibleRawNodes, rawEdges, props.echelonMap).length
+        );
+      } else {
+        map.set(g.id, g.nodeIds.length);
+      }
+    }
+    return map;
+  }, [customGroups, visibleRawNodes, rawEdges, props.echelonMap]);
+
+  // Organize customGroups into smart batches and standalone manual/rule groups
+  const { smartBatches, standaloneCustomGroups } = useMemo(() => {
+    const batchOrder: string[] = [];
+    const batchMap = new Map<string, { batchId: string; label: string; groups: CustomNodeGroup[] }>();
+    const standalone: CustomNodeGroup[] = [];
+    for (const g of customGroups) {
+      if (g.batchId) {
+        let entry = batchMap.get(g.batchId);
+        if (!entry) {
+          entry = {
+            batchId: g.batchId,
+            label: g.batchLabel || 'Smart Group',
+            groups: [],
+          };
+          batchMap.set(g.batchId, entry);
+          batchOrder.push(g.batchId);
+        }
+        entry.groups.push(g);
+      } else {
+        standalone.push(g);
+      }
+    }
+    return {
+      smartBatches: batchOrder.map((id) => batchMap.get(id)!),
+      standaloneCustomGroups: standalone,
+    };
+  }, [customGroups]);
 
   const [hiddenSearchQuery, setHiddenSearchQuery] = useState('');
 
   const hasCustomPresets = Boolean(props.customPresetsSlot);
 
-  // Derive entity types directly from the ontological node kinds present in the graph (no view-side mapping)
-  const entityTypes: EntityTypeItem[] = useMemo(() => {
-    const countsByKind = new Map<EntityKind, number>();
-    for (const node of nodeDetailMap.values()) {
-      if (node.isGroup) continue;
-      countsByKind.set(node.kind, (countsByKind.get(node.kind) ?? 0) + 1);
-    }
-    return Array.from(countsByKind.entries()).map(([kind, count]) => {
-      const meta = getEntityBadgeMeta(kind);
-      return {
-        kind,
-        label: meta.label,
-        icon: meta.code,
-        color: meta.bgColor,
-        count,
-      };
-    });
-  }, [nodeDetailMap]);
+  // Derive entity types directly from the ontological node kinds present in the graph (including server clusters & server-grouped categories)
+  const entityTypes: EntityTypeItem[] = useMemo(
+    () => deriveVisibilityEntityTypes(nodeDetailMap, groupedTypes),
+    [nodeDetailMap, groupedTypes]
+  );
 
   const entityTypeCounts = useMemo(
     () => ({
       singleConnDbs: props.counts?.singleConnDbs ?? 0,
       sharedDbs: props.counts?.sharedDbs ?? 0,
+      foundationLibs: props.counts?.foundationLibs ?? 0,
+      foundationLibThreshold: props.counts?.foundationLibThreshold ?? 4,
+      privateLibs: props.counts?.privateLibs ?? 0,
+      sharedLibs: props.counts?.sharedLibs ?? 0,
       transitiveCalls: props.counts?.transitiveCalls ?? 0,
     }),
     [props.counts]
@@ -192,6 +445,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
     const items: HiddenItem[] = [];
 
     for (const [id, node] of nodeDetailMap.entries()) {
+      if (isClientSynthesizedGroupId(id)) continue;
       let isHidden = false;
       let reason = 'Manual';
 
@@ -367,37 +621,334 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
 
       {/* 2. Node Groups */}
       <div className="visibility-section">
-        <div className="visibility-section-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="visibility-section-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
           <div>
             <span className="visibility-section-title">Node Groups</span>
-            <span className="visibility-section-hint">Collapse entities into summary discs</span>
+            <span className="visibility-section-hint">Group by key, live rule, or manual selection</span>
           </div>
-          <button
-            type="button"
-            className="visibility-new-group-btn"
-            onClick={() => setIsCreatingGroup((prev) => !prev)}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="visibility-smart-group-btn"
+              onClick={() => {
+                setIsSmartGrouping((prev) => {
+                  const next = !prev;
+                  if (next) setIsCreatingGroup(false);
+                  return next;
+                });
+              }}
+              style={{
+                background: isSmartGrouping ? 'rgba(139, 92, 246, 0.25)' : 'rgba(139, 92, 246, 0.12)',
+                border: `1px solid ${isSmartGrouping ? 'rgba(167, 139, 250, 0.65)' : 'rgba(167, 139, 250, 0.32)'}`,
+                borderRadius: 4,
+                color: isSmartGrouping ? '#ddd6fe' : '#c4b5fd',
+                padding: '2px 7px',
+                fontSize: '10.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+              title="Automatically group nodes by prefix, folder, engine, language, domain, connectivity, or identical neighbors"
+            >
+              {isSmartGrouping ? 'Close' : <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><ZapIcon size={11} /><span>Smart</span></span>}
+            </button>
+            <button
+              type="button"
+              className="visibility-new-group-btn"
+              onClick={() => {
+                setIsCreatingGroup((prev) => {
+                  const next = !prev;
+                  if (next) setIsSmartGrouping(false);
+                  return next;
+                });
+              }}
+              style={{
+                background: isCreatingGroup ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.06)',
+                border: `1px solid ${isCreatingGroup ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.12)'}`,
+                borderRadius: 4,
+                color: isCreatingGroup ? '#38bdf8' : '#cbd5e1',
+                padding: '2px 7px',
+                fontSize: '10.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {isCreatingGroup ? 'Cancel' : '+ Manual'}
+            </button>
+          </div>
+        </div>
+
+        {/* Smart Group Drawer (Scope + Key + Live Preview) */}
+        {isSmartGrouping && (
+          <div
             style={{
-              background: isCreatingGroup ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.06)',
-              border: `1px solid ${isCreatingGroup ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.12)'}`,
-              borderRadius: 4,
-              color: isCreatingGroup ? '#38bdf8' : '#cbd5e1',
-              padding: '2px 8px',
-              fontSize: '10.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
+              marginTop: 6,
+              padding: '8px',
+              background: 'rgba(15, 23, 42, 0.55)',
+              border: '1px solid rgba(167, 139, 250, 0.35)',
+              borderRadius: 6,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
             }}
           >
-            {isCreatingGroup ? 'Cancel' : '+ New Group'}
-          </button>
-        </div>
+            {/* Scope chips */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: '9.5px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#94a3b8' }}>
+                Scope
+              </span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={() => setSmartScopeKind('ALL')}
+                  style={{
+                    background: smartScopeKind === 'ALL' ? 'rgba(139, 92, 246, 0.3)' : 'rgba(255, 255, 255, 0.05)',
+                    border: `1px solid ${smartScopeKind === 'ALL' ? 'rgba(167, 139, 250, 0.6)' : 'rgba(255, 255, 255, 0.1)'}`,
+                    borderRadius: 4,
+                    color: smartScopeKind === 'ALL' ? '#ede9fe' : '#cbd5e1',
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    padding: '2px 6px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  All ({visibleRawNodes.length})
+                </button>
+                {smartScopeOptions.map((opt) => {
+                  const active = smartScopeKind === opt.kind;
+                  return (
+                    <button
+                      key={opt.kind}
+                      type="button"
+                      onClick={() => setSmartScopeKind(opt.kind)}
+                      style={{
+                        background: active ? 'rgba(139, 92, 246, 0.3)' : 'rgba(255, 255, 255, 0.05)',
+                        border: `1px solid ${active ? 'rgba(167, 139, 250, 0.6)' : 'rgba(255, 255, 255, 0.1)'}`,
+                        borderRadius: 4,
+                        color: active ? '#ede9fe' : '#cbd5e1',
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        padding: '2px 6px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {opt.label} ({opt.count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Key selector + optional depth control */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: '9.5px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#94a3b8' }}>
+                  Group by
+                </span>
+                {getSmartGroupKeyMeta(smartKey).supportsDepth && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                    <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>Depth</span>
+                    {Array.from(
+                      { length: getSmartGroupKeyMeta(smartKey).maxDepth ?? 2 },
+                      (_, i) => i + 1
+                    ).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setSmartDepth(d)}
+                        style={{
+                          background: smartDepth === d ? 'rgba(139, 92, 246, 0.35)' : 'rgba(255, 255, 255, 0.06)',
+                          border: `1px solid ${smartDepth === d ? 'rgba(167, 139, 250, 0.65)' : 'rgba(255, 255, 255, 0.12)'}`,
+                          borderRadius: 3,
+                          color: smartDepth === d ? '#f5f3ff' : '#94a3b8',
+                          fontSize: '10px',
+                          fontWeight: 600,
+                          width: 20,
+                          height: 18,
+                          padding: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <select
+                value={smartKey}
+                onChange={(e) => {
+                  const nextKey = e.target.value as SmartGroupKey;
+                  setSmartKey(nextKey);
+                  const found = availableSmartKeys.find((k) => k.key === nextKey);
+                  if (found) setSmartDepth(found.recommendedDepth);
+                }}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  background: '#0f172a',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  borderRadius: 4,
+                  padding: '4px 6px',
+                  fontSize: '11px',
+                  color: '#f1f5f9',
+                  outline: 'none',
+                }}
+              >
+                {availableSmartKeys
+                  .slice()
+                  .sort((a, b) => (b.bucketCount > 0 ? 1 : 0) - (a.bucketCount > 0 ? 1 : 0))
+                  .map((opt) => (
+                    <option key={opt.key} value={opt.key} disabled={opt.bucketCount === 0}>
+                      {opt.label} — {opt.bucketCount > 0 ? `${opt.bucketCount} ${opt.bucketCount === 1 ? 'group' : 'groups'} (${opt.matchedNodeCount})` : 'no groups'}
+                    </option>
+                  ))}
+              </select>
+              <span style={{ fontSize: '9.5px', color: '#64748b', lineHeight: 1.3 }}>
+                {getSmartGroupKeyMeta(smartKey).description}
+              </span>
+            </div>
+
+            {/* Live bucket preview */}
+            {smartBuckets.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>
+                    Preview ({smartSelectedBuckets.size}/{smartBuckets.length} selected)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (smartSelectedBuckets.size === smartBuckets.length) {
+                        setSmartSelectedBuckets(new Set());
+                      } else {
+                        setSmartSelectedBuckets(new Set(smartBuckets.map((b) => b.keyValue)));
+                      }
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#a78bfa',
+                      fontSize: '10px',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    {smartSelectedBuckets.size === smartBuckets.length ? 'Deselect All' : 'Select All'}
+                  </button>
+                </div>
+                <div
+                  style={{
+                    maxHeight: 156,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                  }}
+                >
+                  {smartBuckets.map((bucket) => {
+                    const checked = smartSelectedBuckets.has(bucket.keyValue);
+                    return (
+                      <label
+                        key={bucket.keyValue}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 6,
+                          padding: '4px 5px',
+                          borderRadius: 4,
+                          background: checked ? 'rgba(139, 92, 246, 0.14)' : 'rgba(255, 255, 255, 0.02)',
+                          border: `1px solid ${checked ? 'rgba(167, 139, 250, 0.3)' : 'transparent'}`,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setSmartSelectedBuckets((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(bucket.keyValue)) next.delete(bucket.keyValue);
+                              else next.add(bucket.keyValue);
+                              return next;
+                            });
+                          }}
+                          style={{ marginTop: 2, cursor: 'pointer' }}
+                        />
+                        <EntityNodeBadge kind={bucket.dominantKind || 'Group'} size={18} isGroup />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {bucket.label}
+                            </span>
+                            <span style={{ fontSize: '9.5px', color: '#c4b5fd', flexShrink: 0 }}>
+                              ({bucket.nodeIds.length})
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '9.5px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {bucket.sampleNames.join(', ')}
+                            {bucket.nodeIds.length > bucket.sampleNames.length ? ', …' : ''}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, paddingTop: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsSmartGrouping(false)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#94a3b8',
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                      padding: '3px 8px',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={smartSelectedBuckets.size === 0}
+                    onClick={handleApplySmartGroups}
+                    style={{
+                      background: smartSelectedBuckets.size > 0 ? '#7c3aed' : 'rgba(255, 255, 255, 0.08)',
+                      color: smartSelectedBuckets.size > 0 ? '#ffffff' : '#64748b',
+                      border: 'none',
+                      borderRadius: 4,
+                      padding: '3px 10px',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: smartSelectedBuckets.size > 0 ? 'pointer' : 'default',
+                    }}
+                  >
+                    Apply ({smartSelectedBuckets.size} {smartSelectedBuckets.size === 1 ? 'group' : 'groups'})
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: '10.5px', color: '#64748b', fontStyle: 'italic', padding: '2px 0' }}>
+                No groups of ≥ 2 entities for this key &amp; scope. Try another key, depth, or scope.
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Active Groups List */}
         <div className="visibility-groups-list" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
           {/* Active Category Groups */}
           {Array.from(groupedTypes).map((kind) => {
-            const count = Array.from(nodeDetailMap.values()).filter(
-              (n) => n.kind === kind && !hiddenNodeIds.has(n.id)
-            ).length;
+            let count = 0;
+            for (const [id, n] of nodeDetailMap.entries()) {
+              if (isClientSynthesizedGroupId(id) || hiddenNodeIds.has(id) || n.kind !== kind) continue;
+              if (n.isGroup && n.properties?.is_group === 'true') {
+                const mc = parseInt(n.properties.member_count || '1', 10);
+                count += Number.isFinite(mc) && mc > 0 ? mc : 1;
+              } else if (!n.isGroup) {
+                count += 1;
+              }
+            }
             const meta = getEntityBadgeMeta(kind);
             return (
               <div
@@ -442,9 +993,124 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
             );
           })}
 
-          {/* Active Custom Groups */}
-          {customGroups.map((group) => {
-            const memberCount = group.nodeIds.length;
+          {/* Smart Group Batches */}
+          {smartBatches.map((batch) => (
+            <div
+              key={batch.batchId}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                padding: '6px 7px',
+                background: 'rgba(124, 58, 237, 0.09)',
+                border: '1px solid rgba(167, 139, 250, 0.28)',
+                borderRadius: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: '10px', fontWeight: 700, color: '#ddd6fe', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <ZapIcon size={11} />
+                  <span>{batch.label} ({batch.groups.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (deleteCustomGroupBatch) {
+                      deleteCustomGroupBatch(batch.batchId);
+                    } else if (deleteCustomGroup) {
+                      for (const g of batch.groups) deleteCustomGroup(g.id);
+                    }
+                  }}
+                  title="Ungroup all groups in this smart partition"
+                  style={{
+                    background: 'none',
+                    border: '1px solid rgba(167, 139, 250, 0.35)',
+                    borderRadius: 3,
+                    color: '#c4b5fd',
+                    fontSize: '9.5px',
+                    padding: '1px 6px',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  Ungroup All
+                </button>
+              </div>
+              {batch.groups.map((group) => {
+                const memberCount = resolvedGroupCounts.get(group.id) ?? group.nodeIds.length;
+                return (
+                  <div
+                    key={group.id}
+                    className="visibility-group-item"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '4px 6px',
+                      background: 'rgba(15, 23, 42, 0.45)',
+                      border: '1px solid rgba(255, 255, 255, 0.06)',
+                      borderRadius: 4,
+                    }}
+                  >
+                    <div
+                      style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: onSelectGroupNode ? 'pointer' : 'default', minWidth: 0, flex: 1 }}
+                      onClick={() => onSelectGroupNode?.(`group:custom:${group.id}`)}
+                      title={`Inspect ${group.name}`}
+                    >
+                      <EntityNodeBadge kind="Group" size={18} />
+                      <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <span style={{ fontSize: '10.5px', fontWeight: 600, color: '#e0e7ff' }}>
+                          {group.name}
+                        </span>
+                        <span style={{ fontSize: '9.5px', color: '#a5b4fc', marginLeft: 4 }}>
+                          ({memberCount})
+                        </span>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <button
+                        type="button"
+                        onClick={() => toggleCustomGroupCollapse && toggleCustomGroupCollapse(group.id)}
+                        title={group.collapsed ? 'Expand to individual nodes' : 'Collapse into summary node'}
+                        style={{
+                          background: group.collapsed ? 'rgba(56, 189, 248, 0.15)' : 'rgba(255, 255, 255, 0.06)',
+                          border: `1px solid ${group.collapsed ? 'rgba(56, 189, 248, 0.4)' : 'rgba(255, 255, 255, 0.12)'}`,
+                          borderRadius: 3,
+                          color: group.collapsed ? '#38bdf8' : '#cbd5e1',
+                          fontSize: '9.5px',
+                          padding: '1px 5px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {group.collapsed ? 'Expand' : 'Collapse'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteCustomGroup && deleteCustomGroup(group.id)}
+                        title="Remove group"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#94a3b8',
+                          fontSize: '11px',
+                          padding: '1px 3px',
+                          cursor: 'pointer',
+                          lineHeight: 1,
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+
+          {/* Standalone Manual / Live-Rule Custom Groups */}
+          {standaloneCustomGroups.map((group) => {
+            const memberCount = resolvedGroupCounts.get(group.id) ?? group.nodeIds.length;
+            const isDynamic = Boolean(group.rule);
             return (
               <div
                 key={group.id}
@@ -454,24 +1120,29 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   padding: '5px 8px',
-                  background: 'rgba(79, 70, 229, 0.12)',
-                  border: '1px solid rgba(79, 70, 229, 0.35)',
+                  background: isDynamic ? 'rgba(124, 58, 237, 0.12)' : 'rgba(79, 70, 229, 0.12)',
+                  border: `1px solid ${isDynamic ? 'rgba(167, 139, 250, 0.35)' : 'rgba(79, 70, 229, 0.35)'}`,
                   borderRadius: 5,
                 }}
               >
                 <div
                   style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: onSelectGroupNode ? 'pointer' : 'default', minWidth: 0, flex: 1 }}
                   onClick={() => onSelectGroupNode?.(`group:custom:${group.id}`)}
-                  title={`Inspect ${group.name}`}
+                  title={isDynamic && group.rule?.query ? `Live rule: ${group.rule.query}` : `Inspect ${group.name}`}
                 >
                   <EntityNodeBadge kind="Group" size={20} />
-                  <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#e0e7ff' }}>
+                  <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#e0e7ff', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {group.name}
                     </span>
-                    <span style={{ fontSize: '9.5px', color: '#a5b4fc', marginLeft: 4 }}>
+                    <span style={{ fontSize: '9.5px', color: '#a5b4fc', flexShrink: 0 }}>
                       ({memberCount})
                     </span>
+                    {isDynamic && (
+                      <span style={{ fontSize: '8.5px', background: 'rgba(167, 139, 250, 0.2)', color: '#ddd6fe', padding: '1px 4px', borderRadius: 3, flexShrink: 0 }}>
+                        Rule
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -512,9 +1183,9 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
             );
           })}
 
-          {groupedTypes.size === 0 && customGroups.length === 0 && !isCreatingGroup && (
+          {groupedTypes.size === 0 && customGroups.length === 0 && !isCreatingGroup && !isSmartGrouping && (
             <div style={{ fontSize: '10.5px', color: '#64748b', fontStyle: 'italic', padding: '2px 0' }}>
-              No active groups. Click ⊞ on an entity type above, Shift+Click nodes on canvas, or create a group below.
+              No active groups. Use Smart to partition by key, click ⊞ on an entity type, or Shift+Click nodes.
             </div>
           )}
         </div>
@@ -644,9 +1315,32 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
               })}
             </div>
 
+            {groupEntitySearch.trim().length > 0 && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: '10.5px',
+                  color: saveAsDynamicRule ? '#ddd6fe' : '#94a3b8',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={saveAsDynamicRule}
+                  onChange={(e) => setSaveAsDynamicRule(e.target.checked)}
+                  style={{ cursor: 'pointer' }}
+                />
+                <span>Save filter as live dynamic rule ({availableNodesForGroup.length} matching)</span>
+              </label>
+            )}
+
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingTop: 4 }}>
               <span style={{ fontSize: '10px', color: '#94a3b8' }}>
-                {groupSelectedNodeIds.size} selected
+                {saveAsDynamicRule && groupEntitySearch.trim()
+                  ? `Live rule: ${availableNodesForGroup.length} matching`
+                  : `${groupSelectedNodeIds.size} selected`}
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
@@ -663,23 +1357,29 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
                 >
                   Cancel
                 </button>
-                <button
-                  type="button"
-                  disabled={groupSelectedNodeIds.size === 0}
-                  onClick={handleCreateGroupSubmit}
-                  style={{
-                    background: groupSelectedNodeIds.size > 0 ? '#0284c7' : 'rgba(255, 255, 255, 0.08)',
-                    color: groupSelectedNodeIds.size > 0 ? '#ffffff' : '#64748b',
-                    border: 'none',
-                    borderRadius: 4,
-                    padding: '3px 10px',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    cursor: groupSelectedNodeIds.size > 0 ? 'pointer' : 'default',
-                  }}
-                >
-                  Create Group ({groupSelectedNodeIds.size})
-                </button>
+                {(() => {
+                  const useRule = saveAsDynamicRule && groupEntitySearch.trim().length > 0;
+                  const count = useRule ? availableNodesForGroup.length : groupSelectedNodeIds.size;
+                  return (
+                    <button
+                      type="button"
+                      disabled={count === 0}
+                      onClick={handleCreateGroupSubmit}
+                      style={{
+                        background: count > 0 ? (useRule ? '#7c3aed' : '#0284c7') : 'rgba(255, 255, 255, 0.08)',
+                        color: count > 0 ? '#ffffff' : '#64748b',
+                        border: 'none',
+                        borderRadius: 4,
+                        padding: '3px 10px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        cursor: count > 0 ? 'pointer' : 'default',
+                      }}
+                    >
+                      {useRule ? `Create Rule (${count})` : `Create Group (${count})`}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           </form>
@@ -719,6 +1419,75 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
             </button>
           )}
 
+          {/* Mute Ubiquitous Foundation Library Edges */}
+          {!hasCustomPresets && toggleMuteFoundationLibs && (entityTypeCounts.foundationLibs > 0 || !muteFoundationLibEdges) && (
+            <button
+              type="button"
+              className={`visibility-preset-item ${muteFoundationLibEdges ? 'is-active' : ''}`}
+              onClick={toggleMuteFoundationLibs}
+              title={`Fade edges to ubiquitous foundation libraries (fan-in ≥ ${entityTypeCounts.foundationLibThreshold}) until hovered or selected`}
+            >
+              <div className="visibility-preset-main">
+                <EntityNodeBadge kind="Library" size={20} />
+                <div className="visibility-preset-text">
+                  <span className="visibility-preset-label">Mute Foundation Lib Edges</span>
+                  <span className="visibility-preset-desc">
+                    {`${entityTypeCounts.foundationLibs} ubiquitous libs (fan-in ≥ ${entityTypeCounts.foundationLibThreshold}) — reveal on hover`}
+                  </span>
+                </div>
+              </div>
+              <div className={`visibility-preset-toggle ${muteFoundationLibEdges ? 'is-on' : ''}`}>
+                {muteFoundationLibEdges ? 'ON' : 'OFF'}
+              </div>
+            </button>
+          )}
+
+          {/* Hide 1:1 Private Service Libraries */}
+          {!hasCustomPresets && togglePrivateLibs && (entityTypeCounts.privateLibs > 0 || hidePrivateLibs) && (
+            <button
+              type="button"
+              className={`visibility-preset-item ${hidePrivateLibs ? 'is-active' : ''}`}
+              onClick={togglePrivateLibs}
+              title="Hide internal libraries referenced by only 1 service, leaving shared contracts and foundation libraries"
+            >
+              <div className="visibility-preset-main">
+                <EntityNodeBadge kind="Library" size={20} />
+                <div className="visibility-preset-text">
+                  <span className="visibility-preset-label">Hide 1:1 Private Libs</span>
+                  <span className="visibility-preset-desc">
+                    {`${entityTypeCounts.privateLibs} private / ${entityTypeCounts.sharedLibs} shared`}
+                  </span>
+                </div>
+              </div>
+              <div className={`visibility-preset-toggle ${hidePrivateLibs ? 'is-on' : ''}`}>
+                {hidePrivateLibs ? 'ON' : 'OFF'}
+              </div>
+            </button>
+          )}
+
+          {/* Hide Ubiquitous Foundation Libraries */}
+          {!hasCustomPresets && toggleFoundationLibs && (entityTypeCounts.foundationLibs > 0 || hideFoundationLibs) && (
+            <button
+              type="button"
+              className={`visibility-preset-item ${hideFoundationLibs ? 'is-active' : ''}`}
+              onClick={toggleFoundationLibs}
+              title={`Hide ubiquitous foundation libraries (fan-in ≥ ${entityTypeCounts.foundationLibThreshold}) completely`}
+            >
+              <div className="visibility-preset-main">
+                <EntityNodeBadge kind="Library" size={20} />
+                <div className="visibility-preset-text">
+                  <span className="visibility-preset-label">Hide Foundation Libs</span>
+                  <span className="visibility-preset-desc">
+                    {`${entityTypeCounts.foundationLibs} platform/core libs (fan-in ≥ ${entityTypeCounts.foundationLibThreshold})`}
+                  </span>
+                </div>
+              </div>
+              <div className={`visibility-preset-toggle ${hideFoundationLibs ? 'is-on' : ''}`}>
+                {hideFoundationLibs ? 'ON' : 'OFF'}
+              </div>
+            </button>
+          )}
+
           {/* Hide Isolated Components */}
           <button
             type="button"
@@ -727,7 +1496,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
             title="Hide isolated components that have zero inbound or outbound connections"
           >
             <div className="visibility-preset-main">
-              <span className="visibility-preset-icon">🏝️</span>
+              <span className="visibility-preset-icon"><LayersIcon size={13} /></span>
               <div className="visibility-preset-text">
                 <span className="visibility-preset-label">Hide Isolated</span>
                 <span className="visibility-preset-desc">Nodes with 0 calls or dependencies</span>
@@ -844,7 +1613,7 @@ export const DomainVisibilityPanel: React.FC<DomainVisibilityPanelProps> = (prop
           {allHiddenItems.length === 0 && (
             <div className="domain-panel-empty-state" style={{ padding: '16px 8px' }}>
               <div className="domain-empty-card" style={{ padding: '12px' }}>
-                <span className="domain-empty-icon" style={{ fontSize: '20px' }}>👁️</span>
+                <span className="domain-empty-icon"><EyeIcon size={20} /></span>
                 <h4 className="domain-empty-title" style={{ fontSize: '11.5px', margin: '4px 0' }}>All Entities Visible</h4>
                 <p className="domain-empty-desc" style={{ fontSize: '10.5px' }}>
                   Use the quick toggles and presets above to hide services, tests, or databases.

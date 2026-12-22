@@ -1,0 +1,36 @@
+id: SIG-RS-B-009
+name: In-Process Messaging Isolation (Use Canonical BrokerKind::is_in_process)
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Production code in `ce-indexing/src/` and `ce-http-server/src/` must never hardcode
+  in-process messaging broker string literals (`mediatr`, `cqrs-bus`, `eventemitter`,
+  `in-memory`, `mediatr-request`) in filter or dispatch calls. In-process messaging is
+  separated into `Message` nodes at L4 extraction via `BrokerKind::is_in_process()`, and
+  all query/clustering layers must delegate exclusively to `BrokerKind::is_in_process` /
+  `BrokerKind::is_in_process_label` / `BrokerKind::IN_PROCESS_SQL_IN`.
+remediation: >
+  Replace inline broker string checks with `ce_ontology::BrokerKind::is_in_process_label(...)`
+  or `ce_ontology::BrokerKind::IN_PROCESS_SQL_IN`.
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-RS-B-009.json
+query: |
+  MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
+  WHERE (fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/apps/ce-http-server/src/')
+    AND NOT fn.file_path ENDS WITH 'tests.rs'
+    AND NOT coalesce(fn.is_test, false)
+    AND lit.value IN [
+      'mediatr',
+      ':mediatr:',
+      'mediatr-request',
+      'cqrs-bus',
+      'eventemitter',
+      'in-memory',
+      ':in-memory:'
+    ]
+  RETURN fn.file_path AS file, fn.start_line AS line, fn.name AS symbol, lit.value AS target
+  ORDER BY fn.file_path, fn.start_line

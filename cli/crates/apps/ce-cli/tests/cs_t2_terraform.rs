@@ -946,7 +946,14 @@ resource "aws_db_instance" "this" {
 
     let store = ws.scan();
     let projects = query_strings(&store, "MATCH (p:Project) RETURN p.name");
-    assert!(projects.len() >= 3, "got {projects:?}");
+    assert!(
+        projects.iter().any(|p| p == "Orders.Api") && projects.iter().any(|p| p == "infra"),
+        "expected Orders.Api + aggregated infra project, got {projects:?}"
+    );
+    assert!(
+        !projects.iter().any(|p| p == "prod" || p == "rds"),
+        "nested plain Terraform subdirs must aggregate into `infra`, got {projects:?}"
+    );
 
     let dbs = query_strings(&store, "MATCH (d:Database) RETURN d.name");
     assert!(dbs.iter().any(|d| d.eq_ignore_ascii_case("orders")), "got {dbs:?}");
@@ -961,12 +968,15 @@ resource "aws_db_instance" "this" {
         &store,
         "MATCH (src)-[:USES_DB]->(d:Database) RETURN src.name, d.name",
     );
-    assert!(
+    assert_eq!(
         uses_db.iter().any(|(_, d)| d.eq_ignore_ascii_case("orders")),
+        true,
         "expected Orders.Api USES_DB orders, got {uses_db:?}"
     );
     assert!(
-        !uses_db.iter().any(|(s, _)| s == "prod" || s == "rds"),
+        !uses_db
+            .iter()
+            .any(|(s, _)| s == "prod" || s == "rds" || s == "infra"),
         "Terraform infra projects must not emit false USES_DB edges: {uses_db:?}"
     );
 }
@@ -1572,4 +1582,119 @@ include "envcommon" {
     );
     assert_eq!(projects[0].0, "terragrunt");
     assert_eq!(projects[0].1, "");
+}
+
+#[test]
+fn plain_terraform_tree_in_polyglot_repo_aggregates_into_single_root_project() {
+    let ws = TempWorkspace::new("plain_tf_tree");
+    ws.write(
+        "src/Orders.Api/Orders.Api.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+"#,
+    );
+    for env in ["dev", "qa", "pentest"] {
+        ws.write(
+            &format!("terraform/envs/{env}/main.tf"),
+            r#"terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+
+module "vpc" {
+  source = "../../modules/VPC"
+}
+
+module "buckets" {
+  source = "../../modules/buckets"
+}
+"#,
+        );
+    }
+    ws.write(
+        "terraform/modules/VPC/main.tf",
+        "resource \"aws_vpc\" \"main\" {\n  cidr_block = \"10.0.0.0/16\"\n}\n",
+    );
+    ws.write(
+        "terraform/modules/buckets/main.tf",
+        "resource \"aws_s3_bucket\" \"assets\" {\n  bucket = \"molnia-assets\"\n}\n",
+    );
+    ws.write(
+        "terraform/tfstate/main.tf",
+        "resource \"aws_s3_bucket\" \"tfstate\" {\n  bucket = \"molnia-tfstate\"\n}\n",
+    );
+
+    let store = ws.scan();
+    let projects = query_pairs(
+        &store,
+        "MATCH (p:Project) RETURN p.name, p.path ORDER BY p.path",
+    );
+    assert_eq!(
+        projects,
+        vec![
+            ("Orders.Api".to_owned(), "src/Orders.Api".to_owned()),
+            ("terraform".to_owned(), "terraform".to_owned()),
+        ],
+        "expected plain Terraform subdirs to collapse into single `terraform` project, got {projects:?}"
+    );
+
+    let tf_files = query_strings(
+        &store,
+        "MATCH (p:Project {path: 'terraform'})-[:CONTAINS]->(f:File) RETURN f.path ORDER BY f.path",
+    );
+    assert!(
+        tf_files.iter().any(|p| p == "terraform/envs/dev/main.tf")
+            && tf_files.iter().any(|p| p == "terraform/modules/VPC/main.tf")
+            && tf_files.iter().any(|p| p == "terraform/tfstate/main.tf"),
+        "expected all nested .tf files attached to root terraform project, got {tf_files:?}"
+    );
+
+    let crs: BTreeSet<String> = query_strings(&store, "MATCH (r:CloudResource) RETURN r.name")
+        .into_iter()
+        .collect();
+    assert!(crs.contains("aws_vpc.main"), "got {crs:?}");
+    assert!(crs.contains("aws_s3_bucket.assets"), "got {crs:?}");
+    assert!(crs.contains("aws_s3_bucket.tfstate"), "got {crs:?}");
+
+    let pkgs = query_strings(
+        &store,
+        "MATCH (p:Project {path: 'terraform'})-[:DEPENDS_ON]->(pkg:Package) RETURN pkg.name",
+    );
+    assert!(
+        pkgs.iter().any(|n| n == "provider:hashicorp/aws"),
+        "expected provider dependency aggregated onto root terraform project, got {pkgs:?}"
+    );
+}
+
+#[test]
+fn per_service_plain_terraform_dirs_stay_isolated_within_enclosing_service_boundaries() {
+    let ws = TempWorkspace::new("per_svc_tf");
+    for svc in ["orders", "billing"] {
+        ws.write(
+            &format!("services/{svc}/{svc}.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        );
+        ws.write(
+            &format!("services/{svc}/terraform/main.tf"),
+            &format!("resource \"aws_s3_bucket\" \"{svc}\" {{\n  bucket = \"{svc}-bucket\"\n}}\n"),
+        );
+    }
+
+    let store = ws.scan();
+    let tf_projects = query_pairs(
+        &store,
+        "MATCH (p:Project) WHERE p.ecosystem = 'terraform' RETURN p.name, p.path ORDER BY p.path",
+    );
+    assert_eq!(
+        tf_projects.len(),
+        2,
+        "per-service terraform dirs must not merge across sibling app services, got {tf_projects:?}"
+    );
 }

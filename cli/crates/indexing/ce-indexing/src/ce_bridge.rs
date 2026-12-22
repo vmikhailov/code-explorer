@@ -206,6 +206,7 @@ impl CeSemanticsAdapter {
                 job_annotations: LanguageSemanticProfile::EMPTY.job_annotations,
                 cqrs_publish_methods: LanguageSemanticProfile::EMPTY.cqrs_publish_methods,
                 cqrs_handler_bases: LanguageSemanticProfile::EMPTY.cqrs_handler_bases,
+                cqrs_marker_types: LanguageSemanticProfile::EMPTY.cqrs_marker_types,
                 db_context_bases: LanguageSemanticProfile::EMPTY.db_context_bases,
                 entity_set_wrappers: Box::leak(entity_set_wrappers.into_boxed_slice()),
                 sql_sink_methods: Box::leak(sql_sink_methods.into_boxed_slice()),

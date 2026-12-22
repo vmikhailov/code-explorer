@@ -492,7 +492,7 @@ fn build_manifest_precedence_index(
                     if role == "root" || role == "aggregatable" {
                         hier_root_dirs.insert((eco_low.clone(), dir_low.clone()));
                     }
-                } else {
+                } else if !decl.is_test {
                     concrete_non_hier_dirs.insert((eco_low.clone(), dir_low.clone()));
                 }
                 if eco_low == "js" && decl.project_type.eq_ignore_ascii_case("typescript") {
@@ -1087,7 +1087,9 @@ pub fn resolve_projects_into_graph_with_repos(
                 EdgeData::None,
             );
 
-            proj_by_manifest.insert(snap.rel_path.to_ascii_lowercase(), proj_node_idx);
+            if !snap.rel_path.is_empty() {
+                proj_by_manifest.insert(snap.rel_path.to_ascii_lowercase(), proj_node_idx);
+            }
             if !decl.is_aggregator {
                 proj_by_dir
                     .entry(snap_dir_low.clone())

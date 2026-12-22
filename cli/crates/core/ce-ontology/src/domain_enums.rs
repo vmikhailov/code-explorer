@@ -162,14 +162,14 @@ impl DatabaseEngineKind {
     pub fn from_label(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
         match lower.as_str() {
-            "postgresql" | "postgres" | "pg" => Some(Self::PostgreSql),
+            "postgresql" | "postgres" | "pg" | "pgsql" | "npgsql" => Some(Self::PostgreSql),
             "mysql" => Some(Self::MySql),
             "mariadb" => Some(Self::MariaDb),
             "clickhouse" => Some(Self::ClickHouse),
             "bigquery" => Some(Self::BigQuery),
             "redis" => Some(Self::Redis),
             "mongodb" | "mongo" => Some(Self::MongoDb),
-            "sqlite" => Some(Self::Sqlite),
+            "sqlite" | "sqlite3" => Some(Self::Sqlite),
             "sqlserver" | "mssql" | "sql server" => Some(Self::SqlServer),
             "dynamodb" => Some(Self::DynamoDb),
             "elasticsearch" => Some(Self::Elasticsearch),
@@ -211,6 +211,7 @@ pub enum BrokerKind {
     Spring,
     EventBus,
     MediatR,
+    CqrsBus,
     Pulsar,
     Generic,
     EventEmitter,
@@ -218,6 +219,10 @@ pub enum BrokerKind {
 }
 
 impl BrokerKind {
+    /// Canonical list of lowercase broker labels classified as in-process (never external `Topic`s).
+    pub const IN_PROCESS_SQL_IN: &'static str =
+        "'mediatr', 'cqrs-bus', 'eventemitter', 'socketio', 'in-memory'";
+
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -231,6 +236,7 @@ impl BrokerKind {
             Self::Spring => "spring",
             Self::EventBus => "eventbus",
             Self::MediatR => "mediatr",
+            Self::CqrsBus => "cqrs-bus",
             Self::Pulsar => "pulsar",
             Self::Generic => "queue",
             Self::EventEmitter => "eventemitter",
@@ -240,7 +246,15 @@ impl BrokerKind {
 
     #[inline]
     pub const fn is_in_process(self) -> bool {
-        matches!(self, Self::MediatR | Self::EventEmitter | Self::SocketIo)
+        matches!(
+            self,
+            Self::MediatR | Self::CqrsBus | Self::EventEmitter | Self::SocketIo
+        )
+    }
+
+    #[inline]
+    pub fn is_in_process_label(raw: &str) -> bool {
+        Self::from_label(raw).is_some_and(Self::is_in_process)
     }
 
     #[inline]
@@ -263,6 +277,7 @@ impl BrokerKind {
             "spring" => Some(Self::Spring),
             "eventbus" | "event_bus" => Some(Self::EventBus),
             "mediatr" => Some(Self::MediatR),
+            "cqrs-bus" | "cqrs_bus" | "nestjs-cqrs" => Some(Self::CqrsBus),
             "pulsar" => Some(Self::Pulsar),
             "bullmq" => Some(Self::BullMq),
             "queue" | "generic" => Some(Self::Generic),

@@ -567,7 +567,7 @@ impl NodeKind {
             Self::Scope => meta(
                 self,
                 "Control & Resource Scopes",
-                "shield-alert",
+                "bracket",
                 false,
                 OntologyLayer::L3,
             ),
@@ -655,7 +655,7 @@ impl NodeKind {
             Self::Transaction => meta(
                 self,
                 "Transaction Boundaries",
-                "shield-check",
+                "shield",
                 true,
                 OntologyLayer::L4,
             ),

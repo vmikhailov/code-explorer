@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ce_ontology::{
-    ClusterProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind, RolledUpEvidenceProps,
-    node_kinds_in_sql, rel_kinds_in_sql,
+    BrokerKind, ClusterProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind,
+    RolledUpEvidenceProps, node_kinds_in_sql, rel_kinds_in_sql,
 };
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::{DeltaEdge, DeltaNode, GraphStore, IndexedGraphWriter};
@@ -49,7 +49,7 @@ const MIN_FAN_OUT_TWIN_COUNT: usize = 3;
 const HUB_THRESHOLD: f64 = 0.15;
 const LEIDEN_RESOLUTION: f64 = 1.0;
 const CLUSTER_EVIDENCE_CAP: usize = 64;
-const MAX_PREVIEW_ITEMS: usize = 30;
+const MAX_PREVIEW_ITEMS: usize = 500;
 
 pub struct ClusterPass;
 
@@ -512,6 +512,7 @@ fn extract_input_from_work_graph(
                 let target_id = graph.node(e.to).id.clone();
                 seen_infra_links.insert((src_pid.clone(), target_id, tk, RelationshipKind::UsesDb));
             } else if tk == NodeKind::Topic
+                && !is_in_process_topic_node(graph, e.to)
                 && matches!(
                     e.kind,
                     RelationshipKind::PublishesTo
@@ -792,7 +793,10 @@ fn extract_input_from_store(
     ]);
     if let Ok(res) = store.execute_sql(
         &format!(
-            "SELECT e.from_id, e.to_id, e.kind, t.id, t.kind \
+            "SELECT e.from_id, e.to_id, e.kind, t.id, t.kind, \
+             json_extract(t.properties, '$.broker'), \
+             json_extract(t.properties, '$.broker_type'), \
+             json_extract(t.properties, '$.is_internal') \
              FROM edges e \
              JOIN nodes s ON s.nid = e.from_id \
              JOIN nodes t ON t.nid = e.to_id \
@@ -837,6 +841,11 @@ fn extract_input_from_store(
             } else if tk == NodeKind::Database && rk == RelationshipKind::UsesDb {
                 seen_infra_links.insert((src_pid.clone(), tid.to_owned(), tk, RelationshipKind::UsesDb));
             } else if tk == NodeKind::Topic
+                && !is_in_process_topic_sql_row(
+                    row.get(5).and_then(Value::as_str),
+                    row.get(6).and_then(Value::as_str),
+                    row.get(7),
+                )
                 && matches!(
                     rk,
                     RelationshipKind::PublishesTo
@@ -911,6 +920,24 @@ fn extract_input_from_store(
     input
 }
 
+fn is_in_process_topic_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    matches!(graph.data(idx), NodeData::Topic(t) if t.is_in_process())
+}
+
+fn is_in_process_topic_sql_row(
+    broker: Option<&str>,
+    broker_type: Option<&str>,
+    is_internal: Option<&Value>,
+) -> bool {
+    sql_truthy(is_internal)
+        || broker
+            .and_then(BrokerKind::from_label)
+            .is_some_and(BrokerKind::is_in_process)
+        || broker_type
+            .and_then(BrokerKind::from_label)
+            .is_some_and(BrokerKind::is_in_process)
+}
+
 fn sql_truthy(val: Option<&Value>) -> bool {
     match val {
         Some(Value::Bool(b)) => *b,
@@ -951,15 +978,9 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
         return ClusterMaterialization::default();
     }
 
-    let (units, proj_to_unit) = build_units(&eligible);
+    let (units, _proj_to_unit) = build_units(&eligible);
     if units.len() < 2 {
         return ClusterMaterialization::default();
-    }
-
-    let unit_edges = build_weighted_unit_edges(input, &proj_to_unit, units.len());
-    let mut inbound_by_unit: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); units.len()];
-    for e in &unit_edges {
-        inbound_by_unit[e.to].insert(e.from);
     }
 
     // Strictly deterministic Role-based clustering (zero name-prefix heuristics, zero Leiden):
@@ -983,22 +1004,11 @@ fn compute_l5_clusters(input: &ClusterGraphInput) -> ClusterMaterialization {
                 NodeKind::CliTool => ("cli-tools", "CLI Tools", CLUSTER_KIND_SERVICE),
                 NodeKind::Worker => ("workers", "Workers", CLUSTER_KIND_SERVICE),
                 NodeKind::Service => ("services", "Services", CLUSTER_KIND_SERVICE),
-                NodeKind::SharedLibrary => (
+                NodeKind::Library | NodeKind::SharedLibrary => (
                     SHARED_LIBS_CLUSTER_ID,
                     SHARED_LIBS_DISPLAY_NAME,
                     CLUSTER_KIND_SHARED_LIBS,
                 ),
-                NodeKind::Library => {
-                    if inbound_by_unit[uidx].len() >= 2 {
-                        (
-                            SHARED_LIBS_CLUSTER_ID,
-                            SHARED_LIBS_DISPLAY_NAME,
-                            CLUSTER_KIND_SHARED_LIBS,
-                        )
-                    } else {
-                        ("libraries", "Libraries", CLUSTER_KIND_SHARED_LIBS)
-                    }
-                }
                 _ => ("services", "Services", CLUSTER_KIND_SERVICE),
             }
         };
@@ -1303,18 +1313,12 @@ fn build_units(
         by_id.insert(p.id.as_str(), p);
     }
 
-    // Keep each project as its own unit (or group only by explicit parent_project_id),
-    // with zero name-prefix / slice-stem heuristics.
+    // Keep every eligible project as its own unit so role-based clustering groups strictly by
+    // each project's L4 role (never collapsing subprojects into a root container like `docker-compose.dcproj`).
     let mut groups: BTreeMap<String, Vec<&ClusterProjectInput>> = BTreeMap::new();
 
     for &p in projects {
-        let mut group_key = p.id.clone();
-        if let Some(ref parent_id) = p.parent_project_id
-            && by_id.contains_key(parent_id.as_str())
-        {
-            group_key = parent_id.clone();
-        }
-        groups.entry(group_key).or_default().push(p);
+        groups.entry(p.id.clone()).or_default().push(p);
     }
 
     let mut units: Vec<ClusterUnit> = Vec::with_capacity(groups.len());

@@ -5,15 +5,17 @@
 //! running workspace coarsening, Leiden community detection, or full-workspace architecture
 //! queries.
 
+use crate::cluster_projector::{SharedInfraKind, build_shared_infra_cluster_node};
 use crate::topology::{TopoEdge, TopoGraph, TopoNode};
 use ce_ontology::{
-    ClusterProps, NodeKind, RelationshipKind, node_kinds_in_sql, rel_kinds_in_sql,
+    BrokerKind, ClusterProps, NodeKind, RelationshipKind, node_kinds_in_sql, rel_kinds_in_sql,
 };
 use ce_storage::GraphStore;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const AUTO_CLUSTER_ENTITY_THRESHOLD: usize = 22;
+const MAX_CLUSTER_PREVIEW_ITEMS: usize = 500;
 
 struct L5ClusterRow {
     nid: i64,
@@ -79,6 +81,26 @@ pub(crate) fn count_flat_domain_entities(
     (visible_entities + infra_count, all_entities)
 }
 
+fn is_internal_topic_fields(
+    broker: Option<&str>,
+    broker_type: Option<&str>,
+    is_internal: Option<&Value>,
+) -> bool {
+    let internal_flag = match is_internal {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
+        _ => false,
+    };
+    internal_flag
+        || broker
+            .and_then(BrokerKind::from_label)
+            .is_some_and(BrokerKind::is_in_process)
+        || broker_type
+            .and_then(BrokerKind::from_label)
+            .is_some_and(BrokerKind::is_in_process)
+}
+
 fn count_infra_nodes(store: &GraphStore) -> usize {
     let empty = BTreeMap::new();
     let kinds = node_kinds_in_sql(&[
@@ -86,13 +108,36 @@ fn count_infra_nodes(store: &GraphStore) -> usize {
         NodeKind::Topic,
         NodeKind::ExternalService,
     ]);
-    let sql = format!("SELECT COUNT(*) FROM nodes WHERE kind IN ({kinds})");
-    store
-        .execute_sql(&sql, &empty)
-        .ok()
-        .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_i64))
-        .unwrap_or(0)
-        .max(0) as usize
+    let sql = format!(
+        "SELECT kind, json_extract(properties, '$.broker'), \
+         json_extract(properties, '$.broker_type'), \
+         json_extract(properties, '$.is_internal') \
+         FROM nodes WHERE kind IN ({kinds})"
+    );
+    let Ok(res) = store.execute_sql(&sql, &empty) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for row in &res.rows {
+        let Some(kind) = row
+            .first()
+            .and_then(Value::as_i64)
+            .and_then(|k| NodeKind::from_id(k as i32))
+        else {
+            continue;
+        };
+        if kind == NodeKind::Topic
+            && is_internal_topic_fields(
+                row.get(1).and_then(Value::as_str),
+                row.get(2).and_then(Value::as_str),
+                row.get(3),
+            )
+        {
+            continue;
+        }
+        count += 1;
+    }
+    count
 }
 
 /// Executes the native Layer 5 `:Cluster` SQL query path for `view=clusters` / `clustered=true`.
@@ -107,7 +152,8 @@ pub(crate) fn query_l5_clustered_graph(
     expanded_clusters: &[String],
     parsers: &ce_parser_sdk::ParserRegistry,
 ) -> Result<TopoGraph, String> {
-    let top_clusters = load_top_level_clusters(store)?;
+    let mut top_clusters = load_top_level_clusters(store)?;
+    hydrate_truncated_cluster_previews(store, &mut top_clusters);
     let total_cluster_count = top_clusters.len();
     let expanded_set = normalize_expanded_set(expanded_clusters);
 
@@ -118,11 +164,16 @@ pub(crate) fn query_l5_clustered_graph(
     let mut expanded_proj_nids: HashSet<i64> = HashSet::new();
     let mut expanded_visible_ids: HashSet<String> = HashSet::new();
 
+    let mut existing_lib_cluster: Option<(Option<usize>, String, String)> = None;
+
     for c in &top_clusters {
         if !include_libraries && c.props.is_library {
             continue;
         }
         if is_cluster_expanded(&c.id, &c.props.cluster_id, &expanded_set) {
+            if c.props.is_library && existing_lib_cluster.is_none() {
+                existing_lib_cluster = Some((None, c.id.clone(), c.props.cluster_id.clone()));
+            }
             expanded_cluster_nids.insert(c.nid);
             expand_cluster_children(
                 store,
@@ -137,6 +188,11 @@ pub(crate) fn query_l5_clustered_graph(
             )?;
         } else {
             let node = cluster_row_to_topo_node(c);
+            let idx = visible_nodes.len();
+            if c.props.is_library && existing_lib_cluster.is_none() {
+                existing_lib_cluster =
+                    Some((Some(idx), node.id.clone(), c.props.cluster_id.clone()));
+            }
             nid_to_visible_id.insert(c.nid, node.id.clone());
             visible_by_id.insert(node.id.clone());
             visible_nodes.push(node);
@@ -145,7 +201,7 @@ pub(crate) fn query_l5_clustered_graph(
 
     // Load unclustered standalone projects (those with no incoming `CONTAINS` from any `:Cluster`).
     let standalone_projects = load_unclustered_projects(store, parsers);
-    let mut standalone_nids: HashSet<i64> = HashSet::new();
+    let mut standalone_libs: Vec<&ProjectRow> = Vec::new();
     for p in &standalone_projects {
         if p.is_test || p.is_aggregator || !p.is_callable_lang {
             continue;
@@ -153,12 +209,26 @@ pub(crate) fn query_l5_clustered_graph(
         if !include_libraries && p.is_library {
             continue;
         }
+        if p.is_library {
+            standalone_libs.push(p);
+            continue;
+        }
         if visible_by_id.insert(p.id.clone()) {
             nid_to_visible_id.insert(p.nid, p.id.clone());
-            standalone_nids.insert(p.nid);
             visible_nodes.push(project_row_to_topo_node(p, None, None));
         }
     }
+
+    fold_standalone_libraries(
+        &standalone_libs,
+        existing_lib_cluster.as_ref(),
+        &expanded_set,
+        &mut visible_nodes,
+        &mut visible_by_id,
+        &mut nid_to_visible_id,
+        &mut expanded_proj_nids,
+        &mut expanded_visible_ids,
+    );
 
     // Build `proj_nid -> visible_owner_id` so edges touching projects inside collapsed clusters
     // resolve cleanly to their visible `:Cluster` / `:SubCluster` container.
@@ -175,6 +245,7 @@ pub(crate) fn query_l5_clustered_graph(
         &proj_to_visible,
         &expanded_proj_nids,
         &expanded_visible_ids,
+        &expanded_set,
         shared_databases_only,
     );
 
@@ -201,6 +272,174 @@ pub(crate) fn query_l5_clustered_graph(
         expanded_clusters,
     );
     Ok(graph)
+}
+
+fn build_standalone_library_cluster_node(libs: &[&ProjectRow]) -> TopoNode {
+    const SYNTH_LIB_ID: &str = "cluster:shared-libraries";
+    const SYNTH_LIB_CID: &str = "shared-libraries";
+    const SYNTH_LIB_DISPLAY: &str = "Shared Libraries";
+
+    let count = libs.len();
+    let preview: Vec<Value> = libs
+        .iter()
+        .take(MAX_CLUSTER_PREVIEW_ITEMS)
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "kind": p.role.label(),
+                "filePath": p.file_path.as_deref().unwrap_or("")
+            })
+        })
+        .collect();
+    let preview_json = serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into());
+
+    let mut langs: Vec<String> = Vec::new();
+    for p in libs {
+        if !p.language.is_empty() && !langs.iter().any(|l| l.eq_ignore_ascii_case(&p.language)) {
+            langs.push(p.language.clone());
+        }
+    }
+
+    let mut props = BTreeMap::new();
+    props.insert("is_cluster".into(), "true".into());
+    props.insert("cluster_id".into(), SYNTH_LIB_CID.into());
+    props.insert("cluster_kind".into(), "SharedLibraries".into());
+    props.insert("unit_count".into(), count.to_string());
+    props.insert("project_count".into(), count.to_string());
+    props.insert("member_count".into(), count.to_string());
+    props.insert("sub_cluster_count".into(), "0".into());
+    props.insert("members_preview_json".into(), preview_json);
+    props.insert("domain".into(), SYNTH_LIB_CID.into());
+    props.insert("domainDisplayName".into(), SYNTH_LIB_DISPLAY.into());
+    props.insert("displayTag".into(), "LIB".into());
+    props.insert("zone".into(), "service".into());
+    props.insert("bgColor".into(), "#4b5563".into());
+    props.insert("borderColor".into(), "#1f2937".into());
+    props.insert("language".into(), langs.join(", "));
+    props.insert("is_library".into(), "true".into());
+    props.insert("tier".into(), "5".into());
+    props.insert(
+        "tier_reason".into(),
+        "Deterministic Shared Libraries / Libraries role cluster".into(),
+    );
+
+    TopoNode {
+        id: SYNTH_LIB_ID.into(),
+        kind: "Library".into(),
+        name: SYNTH_LIB_CID.into(),
+        display_name: Some(format!("{SYNTH_LIB_DISPLAY} ({count})")),
+        file_path: libs.first().and_then(|p| p.file_path.clone()),
+        line_start: None,
+        line_end: None,
+        parent_id: None,
+        props,
+    }
+}
+
+fn emit_expanded_standalone_libs(
+    standalone_libs: &[&ProjectRow],
+    cluster_cid: &str,
+    visible_nodes: &mut Vec<TopoNode>,
+    visible_by_id: &mut HashSet<String>,
+    nid_to_visible_id: &mut HashMap<i64, String>,
+    expanded_proj_nids: &mut HashSet<i64>,
+    expanded_visible_ids: &mut HashSet<String>,
+) {
+    for p in standalone_libs {
+        if visible_by_id.insert(p.id.clone()) {
+            nid_to_visible_id.insert(p.nid, p.id.clone());
+            expanded_proj_nids.insert(p.nid);
+            expanded_visible_ids.insert(p.id.clone());
+            let mut n = project_row_to_topo_node(p, Some(cluster_cid), Some("Shared Libraries"));
+            n.props.insert("parent_cluster_id".into(), cluster_cid.to_owned());
+            visible_nodes.push(n);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fold_standalone_libraries(
+    standalone_libs: &[&ProjectRow],
+    existing_lib_cluster: Option<&(Option<usize>, String, String)>,
+    expanded_set: &HashSet<String>,
+    visible_nodes: &mut Vec<TopoNode>,
+    visible_by_id: &mut HashSet<String>,
+    nid_to_visible_id: &mut HashMap<i64, String>,
+    expanded_proj_nids: &mut HashSet<i64>,
+    expanded_visible_ids: &mut HashSet<String>,
+) {
+    if standalone_libs.is_empty() {
+        return;
+    }
+
+    if let Some((opt_idx, cluster_node_id, cluster_cid)) = existing_lib_cluster {
+        if let Some(idx) = opt_idx {
+            for p in standalone_libs {
+                nid_to_visible_id.insert(p.nid, cluster_node_id.clone());
+            }
+            if let Some(node) = visible_nodes.get_mut(*idx) {
+                let prev_cnt: usize = node
+                    .props
+                    .get("member_count")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let next_cnt = prev_cnt + standalone_libs.len();
+                node.props.insert("member_count".into(), next_cnt.to_string());
+                node.props.insert("project_count".into(), next_cnt.to_string());
+                node.props.insert("unit_count".into(), next_cnt.to_string());
+                let disp_base = node
+                    .props
+                    .get("domainDisplayName")
+                    .cloned()
+                    .unwrap_or_else(|| "Shared Libraries".into());
+                node.display_name = Some(format!("{disp_base} ({next_cnt})"));
+            }
+        } else {
+            emit_expanded_standalone_libs(
+                standalone_libs,
+                cluster_cid,
+                visible_nodes,
+                visible_by_id,
+                nid_to_visible_id,
+                expanded_proj_nids,
+                expanded_visible_ids,
+            );
+        }
+        return;
+    }
+
+    if standalone_libs.len() >= 2 {
+        let is_exp = is_cluster_expanded("cluster:shared-libraries", "shared-libraries", expanded_set)
+            || is_cluster_expanded("cluster:libraries", "libraries", expanded_set);
+        if is_exp {
+            emit_expanded_standalone_libs(
+                standalone_libs,
+                "shared-libraries",
+                visible_nodes,
+                visible_by_id,
+                nid_to_visible_id,
+                expanded_proj_nids,
+                expanded_visible_ids,
+            );
+        } else {
+            let synth = build_standalone_library_cluster_node(standalone_libs);
+            let synth_id = synth.id.clone();
+            for p in standalone_libs {
+                nid_to_visible_id.insert(p.nid, synth_id.clone());
+            }
+            if visible_by_id.insert(synth_id) {
+                visible_nodes.push(synth);
+            }
+        }
+        return;
+    }
+
+    let p = standalone_libs[0];
+    if visible_by_id.insert(p.id.clone()) {
+        nid_to_visible_id.insert(p.nid, p.id.clone());
+        visible_nodes.push(project_row_to_topo_node(p, None, None));
+    }
 }
 
 fn populate_l5_graph_metadata(
@@ -287,6 +526,101 @@ fn load_top_level_clusters(store: &GraphStore) -> Result<Vec<L5ClusterRow>, Stri
         .execute_sql(&sql, &empty)
         .map_err(|e| format!("Failed to query L5 clusters: {e}"))?;
     Ok(parse_cluster_rows(&res.rows))
+}
+
+/// Backfills `members_preview_json` from SQLite `CONTAINS` edges when a materialized cluster's
+/// stored preview was truncated (e.g. legacy 30-item cap on clusters with 40+ members).
+fn hydrate_truncated_cluster_previews(store: &GraphStore, clusters: &mut [L5ClusterRow]) {
+    let truncated_nids: Vec<i64> = clusters
+        .iter()
+        .filter(|c| {
+            let expected = (c.props.unit_count.max(c.props.project_count) as usize)
+                .min(MAX_CLUSTER_PREVIEW_ITEMS);
+            if expected == 0 {
+                return false;
+            }
+            let stored_len = c
+                .props
+                .members_preview_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+                .map_or(0, |v| v.len());
+            stored_len < expected
+        })
+        .map(|c| c.nid)
+        .collect();
+    if truncated_nids.is_empty() {
+        return;
+    }
+
+    let empty = BTreeMap::new();
+    let in_csv = join_i64_csv(&truncated_nids);
+    let ck = NodeKind::Cluster.id();
+    let pk = NodeKind::Project.id();
+    let rel = RelationshipKind::Contains.id();
+    let sql = format!(
+        "SELECT e.from_id, p.id, coalesce(p.name, p.id), \
+         coalesce(json_extract(p.properties, '$.primary_role'), json_extract(p.properties, '$.role'), 'Service'), \
+         coalesce(p.file_path, '') \
+         FROM edges e JOIN nodes p ON p.nid = e.to_id \
+         WHERE e.from_id IN ({in_csv}) AND e.kind = {rel} AND p.kind = {pk} \
+         UNION ALL \
+         SELECT e1.from_id, p.id, coalesce(p.name, p.id), \
+         coalesce(json_extract(p.properties, '$.primary_role'), json_extract(p.properties, '$.role'), 'Service'), \
+         coalesce(p.file_path, '') \
+         FROM edges e1 \
+         JOIN nodes sub ON sub.nid = e1.to_id AND sub.kind = {ck} \
+         JOIN edges e2 ON e2.from_id = sub.nid AND e2.kind = {rel} \
+         JOIN nodes p ON p.nid = e2.to_id AND p.kind = {pk} \
+         WHERE e1.from_id IN ({in_csv}) AND e1.kind = {rel}"
+    );
+    let Ok(res) = store.execute_sql(&sql, &empty) else {
+        return;
+    };
+
+    let mut by_cluster: HashMap<i64, Vec<(String, String, String, String)>> = HashMap::new();
+    let mut seen: HashSet<(i64, String)> = HashSet::new();
+    for row in &res.rows {
+        let (Some(cnid), Some(pid), Some(name), Some(kind), Some(fp)) = (
+            row.first().and_then(Value::as_i64),
+            row.get(1).and_then(Value::as_str),
+            row.get(2).and_then(Value::as_str),
+            row.get(3).and_then(Value::as_str),
+            row.get(4).and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if seen.insert((cnid, pid.to_owned())) {
+            by_cluster.entry(cnid).or_default().push((
+                pid.to_owned(),
+                name.to_owned(),
+                kind.to_owned(),
+                fp.to_owned(),
+            ));
+        }
+    }
+
+    for c in clusters.iter_mut() {
+        let Some(items) = by_cluster.get_mut(&c.nid) else {
+            continue;
+        };
+        items.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let preview: Vec<Value> = items
+            .iter()
+            .take(MAX_CLUSTER_PREVIEW_ITEMS)
+            .map(|(id, name, kind, fp)| {
+                serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "kind": kind,
+                    "filePath": fp,
+                })
+            })
+            .collect();
+        if let Ok(json) = serde_json::to_string(&preview) {
+            c.props.members_preview_json = Some(json);
+        }
+    }
 }
 
 fn parse_cluster_rows(rows: &[Vec<Value>]) -> Vec<L5ClusterRow> {
@@ -684,6 +1018,7 @@ fn collect_visible_edges_and_infra(
     proj_to_visible: &HashMap<i64, String>,
     expanded_proj_nids: &HashSet<i64>,
     expanded_visible_ids: &HashSet<String>,
+    expanded_set: &HashSet<String>,
     shared_databases_only: bool,
 ) -> (Vec<TopoEdge>, Vec<TopoNode>) {
     if visible_nids.is_empty() {
@@ -702,7 +1037,10 @@ fn collect_visible_edges_and_infra(
     let in_csv = join_i64_csv(visible_nids);
     let sql = format!(
         "SELECT e.from_id, e.to_id, e.kind, t.id, t.kind, coalesce(t.name, t.id), \
-         coalesce(json_extract(e.properties, '$.evidence_count'), 1) \
+         coalesce(json_extract(e.properties, '$.evidence_count'), 1), \
+         json_extract(t.properties, '$.broker'), \
+         json_extract(t.properties, '$.broker_type'), \
+         json_extract(t.properties, '$.is_internal') \
          FROM edges e JOIN nodes t ON t.nid = e.to_id \
          WHERE e.from_id IN ({in_csv}) AND e.kind IN ({rels})"
     );
@@ -738,6 +1076,15 @@ fn collect_visible_edges_and_infra(
                 tk,
                 NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService
             ) {
+                if tk == NodeKind::Topic
+                    && is_internal_topic_fields(
+                        row.get(7).and_then(Value::as_str),
+                        row.get(8).and_then(Value::as_str),
+                        row.get(9),
+                    )
+                {
+                    continue;
+                }
                 let tname = row.get(5).and_then(Value::as_str).unwrap_or(tid);
                 infra_info
                     .entry(tid.to_owned())
@@ -813,8 +1160,11 @@ fn collect_visible_edges_and_infra(
     }
 
     // Filter infra nodes: shared (`owners >= 2`) or touched by an expanded member.
-    let mut visible_infra_ids: HashSet<String> = HashSet::new();
+    // Group >= 2 unexpanded shared infra nodes of the same kind into collapsible
+    // Shared Databases / Shared Topics / External Services cluster nodes (matching By Domain).
+    let mut infra_id_remap: HashMap<String, String> = HashMap::new();
     let mut infra_nodes: Vec<TopoNode> = Vec::new();
+    let mut shared_buckets: BTreeMap<SharedInfraKind, Vec<TopoNode>> = BTreeMap::new();
     for (iid, info) in &infra_info {
         if shared_databases_only && info.kind != NodeKind::Database {
             continue;
@@ -829,9 +1179,47 @@ fn collect_visible_edges_and_infra(
         } else {
             owner_count >= 2 || touches_expanded
         };
-        if keep {
-            visible_infra_ids.insert(iid.clone());
-            infra_nodes.push(infra_info_to_topo_node(info));
+        if !keep {
+            continue;
+        }
+        let mut node = infra_info_to_topo_node(info);
+        let shared_kind =
+            SharedInfraKind::from_node(&node).unwrap_or(SharedInfraKind::Externals);
+        if shared_kind.is_expanded(expanded_set) {
+            node.props
+                .insert("parent_cluster_id".into(), shared_kind.cluster_id().into());
+            node.props
+                .insert("clusterId".into(), shared_kind.cluster_id().into());
+            node.props
+                .insert("domain".into(), shared_kind.display_name().into());
+            infra_id_remap.insert(iid.clone(), iid.clone());
+            infra_nodes.push(node);
+        } else if touches_expanded {
+            node.props
+                .insert("shared_infra_cluster".into(), shared_kind.cluster_id().into());
+            infra_id_remap.insert(iid.clone(), iid.clone());
+            infra_nodes.push(node);
+        } else {
+            shared_buckets.entry(shared_kind).or_default().push(node);
+        }
+    }
+
+    for (shared_kind, mut items) in shared_buckets {
+        items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        if items.len() == 1 {
+            if let Some(r) = items.into_iter().next() {
+                infra_id_remap.insert(r.id.clone(), r.id.clone());
+                infra_nodes.push(r);
+            }
+        } else if items.len() >= 2 {
+            let group_id = shared_kind.node_id().to_owned();
+            for r in &items {
+                infra_id_remap.insert(r.id.clone(), group_id.clone());
+            }
+            let refs: Vec<&TopoNode> = items.iter().collect();
+            let mut group_node = build_shared_infra_cluster_node(shared_kind, &refs);
+            group_node.props.insert("zone".into(), "data".into());
+            infra_nodes.push(group_node);
         }
     }
 
@@ -839,10 +1227,16 @@ fn collect_visible_edges_and_infra(
     for ((src, dst, rk), cnt) in entity_edges {
         edges.push(build_l5_topo_edge(&src, &dst, rk, cnt));
     }
+    let mut rolled_infra_edges: BTreeMap<(String, String, RelationshipKind), u32> = BTreeMap::new();
     for ((src, dst, rk), cnt) in infra_edges {
-        if visible_infra_ids.contains(&dst) {
-            edges.push(build_l5_topo_edge(&src, &dst, rk, cnt));
+        if let Some(mapped_dst) = infra_id_remap.get(&dst) {
+            *rolled_infra_edges
+                .entry((src, mapped_dst.clone(), rk))
+                .or_insert(0) += cnt;
         }
+    }
+    for ((src, dst, rk), cnt) in rolled_infra_edges {
+        edges.push(build_l5_topo_edge(&src, &dst, rk, cnt));
     }
     (edges, infra_nodes)
 }
@@ -884,13 +1278,13 @@ fn cluster_kind_and_tag(p: &ClusterProps) -> (&'static str, &'static str) {
     if p.is_library {
         return ("Library", "LIB");
     }
-    if p.zone.as_deref() == Some("ingress") {
-        return ("App", "CLU");
+    match p.cluster_id.as_str() {
+        "services" => ("Service", "SVC"),
+        "cli-tools" => ("CliTool", "CLI"),
+        "workers" => ("Worker", "WRK"),
+        "apps" => ("App", "APP"),
+        _ => ("Cluster", "CLU"),
     }
-    if p.cluster_kind == "FanOutPool" {
-        return ("Cluster", "POOL");
-    }
-    ("Cluster", "CLU")
 }
 
 fn cluster_colors(p: &ClusterProps) -> (&'static str, &'static str) {
@@ -900,13 +1294,13 @@ fn cluster_colors(p: &ClusterProps) -> (&'static str, &'static str) {
     if p.is_library {
         return ("#475569", "#334155");
     }
-    if p.zone.as_deref() == Some("ingress") {
-        return ("#0288d1", "#01579b");
+    match p.cluster_id.as_str() {
+        "services" => ("#dc2626", "#991b1b"),
+        "cli-tools" => ("#d97706", "#92400e"),
+        "workers" => ("#7c3aed", "#4c1d95"),
+        "apps" => ("#0288d1", "#01579b"),
+        _ => ("#4f46e5", "#312e81"),
     }
-    if p.cluster_kind == "FanOutPool" {
-        return ("#0284c7", "#0369a1");
-    }
-    ("#4f46e5", "#312e81")
 }
 
 fn populate_cluster_identity_props(props: &mut BTreeMap<String, String>, p: &ClusterProps) {

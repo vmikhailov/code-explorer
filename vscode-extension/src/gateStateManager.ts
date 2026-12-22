@@ -1,5 +1,9 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { ServerTransport } from './serverTransport';
+import { EngineSupervisor } from './engine/engineSupervisor';
+import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
 import {
   GateSuiteSummaryDto,
   RatchetGatesResponseDto,
@@ -117,6 +121,22 @@ export class GateStateManager implements vscode.Disposable {
    */
   public async loadSuite(force = false): Promise<GateSuiteSummaryDto | null> {
     if (!force && this._suite) {
+      return this._suite;
+    }
+
+    if (
+      WorkspaceProgressCoordinator.getInstance()?.getSnapshot().active ||
+      EngineSupervisor.getInstance()?.getStatus().isScanning
+    ) {
+      return this._suite;
+    }
+
+    const wsRoot = this.getWorkspaceRoot();
+    if (
+      !wsRoot ||
+      (!fs.existsSync(path.join(wsRoot, '.ce', 'graph.db')) &&
+        !fs.existsSync(path.join(wsRoot, '.codeexplorer', 'graph.db')))
+    ) {
       return this._suite;
     }
 

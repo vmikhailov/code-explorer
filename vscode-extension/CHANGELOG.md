@@ -5,6 +5,20 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.4] - 2026-12-22
+
+### Added
+- **Smart Grouping in Visibility Inspector (`vscode-extension`)**:
+  - Added multi-key automatic node grouping (`smartGrouping.ts`) by `Name Prefix / Namespace`, `Directory / Repository`, domain, and structural attributes with configurable depth, bucket previews, and one-click group collapse across `DomainArchitectureView` and `UniversalGraphMap`.
+- **Plain Terraform & OpenTofu Subtree Aggregation (`ce-indexing`)**:
+  - Added Layer 2 structural subtree aggregation (`pipeline/terraform_tree.rs`) that collapses cohesive nested plain Terraform / OpenTofu directories under a shared root `:Project` while preserving all Layer 3–5 files, cloud resources, module dependencies, and externally referenced module catalogs.
+
+### Improved & Fixed
+- **Clustering, Evidence & Indexing Passes (`ce-http-server`, `ce-indexing`, `ce-semantics`, `ce-analysis`)**:
+  - Refined L5 cluster projection, evidence lookup, Docker/infra hooks, messaging/CQRS/route-prefix/database attribution passes, and strict language-isolation boundaries in `ce-indexing`.
+- **VS Code UI, Icons & Status Polish (`vscode-extension`, `ce-ontology`)**:
+  - Updated ontology icons (`Scope` → `bracket`, `Transaction` → `shield`), synchronized entity badges and icon registry, polished status bar & workspace progress coordinator, and refined concentric/orbit layout and inspector panels.
+
 ## [2.5.3] - 2026-12-21
 
 ### Added

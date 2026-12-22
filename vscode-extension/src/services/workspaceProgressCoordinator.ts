@@ -117,10 +117,10 @@ export function formatWorkspaceActivity(
     const fromVer = prog?.fromVersion;
     const toVer = prog?.toVersion;
     const verLabel = fromVer && toVer ? `v${fromVer} → v${toVer}` : 'schema upgrade';
-    const detail =
-      prog?.message?.trim() ||
-      prog?.currentFile?.trim() ||
-      `Upgrading SQLite graph database (${verLabel})…`;
+    const phaseLabel =
+      fromVer && toVer
+        ? `Migrating database schema (v${fromVer} → v${toVer})`
+        : 'Migrating database schema';
     return {
       active: true,
       kind: 'migration',
@@ -133,7 +133,7 @@ export function formatWorkspaceActivity(
       treeLabel: `Migrating graph database (${pct}%)`,
       treeDescription: verLabel,
       statusBarLabel: `Migrating DB ${pct}%…`,
-      detailMessage: detail,
+      detailMessage: phaseLabel,
       fromVersion: fromVer,
       toVersion: toVer,
     };
@@ -144,10 +144,6 @@ export function formatWorkspaceActivity(
     short: 'Scanning',
     verb: 'Indexing workspace',
   };
-  const detail =
-    prog?.currentFile?.trim() ||
-    prog?.message?.trim() ||
-    `${stageMeta.verb}…`;
 
   return {
     active: true,
@@ -162,7 +158,7 @@ export function formatWorkspaceActivity(
       : `Indexing workspace (${pct}%)`,
     treeDescription: `${stageMeta.short}…`,
     statusBarLabel: `${stageMeta.short} ${pct}%…`,
-    detailMessage: detail,
+    detailMessage: stageMeta.verb,
   };
 }
 
@@ -193,6 +189,7 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
   private _pollTimer: ReturnType<typeof setTimeout> | null = null;
   private _pollWakeup: (() => void) | null = null;
   private _isFullRebuild = false;
+  private _activeShowsNotification = false;
   private _isDisposed = false;
   private readonly _pollIntervalMs: number;
   private readonly _onCompleted?: () => void | Promise<void>;
@@ -270,9 +267,11 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
 
   /**
    * Probes `/api/status` once without starting the engine; if a startup DB migration or scan
-   * is currently running, attaches the unified VS Code progress notification and Status Bar loop.
+   * is currently running, attaches the unified VS Code progress loop:
+   * - DB schema migrations and explicit user scans display a VS Code Notification toast.
+   * - Quiet background scans report progress strictly in the VS Code Status Bar.
    */
-  public probeAndAttach(): Promise<void> {
+  public probeAndAttach(explicit = false): Promise<void> {
     if (this._isDisposed) {
       return Promise.resolve();
     }
@@ -288,7 +287,9 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
         await this.refreshProjectCountQuietly();
         return;
       }
-      await this.attachProgressLoop(status);
+      const snap = formatWorkspaceActivity(status, this._isFullRebuild);
+      const showNotification = explicit || snap.kind === 'migration';
+      await this.attachProgressLoop(status, showNotification);
     })().finally(() => {
       this._probePromise = null;
     });
@@ -297,14 +298,14 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
 
   /**
    * Called when a Webview reports `SCAN_STATUS_UPDATE` (e.g. user clicked Rescan inside a diagram toolbar).
-   * Ensures the host notification, Status Bar, and Tree completion refresh stay synchronized.
+   * Ensures the host notification / Status Bar and completion refresh stay synchronized.
    */
-  public notifyWebviewScanState(isScanning: boolean, fallbackLabel?: string): void {
+  public notifyWebviewScanState(isScanning: boolean, fallbackLabel?: string, explicit = false): void {
     if (this._isDisposed) return;
     if (isScanning) {
       if (!this._trackingPromise) {
-        this.supervisor.setScanning(true, fallbackLabel || 'Scanning…');
-        void this.probeAndAttach();
+        this.supervisor.setScanning(true, explicit ? undefined : (fallbackLabel || 'Scanning…'));
+        void this.probeAndAttach(explicit);
       }
     } else if (!this._trackingPromise) {
       this.supervisor.setScanning(false);
@@ -313,7 +314,7 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
 
   /**
    * Triggers a single-flight background workspace scan via `POST /api/scan` without forcing open
-   * any Webview tabs, then tracks progress to completion.
+   * any Webview tabs, then tracks progress to completion with a VS Code Notification toast.
    */
   public async triggerScan(workspaceRoot: string, clear: boolean): Promise<void> {
     if (this._isDisposed) return;
@@ -338,58 +339,69 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
       },
     };
 
-    await this.attachProgressLoop(initialStatus);
+    await this.attachProgressLoop(initialStatus, true);
   }
 
-  private attachProgressLoop(initialStatus: ServerStatusDto): Promise<void> {
+  private attachProgressLoop(initialStatus: ServerStatusDto, showNotification: boolean): Promise<void> {
     if (this._trackingPromise) {
       return this._trackingPromise;
     }
 
+    this._activeShowsNotification = showNotification;
     const initialSnap = formatWorkspaceActivity(initialStatus, this._isFullRebuild);
     this.applySnapshot(initialSnap, true);
 
-    this._trackingPromise = Promise.resolve(
-      this._withProgress(initialSnap.title || 'CodeExplorer: Working…', async (progress) => {
-          let lastPct = 0;
-          const reportSnap = (snap: WorkspaceActivitySnapshot) => {
-            const inc = Math.max(0, snap.percentage - lastPct);
-            lastPct = Math.max(lastPct, snap.percentage);
+    const runPollLoop = async (
+      progress?: { report(value: { increment?: number; message?: string }): void }
+    ) => {
+      let lastPct = 0;
+      const reportSnap = (snap: WorkspaceActivitySnapshot) => {
+        if (!progress) return;
+        const inc = Math.max(0, snap.percentage - lastPct);
+        lastPct = Math.max(lastPct, snap.percentage);
+        progress.report({
+          increment: inc,
+          message: `${snap.detailMessage} — ${snap.percentage}%`,
+        });
+      };
+
+      reportSnap(initialSnap);
+
+      while (!this._isDisposed) {
+        await this.sleep(this._pollIntervalMs);
+        if (this._isDisposed) break;
+
+        const status = await this.fetchStatusSafe();
+        if (!status || !status.isScanning) {
+          if (progress && lastPct < 100) {
             progress.report({
-              increment: inc,
-              message: `${snap.percentage}% — ${snap.detailMessage}`,
+              increment: 100 - lastPct,
+              message:
+                initialSnap.kind === 'migration'
+                  ? 'Database schema migrated — 100%'
+                  : 'Workspace graph ready — 100%',
             });
-          };
-
-          reportSnap(initialSnap);
-
-          while (!this._isDisposed) {
-            await this.sleep(this._pollIntervalMs);
-            if (this._isDisposed) break;
-
-            const status = await this.fetchStatusSafe();
-            if (!status || !status.isScanning) {
-              if (lastPct < 100) {
-                progress.report({
-                  increment: 100 - lastPct,
-                  message:
-                    initialSnap.kind === 'migration'
-                      ? '100% — Database schema migrated'
-                      : '100% — Workspace graph ready',
-                });
-              }
-              break;
-            }
-
-            const nextSnap = formatWorkspaceActivity(status, this._isFullRebuild);
-            this.applySnapshot(nextSnap, false);
-            reportSnap(nextSnap);
           }
-      })
-    ).finally(async () => {
+          break;
+        }
+
+        const nextSnap = formatWorkspaceActivity(status, this._isFullRebuild);
+        this.applySnapshot(nextSnap, false);
+        reportSnap(nextSnap);
+      }
+    };
+
+    const runner = showNotification
+      ? this._withProgress(initialSnap.title || 'CodeExplorer: Working…', (progress) =>
+          runPollLoop(progress)
+        )
+      : runPollLoop(undefined);
+
+    this._trackingPromise = Promise.resolve(runner).finally(async () => {
       const finishedKind = this._snapshot.kind;
       this._trackingPromise = null;
       this._isFullRebuild = false;
+      this._activeShowsNotification = false;
       this.applySnapshot(IDLE_ACTIVITY, true);
       if (!this._isDisposed) {
         this.outputChannel.appendLine(
@@ -414,7 +426,12 @@ export class WorkspaceProgressCoordinator implements vscode.Disposable {
     this._snapshot = next;
 
     if (next.active) {
-      this.supervisor.setScanning(true, next.statusBarLabel);
+      // When a VS Code Notification toast is already visible, keep the Status Bar
+      // as a quiet spinner ("CodeExplorer") so percentages are never shown in two places.
+      this.supervisor.setScanning(
+        true,
+        this._activeShowsNotification ? undefined : next.statusBarLabel
+      );
     } else {
       this.supervisor.setScanning(false);
     }

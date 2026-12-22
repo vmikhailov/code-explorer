@@ -389,16 +389,16 @@ pub(super) fn emit_topic_edge(
     topic: &str,
     is_publish: bool,
 ) {
-    let tid = ids::topic_id(broker, topic);
-    pf.add_node(
-        ExtractedNode::new(&tid, NodeKind::Topic, topic).with_prop("broker", json!(broker)),
+    crate::semantics_structural::emit_messaging_node(
+        pf,
+        enclosing_id,
+        broker,
+        topic,
+        is_publish,
+        None,
+        None,
+        None,
     );
-    let rel = if is_publish {
-        RelationshipKind::Publishes
-    } else {
-        RelationshipKind::Consumes
-    };
-    pf.add_edge(ExtractedEdge::new(enclosing_id, &tid, rel));
 }
 
 fn extract_all_quoted_strings(raw: &str) -> Vec<&str> {

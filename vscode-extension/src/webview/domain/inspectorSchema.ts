@@ -5,7 +5,7 @@ export interface RawEdgeInfo {
   id: string;
   source: string;
   target: string;
-  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'deployment';
   label: string;
   count: number;
   kind?: string;
@@ -230,7 +230,7 @@ export function computeNodeConnections(
   // 1. Inbound Callers
   const inMap = new Map<string, InspectorConnectionItem>();
   for (const e of rawEdges) {
-    if (e.target === selectedNode.id && (e.category === 'service_call' || e.category === 'external' || e.category === 'library' || e.category === 'test')) {
+    if (e.target === selectedNode.id && (e.category === 'service_call' || e.category === 'external' || e.category === 'library' || e.category === 'test' || e.category === 'deployment')) {
       const sourceDetail = nodeDetailMap?.get(e.source);
       const name = sourceDetail?.displayName || e.source;
       const existing = inMap.get(e.source);
@@ -255,7 +255,7 @@ export function computeNodeConnections(
   // 2. Outbound Targets
   const outMap = new Map<string, InspectorConnectionItem>();
   for (const e of rawEdges) {
-    if (e.source === selectedNode.id && (e.category === 'service_call' || e.category === 'external' || e.category === 'library' || e.category === 'test')) {
+    if (e.source === selectedNode.id && (e.category === 'service_call' || e.category === 'external' || e.category === 'library' || e.category === 'test' || e.category === 'deployment')) {
       const targetDetail = nodeDetailMap?.get(e.target);
       const name = targetDetail?.displayName || e.target;
       const existing = outMap.get(e.target);
@@ -572,7 +572,7 @@ export function createArchitectureInspectorSchema(
         type: 'async-evidence',
         id: 'database-node-evidence',
         title: 'Database Evidence',
-        when: (n) => (n as SelectedNodeDetail).kind === 'Database',
+        when: (n) => !(n as SelectedNodeDetail).isGroup && (n as SelectedNodeDetail).kind === 'Database',
         defaultExpanded: true,
         endpoint: 'database-evidence',
         getParams: (n: SelectedNodeDetail) => ({
@@ -700,18 +700,18 @@ export function createArchitectureInspectorSchema(
               ]
             : [],
       },
-      // Zone 6b: Universal Code Evidence for Node
+      // Zone 6b: Universal Code Evidence for Node (skip groups: inspecting a group lists its members;
+      // firing /api/architecture/node-evidence with 30-50+ member IDs stalls group click rendering)
       {
         type: 'async-evidence',
         id: 'node-code-evidence',
         title: 'Code Evidence',
+        when: (n) => !(n as SelectedNodeDetail).isGroup,
         defaultExpanded: true,
         endpoint: 'node-evidence',
         getParams: (n: SelectedNodeDetail) => ({
           nodeIds:
-            n.isGroup && n.memberIds && n.memberIds.length > 0
-              ? n.memberIds
-              : n.projects && n.projects.length > 0
+            n.projects && n.projects.length > 0
               ? Array.from(new Set([n.id, ...n.projects.map((p: DomainProjectInfo) => p.id)]))
               : [n.id],
           nodeKind: n.kind,

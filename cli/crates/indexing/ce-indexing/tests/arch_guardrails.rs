@@ -141,3 +141,76 @@ fn workgraph_rename_is_o1_without_edge_rewriting_and_compacts_dense_nids() {
     assert!(fn_json.get("line_count").is_none());
     assert!(fn_json.get("loc").is_some());
 }
+
+/// Enforces strict language & framework isolation across shared Layer 5 indexing passes:
+/// production code in `ce-indexing/src/passes/*.rs` (before `#[cfg(test)]`) must operate
+/// strictly on graph ontology and `ce_semantics` / `LanguageSemanticProfile` hooks —
+/// never hardcoding language names, ecosystem names, or framework-specific identifiers.
+#[test]
+fn shared_indexing_passes_contain_no_language_or_framework_leaks() {
+    const FORBIDDEN_LITERALS: &[&str] = &[
+        "\"csharp\"",
+        "\"dotnet\"",
+        "\"go\"",
+        "\"python\"",
+        "\"typescript\"",
+        "\"javascript\"",
+        "\"rust\"",
+        "\"cargo\"",
+        "\"java\"",
+        "\"kotlin\"",
+        "\"php\"",
+        "\"ruby\"",
+        "\"swift\"",
+        "\"INotification\"",
+        "\"IRequest\"",
+        "\"IBaseRequest\"",
+        "\"IStreamRequest\"",
+        "\"MediatR\"",
+        "\"authorize\"",
+        "\"Controller\"",
+    ];
+
+    let passes_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("passes");
+    let entries = std::fs::read_dir(&passes_dir).expect("read src/passes directory");
+    let mut violations: Vec<String> = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read pass source");
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown.rs");
+        for (idx, line) in src.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if trimmed.starts_with("//") || trimmed.starts_with("///") || trimmed.starts_with("//!") {
+                continue;
+            }
+            let code_part = match trimmed.find("//") {
+                Some(pos) => &trimmed[..pos],
+                None => trimmed,
+            };
+            for &tok in FORBIDDEN_LITERALS {
+                if code_part.contains(tok) {
+                    violations.push(format!("{file_name}:{}: found forbidden literal {tok}", idx + 1));
+                }
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Language/framework abstraction leaks found in shared ce-indexing passes \
+         (move them into ce-semantics / LanguageSemanticProfile):\n{}",
+        violations.join("\n")
+    );
+}

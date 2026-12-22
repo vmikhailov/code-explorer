@@ -1917,13 +1917,7 @@ pub(crate) fn resolve_type_name_reflection<'a>(
     declared_types: &FxHashSet<String>,
 ) -> Option<&'a str> {
     let trimmed = raw.trim();
-    let prefix = match lang {
-        Some("python") => trimmed.strip_suffix(".__name__")?,
-        Some("typescript" | "javascript" | "tsx" | "jsx") | None => trimmed
-            .strip_suffix(".name")
-            .or_else(|| trimmed.strip_suffix(".__name__"))?,
-        _ => return None,
-    };
+    let prefix = ce_semantics::typed_bridge::strip_type_name_reflection_suffix(trimmed, lang)?;
     if !prefix.is_empty() && !prefix.contains('.') && declared_types.contains(prefix) {
         Some(prefix)
     } else {

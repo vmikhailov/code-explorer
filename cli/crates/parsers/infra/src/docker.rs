@@ -358,6 +358,29 @@ fn build_compose_uast(source: &str) -> (UastArena, NodeId) {
                 &[image_str],
             ));
 
+            if let Some(build_val) = svc_val.get("build") {
+                let (build_ctx, dockerfile) = match build_val {
+                    Value::String(s) => (s.as_str(), ""),
+                    Value::Mapping(map) => (
+                        map.get(Value::String("context".into()))
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        map.get(Value::String("dockerfile".into()))
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    ),
+                    _ => ("", ""),
+                };
+                if !build_ctx.is_empty() || !dockerfile.is_empty() {
+                    anns.push(make_tag_ann(
+                        &mut arena,
+                        svc_span,
+                        "docker:build",
+                        &[build_ctx, dockerfile],
+                    ));
+                }
+            }
+
             if !image_str.is_empty() {
                 let (img_slice, img_span) = li.find_slice(source, image_str, hint);
                 doc_children.push(arena.alloc(
@@ -393,6 +416,70 @@ fn build_compose_uast(source: &str) -> (UastArena, NodeId) {
                         arena.set_parents(p_anns, mid);
                         members.push(mid);
                     }
+                }
+            }
+
+            if let Some(env_val) = svc_val.get("environment") {
+                let mut seen_hosts: Vec<String> = Vec::new();
+                let mut record_env_url = |val_str: &str| {
+                    let v = val_str.trim().trim_matches(|c| c == '"' || c == '\'');
+                    let Some(scheme_pos) = v.find("://") else {
+                        return;
+                    };
+                    let scheme = &v[..scheme_pos];
+                    if !matches!(
+                        scheme.to_ascii_lowercase().as_str(),
+                        "http" | "https" | "grpc" | "grpcs" | "ws" | "wss"
+                    ) {
+                        return;
+                    }
+                    let after_scheme = &v[scheme_pos + 3..];
+                    let authority = after_scheme
+                        .split(['/', '?', '#'])
+                        .next()
+                        .unwrap_or("");
+                    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+                    let host = host_port
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if host.is_empty()
+                        || host == "localhost"
+                        || host == "127.0.0.1"
+                        || host == "0.0.0.0"
+                        || host.contains('$')
+                        || host.contains('{')
+                        || host.contains('%')
+                    {
+                        return;
+                    }
+                    if !seen_hosts.contains(&host) {
+                        seen_hosts.push(host);
+                    }
+                };
+                match env_val {
+                    Value::Sequence(seq) => {
+                        for item in seq {
+                            if let Some(s) = item.as_str()
+                                && let Some((_, val)) = s.split_once('=')
+                            {
+                                record_env_url(val);
+                            }
+                        }
+                    }
+                    Value::Mapping(map) => {
+                        for (_, v) in map {
+                            if let Some(s) = v.as_str() {
+                                record_env_url(s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                for host in &seen_hosts {
+                    anns.push(make_tag_ann(&mut arena, svc_span, "docker:env_host", &[host]));
                 }
             }
 

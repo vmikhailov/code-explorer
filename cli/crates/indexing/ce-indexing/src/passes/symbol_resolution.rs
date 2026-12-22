@@ -1284,7 +1284,7 @@ impl SymbolIndex {
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
-            if src_eco.is_some_and(|e| e.eq_ignore_ascii_case("go"))
+            if src_eco.is_some_and(ce_semantics::typed_bridge::uses_module_path_import_roots)
                 && let NodeData::Project(pp) = graph.data(pidx)
                 && let Some(ref mod_path) = pp.package_name
             {
@@ -3700,7 +3700,8 @@ fn same_or_partial_type(graph: &WorkGraph, a: NodeIdx, b: NodeIdx) -> bool {
 fn is_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
     matches!(
         graph.data(fidx),
-        NodeData::File(fp) if fp.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("go"))
+        NodeData::File(fp)
+            if ce_semantics::typed_bridge::has_package_dir_shared_scope(fp.language.as_deref())
     )
 }
 
@@ -3716,7 +3717,8 @@ fn is_non_test_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
     matches!(
         graph.data(fidx),
         NodeData::File(fp)
-            if fp.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("go")) && !fp.is_test
+            if ce_semantics::typed_bridge::has_package_dir_shared_scope(fp.language.as_deref())
+                && !fp.is_test
     )
 }
 

@@ -32,10 +32,7 @@ impl GraphPass for RoutePrefixesPass {
             let rm_proj = ctx.graph.owner_project(rm.source_file);
             let raw_hint = rm.target_hint.trim();
             let no_args = raw_hint.split('(').next().unwrap_or(raw_hint).trim();
-            let hint_low = no_args
-                .trim_end_matches("Router")
-                .trim_end_matches("Routes")
-                .trim_end_matches("Controller")
+            let hint_low = ce_semantics::typed_bridge::strip_route_container_suffix(no_args)
                 .to_ascii_lowercase();
             if !hint_low.is_empty() {
                 mount_by_proj_hint
@@ -61,9 +58,7 @@ impl GraphPass for RoutePrefixesPass {
                 .map(|p| {
                     let fname = p.rsplit('/').next().unwrap_or(p);
                     let stem = fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname);
-                    stem.trim_end_matches("Router")
-                        .trim_end_matches("Routes")
-                        .trim_end_matches("Controller")
+                    ce_semantics::typed_bridge::strip_route_container_suffix(stem)
                         .to_ascii_lowercase()
                 });
 

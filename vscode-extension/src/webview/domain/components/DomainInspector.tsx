@@ -23,6 +23,8 @@ interface EvidenceSectionProps {
   lazy?: boolean;
   /** Compact inline style for embedding inside Connection Details cards. */
   compact?: boolean;
+  /** When true, render only the evidence list (caller renders the toggle button in its header). */
+  headless?: boolean;
 }
 
 const EvidenceSection: React.FC<EvidenceSectionProps> = ({
@@ -34,6 +36,7 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
   defaultExpanded = true,
   lazy = false,
   compact = false,
+  headless = false,
 }) => {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -108,27 +111,222 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
     }
   };
 
-  return (
+  const renderEvidenceList = () => (
     <div
-      className={`inspector-section ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}
-      style={
-        compact
-          ? {
-              marginTop: 4,
-              borderTop: '1px solid rgba(255, 255, 255, 0.06)',
-              paddingTop: 4,
-              background: 'transparent',
-            }
-          : undefined
-      }
+      className="inspector-evidence-list"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: compact || headless ? 4 : 6,
+        padding: headless ? '5px 0 1px' : compact ? '6px 0 2px' : '6px 8px',
+        minWidth: 0,
+      }}
     >
+      {loading && (
+        <div className="inspector-empty-hint" style={{ color: '#94a3b8' }}>
+          {loadingHint}
+        </div>
+      )}
+      {error && (
+        <div className="inspector-empty-hint" style={{ color: '#f87171' }}>
+          Error: {error}
+        </div>
+      )}
+      {!loading && warnings.length > 0 && (
+        <div className="inspector-empty-hint" style={{ color: '#fbbf24' }}>
+          {warnings.join(' · ')}
+        </div>
+      )}
+      {!loading && !error && evidence.length === 0 && (
+        <div className="inspector-empty-hint">{emptyHint}</div>
+      )}
+      {!loading && evidence.map((item, idx) => {
+        const badgeStyle = getOpBadgeStyle(item.operation || item.kind);
+        return (
+          <div
+            key={idx}
+            className="inspector-evidence-card"
+            style={{
+              padding: compact || headless ? '5px 7px' : '7px 9px',
+              borderRadius: 5,
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1px solid rgba(255, 255, 255, 0.07)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: compact || headless ? 3 : 4,
+              minWidth: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                <span
+                  style={{
+                    fontSize: '9px',
+                    fontWeight: 600,
+                    padding: '1px 5px',
+                    borderRadius: 3,
+                    background: badgeStyle.bg,
+                    color: badgeStyle.text,
+                    border: `1px solid ${badgeStyle.border}`,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                    flexShrink: 0,
+                  }}
+                >
+                  {item.operation || item.kind}
+                </span>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    color: '#f1f5f9',
+                    overflowWrap: 'anywhere',
+                    minWidth: 0,
+                  }}
+                >
+                  {item.title}
+                </span>
+                {item.confidence === 'inferred' && (
+                  <span
+                    title="Inferred via fallback heuristics or shared dependency"
+                    style={{
+                      fontSize: '9px',
+                      fontWeight: 600,
+                      padding: '1px 5px',
+                      borderRadius: 3,
+                      background: 'rgba(148, 163, 184, 0.14)',
+                      color: '#94a3b8',
+                      border: '1px solid rgba(148, 163, 184, 0.3)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Inferred
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {item.reason && (
+              <div style={{ fontSize: '10px', color: '#94a3b8', overflowWrap: 'anywhere' }}>{item.reason}</div>
+            )}
+
+            {item.codeSnippet && (
+              <pre
+                style={{
+                  margin: '2px 0 0 0',
+                  padding: '5px 8px',
+                  background: 'rgba(0, 0, 0, 0.35)',
+                  borderRadius: 4,
+                  border: '1px solid rgba(255, 255, 255, 0.05)',
+                  fontSize: '10px',
+                  fontFamily: 'monospace',
+                  color: '#e2e8f0',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-all',
+                  maxHeight: '120px',
+                  overflowY: 'auto',
+                }}
+              >
+                <code>{item.codeSnippet}</code>
+              </pre>
+            )}
+
+            {item.callerSymbol && (
+              <div
+                style={{
+                  fontSize: '10px',
+                  color: '#94a3b8',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 4,
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ color: '#64748b' }}>caller:</span>
+                <code style={{ color: '#cbd5e1', fontSize: '10px', overflowWrap: 'anywhere' }}>{item.callerSymbol}</code>
+                {item.targetSymbol && (
+                  <>
+                    <span style={{ color: '#64748b' }}>→</span>
+                    <code style={{ color: '#cbd5e1', fontSize: '10px', overflowWrap: 'anywhere' }}>{item.targetSymbol}</code>
+                  </>
+                )}
+              </div>
+            )}
+
+            {item.filePath && (
+              <div
+                style={{
+                  fontSize: '10px',
+                  color: '#38bdf8',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  cursor: onOpenFile ? 'pointer' : 'default',
+                  textDecoration: 'underline',
+                  marginTop: 2,
+                  minWidth: 0,
+                  overflowWrap: 'anywhere',
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenFile?.(item.filePath!, item.lineStart && item.lineStart > 0 ? item.lineStart : undefined);
+                }}
+                title={`Open ${item.filePath}${item.lineStart && item.lineStart > 0 ? `:${item.lineStart}` : ''}`}
+              >
+                <ExternalLinkIcon size={10} />
+                <span style={{ overflowWrap: 'anywhere' }}>
+                  {item.filePath.split(/[/\\]/).slice(-2).join('/')}
+                  {item.lineStart && item.lineStart > 0 ? `:${item.lineStart}` : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (headless) {
+    return (
+      <div className="inspector-evidence-headless">
+        {renderEvidenceList()}
+      </div>
+    );
+  }
+
+  if (compact) {
+    return (
+      <div className="inspector-evidence-inline">
+        <button
+          type="button"
+          className="inspector-evidence-inline-toggle"
+          onClick={() => setIsExpanded((prev) => !prev)}
+          title={isExpanded ? `Collapse ${title.toLowerCase()}` : `Expand ${title.toLowerCase()}`}
+        >
+          <span className="inspector-evidence-inline-left">
+            {isExpanded ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
+            <span>{title}</span>
+          </span>
+          {loading ? (
+            <span className="inspector-evidence-count">loading…</span>
+          ) : hasLoaded ? (
+            <span className="inspector-evidence-count">{evidence.length}</span>
+          ) : null}
+        </button>
+        {isExpanded && renderEvidenceList()}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`inspector-section ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}>
       <div
         className="inspector-section-header"
         onClick={() => setIsExpanded((prev) => !prev)}
         title={isExpanded ? `Collapse ${title.toLowerCase()}` : `Expand ${title.toLowerCase()}`}
-        style={compact ? { padding: '2px 0', minHeight: 'unset' } : undefined}
       >
-        <span className="inspector-section-title" style={compact ? { fontSize: '10px', color: '#94a3b8' } : undefined}>
+        <span className="inspector-section-title">
           {title} {loading ? '(loading...)' : hasLoaded ? `(${evidence.length})` : ''}
         </span>
         <span className="inspector-section-toggle">
@@ -136,152 +334,7 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
         </span>
       </div>
 
-      {isExpanded && (
-        <div
-          className="inspector-evidence-list"
-          style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: compact ? '6px 0 2px' : '6px 8px' }}
-        >
-          {loading && (
-            <div className="inspector-empty-hint" style={{ color: '#94a3b8' }}>
-              {loadingHint}
-            </div>
-          )}
-          {error && (
-            <div className="inspector-empty-hint" style={{ color: '#f87171' }}>
-              Error: {error}
-            </div>
-          )}
-          {!loading && warnings.length > 0 && (
-            <div className="inspector-empty-hint" style={{ color: '#fbbf24' }}>
-              {warnings.join(' · ')}
-            </div>
-          )}
-          {!loading && !error && evidence.length === 0 && (
-            <div className="inspector-empty-hint">{emptyHint}</div>
-          )}
-          {!loading && evidence.map((item, idx) => {
-            const badgeStyle = getOpBadgeStyle(item.operation || item.kind);
-            return (
-              <div
-                key={idx}
-                className="inspector-evidence-card"
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  background: 'rgba(255, 255, 255, 0.03)',
-                  border: '1px solid rgba(255, 255, 255, 0.07)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 5,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        fontSize: '9.5px',
-                        fontWeight: 700,
-                        padding: '1px 6px',
-                        borderRadius: 3,
-                        background: badgeStyle.bg,
-                        color: badgeStyle.text,
-                        border: `1px solid ${badgeStyle.border}`,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.04em',
-                      }}
-                    >
-                      {item.operation || item.kind}
-                    </span>
-                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#f1f5f9' }}>
-                      {item.title}
-                    </span>
-                    {item.confidence === 'inferred' && (
-                      <span
-                        title="Inferred via fallback heuristics"
-                        style={{
-                          fontSize: '9px',
-                          fontWeight: 600,
-                          padding: '1px 5px',
-                          borderRadius: 3,
-                          background: 'rgba(148, 163, 184, 0.14)',
-                          color: '#94a3b8',
-                          border: '1px solid rgba(148, 163, 184, 0.3)',
-                        }}
-                      >
-                        Inferred
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {item.reason && (
-                  <div style={{ fontSize: '10px', color: '#94a3b8' }}>{item.reason}</div>
-                )}
-
-                {item.codeSnippet && (
-                  <pre
-                    style={{
-                      margin: '2px 0 0 0',
-                      padding: '5px 8px',
-                      background: 'rgba(0, 0, 0, 0.35)',
-                      borderRadius: 4,
-                      border: '1px solid rgba(255, 255, 255, 0.05)',
-                      fontSize: '10px',
-                      fontFamily: 'monospace',
-                      color: '#e2e8f0',
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-all',
-                      maxHeight: '120px',
-                      overflowY: 'auto',
-                    }}
-                  >
-                    <code>{item.codeSnippet}</code>
-                  </pre>
-                )}
-
-                {item.callerSymbol && (
-                  <div style={{ fontSize: '10px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ color: '#64748b' }}>caller:</span>
-                    <code style={{ color: '#cbd5e1', fontSize: '10px' }}>{item.callerSymbol}</code>
-                    {item.targetSymbol && (
-                      <>
-                        <span style={{ color: '#64748b' }}>→</span>
-                        <code style={{ color: '#cbd5e1', fontSize: '10px' }}>{item.targetSymbol}</code>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {item.filePath && (
-                  <div
-                    style={{
-                      fontSize: '10px',
-                      color: '#38bdf8',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      cursor: onOpenFile ? 'pointer' : 'default',
-                      textDecoration: 'underline',
-                      marginTop: 2,
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenFile?.(item.filePath!, item.lineStart && item.lineStart > 0 ? item.lineStart : undefined);
-                    }}
-                    title={`Open ${item.filePath}${item.lineStart && item.lineStart > 0 ? `:${item.lineStart}` : ''}`}
-                  >
-                    <ExternalLinkIcon size={10} />
-                    <span>
-                      {item.filePath.split(/[/\\]/).slice(-2).join('/')}
-                      {item.lineStart && item.lineStart > 0 ? `:${item.lineStart}` : ''}
-                    </span>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {isExpanded && renderEvidenceList()}
     </div>
   );
 };
@@ -326,6 +379,7 @@ export interface EdgeEvidenceSectionProps {
   defaultExpanded?: boolean;
   lazy?: boolean;
   compact?: boolean;
+  headless?: boolean;
 }
 
 /** Source-code evidence for any selected edge; group edges pass every member id per side. */
@@ -337,6 +391,7 @@ export const EdgeEvidenceSection: React.FC<EdgeEvidenceSectionProps> = ({
   defaultExpanded,
   lazy,
   compact,
+  headless,
 }) => {
   const sourceKey = sourceIds.join('\u0000');
   const targetKey = targetIds.join('\u0000');
@@ -359,6 +414,7 @@ export const EdgeEvidenceSection: React.FC<EdgeEvidenceSectionProps> = ({
       defaultExpanded={defaultExpanded}
       lazy={lazy}
       compact={compact}
+      headless={headless}
     />
   );
 };

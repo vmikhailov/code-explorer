@@ -250,10 +250,15 @@ fn dispatch_single_type_decorator(
             is_publish,
             ..
         } => {
-            let topic = decorator_arg_by_names(dec, arg_names)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_topic);
-            emit_topic_edge(pf, &dec.target_id, broker, topic, is_publish, dec.line);
+            let explicit_arg = decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty());
+            if ce_ontology::BrokerKind::is_in_process_label(broker) {
+                if let Some(msg_name) = explicit_arg {
+                    emit_topic_edge(pf, &dec.target_id, broker, msg_name, is_publish, dec.line);
+                }
+            } else {
+                let topic = explicit_arg.unwrap_or(default_topic);
+                emit_topic_edge(pf, &dec.target_id, broker, topic, is_publish, dec.line);
+            }
         }
         DecoratorAction::SqlQuery { arg_names } => {
             if let Some(sql) = decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty()) {
@@ -732,14 +737,20 @@ fn emit_method_messaging_decorator(
     is_publish: bool,
     emit_entrypoint: bool,
 ) {
-    let fallback = if default_topic.is_empty() {
-        dec.target_name.as_str()
+    let explicit_arg = decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty());
+    let topic = if ce_ontology::BrokerKind::is_in_process_label(broker) {
+        let Some(msg_name) = explicit_arg else {
+            return;
+        };
+        msg_name
     } else {
-        default_topic
+        let fallback = if default_topic.is_empty() {
+            dec.target_name.as_str()
+        } else {
+            default_topic
+        };
+        explicit_arg.unwrap_or(fallback)
     };
-    let topic = decorator_arg_by_names(dec, arg_names)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback);
     emit_topic_edge(pf, &dec.target_id, broker, topic, is_publish, dec.line);
     if emit_entrypoint && !is_publish {
         let ep_label = if default_topic.is_empty() {

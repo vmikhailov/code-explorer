@@ -898,3 +898,439 @@ fn server_type_grouping_and_hiding_run_before_size_guard() {
     assert_eq!(hidden_checked["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(hidden_checked["edges"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn l5_role_mode_collapses_unclustered_standalone_libraries_into_shared_libraries_cluster() {
+    use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
+    use ce_ontology::{NodeKind, RelationshipKind};
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+
+    let dir = std::env::temp_dir().join(format!(
+        "ce_l5_libs_collapse_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
+
+    let nodes = vec![
+        IndexedNodeRecord {
+            nid: 1,
+            id: "cluster:services",
+            kind: NodeKind::Cluster,
+            name: "services",
+            path: None,
+            file_path: None,
+            properties_json: r#"{"cluster_id":"services","display_name":"Services","cluster_kind":"ServiceCluster","is_sub_cluster":false,"unit_count":2,"project_count":2,"is_library":false}"#.into(),
+        },
+        IndexedNodeRecord {
+            nid: 2,
+            id: "proj:svc-a",
+            kind: NodeKind::Project,
+            name: "SvcA",
+            path: Some("src/SvcA"),
+            file_path: Some("src/SvcA/SvcA.csproj"),
+            properties_json: r#"{"language":"csharp","role":"Service"}"#.into(),
+        },
+        IndexedNodeRecord {
+            nid: 3,
+            id: "proj:lib-1",
+            kind: NodeKind::Project,
+            name: "CommonLib1",
+            path: Some("src/CommonLib1"),
+            file_path: Some("src/CommonLib1/CommonLib1.csproj"),
+            properties_json: r#"{"language":"csharp","role":"Library"}"#.into(),
+        },
+        IndexedNodeRecord {
+            nid: 4,
+            id: "proj:lib-2",
+            kind: NodeKind::Project,
+            name: "CommonLib2",
+            path: Some("src/CommonLib2"),
+            file_path: Some("src/CommonLib2/CommonLib2.csproj"),
+            properties_json: r#"{"language":"csharp","role":"Library"}"#.into(),
+        },
+        IndexedNodeRecord {
+            nid: 5,
+            id: "proj:lib-3",
+            kind: NodeKind::Project,
+            name: "CommonLib3",
+            path: Some("src/CommonLib3"),
+            file_path: Some("src/CommonLib3/CommonLib3.csproj"),
+            properties_json: r#"{"language":"csharp","role":"Library"}"#.into(),
+        },
+    ];
+    let edges = vec![
+        IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 2,
+            kind: RelationshipKind::Contains,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 3,
+            kind: RelationshipKind::DependsOn,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 4,
+            kind: RelationshipKind::DependsOn,
+            properties_json: None,
+        },
+    ];
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write test graph");
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path),
+        version: "2.5.3".into(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
+    };
+
+    // Collapsed By Role: all 3 unclustered Library projects fold into 1 `cluster:shared-libraries` node.
+    let collapsed = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            cluster_mode: Some(crate::cluster_projector::ClusterMode::Role),
+            ..Default::default()
+        },
+    )
+    .expect("role clustered query");
+    let c_nodes = collapsed["nodes"].as_array().unwrap();
+    assert!(
+        !c_nodes.iter().any(|n| n["id"] == "proj:lib-1" || n["id"] == "proj:lib-2" || n["id"] == "proj:lib-3"),
+        "standalone libraries must be collapsed in By Role mode: {c_nodes:?}"
+    );
+    let lib_cluster = c_nodes
+        .iter()
+        .find(|n| n["id"] == "cluster:shared-libraries")
+        .expect("synthetic shared-libraries cluster node");
+    assert_eq!(lib_cluster["kind"], "Library");
+    assert_eq!(lib_cluster["properties"]["is_cluster"], "true");
+    assert_eq!(lib_cluster["properties"]["member_count"], "3");
+
+    // Expanded: requesting `shared-libraries` reveals all 3 individual Library nodes.
+    let expanded = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            cluster_mode: Some(crate::cluster_projector::ClusterMode::Role),
+            expanded_clusters: vec!["shared-libraries".into()],
+            ..Default::default()
+        },
+    )
+    .expect("role expanded query");
+    let e_nodes = expanded["nodes"].as_array().unwrap();
+    assert!(e_nodes.iter().any(|n| n["id"] == "proj:lib-1"));
+    assert!(e_nodes.iter().any(|n| n["id"] == "proj:lib-2"));
+    assert!(e_nodes.iter().any(|n| n["id"] == "proj:lib-3"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn l5_by_role_excludes_in_process_mediatr_topics_and_preserves_role_cluster_kinds() {
+    use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
+    use ce_ontology::{BrokerKind, ClusterProps, NodeKind, RelationshipKind, TopicProps};
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+
+    let dir = std::env::temp_dir().join(format!(
+        "ce_l5_mediatr_role_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("graph.db");
+
+    let svc_cluster_props = ClusterProps {
+        cluster_id: "services".into(),
+        cluster_kind: "ServiceCluster".into(),
+        zone: Some("ingress".into()),
+        unit_count: 14,
+        project_count: 14,
+        ..Default::default()
+    };
+    let cli_cluster_props = ClusterProps {
+        cluster_id: "cli-tools".into(),
+        cluster_kind: "ServiceCluster".into(),
+        zone: Some("ingress".into()),
+        unit_count: 5,
+        project_count: 5,
+        ..Default::default()
+    };
+    let mediatr_topic = TopicProps {
+        broker: Some(BrokerKind::MediatR),
+        ..Default::default()
+    };
+    let kafka_topic = TopicProps {
+        broker: Some(BrokerKind::Kafka),
+        ..Default::default()
+    };
+
+    let nodes = vec![
+        IndexedNodeRecord {
+            nid: 1,
+            id: "cluster:services",
+            kind: NodeKind::Cluster,
+            name: "Services",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&svc_cluster_props).unwrap(),
+        },
+        IndexedNodeRecord {
+            nid: 2,
+            id: "cluster:cli-tools",
+            kind: NodeKind::Cluster,
+            name: "CLI Tools",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&cli_cluster_props).unwrap(),
+        },
+        IndexedNodeRecord {
+            nid: 3,
+            id: "topic:mediatr:mediatr-request",
+            kind: NodeKind::Topic,
+            name: "mediatr-request",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&mediatr_topic).unwrap(),
+        },
+        IndexedNodeRecord {
+            nid: 4,
+            id: "topic:kafka:orders-events",
+            kind: NodeKind::Topic,
+            name: "orders-events",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&kafka_topic).unwrap(),
+        },
+    ];
+    let edges = vec![
+        IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 3,
+            kind: RelationshipKind::PublishesTo,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 2,
+            to_nid: 3,
+            kind: RelationshipKind::SubscribesTo,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 4,
+            kind: RelationshipKind::PublishesTo,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 2,
+            to_nid: 4,
+            kind: RelationshipKind::SubscribesTo,
+            properties_json: None,
+        },
+    ];
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write test graph");
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path),
+        version: "2.5.3".into(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
+    };
+
+    let dto = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            cluster_mode: Some(crate::cluster_projector::ClusterMode::Role),
+            ..Default::default()
+        },
+    )
+    .expect("l5 role graph");
+    let out_nodes = dto["nodes"].as_array().unwrap();
+    assert!(
+        !out_nodes
+            .iter()
+            .any(|n| n["id"] == "topic:mediatr:mediatr-request"),
+        "in-process MediatR topic must never leak onto L5 Architecture Map: {out_nodes:?}"
+    );
+    assert!(
+        out_nodes
+            .iter()
+            .any(|n| n["id"] == "topic:kafka:orders-events"),
+        "out-of-process Kafka topic must remain visible: {out_nodes:?}"
+    );
+    let svc_node = out_nodes
+        .iter()
+        .find(|n| n["id"] == "cluster:services")
+        .expect("services cluster");
+    assert_eq!(svc_node["kind"], "Service");
+    assert_eq!(svc_node["properties"]["displayTag"], "SVC");
+
+    let cli_node = out_nodes
+        .iter()
+        .find(|n| n["id"] == "cluster:cli-tools")
+        .expect("cli-tools cluster");
+    assert_eq!(cli_node["kind"], "CliTool");
+    assert_eq!(cli_node["properties"]["displayTag"], "CLI");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn l5_by_role_groups_shared_databases_and_expands_on_request() {
+    use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
+    use ce_ontology::{ClusterProps, NodeKind, RelationshipKind};
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+
+    let dir = std::env::temp_dir().join(format!(
+        "ce_l5_shared_infra_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("graph.db");
+
+    let svc_props = ClusterProps {
+        cluster_id: "services".into(),
+        cluster_kind: "ServiceCluster".into(),
+        zone: Some("ingress".into()),
+        unit_count: 10,
+        project_count: 10,
+        ..Default::default()
+    };
+    let lib_props = ClusterProps {
+        cluster_id: "shared-libraries".into(),
+        cluster_kind: "SharedLibraries".into(),
+        zone: Some("service".into()),
+        is_library: true,
+        unit_count: 8,
+        project_count: 8,
+        ..Default::default()
+    };
+
+    let nodes = vec![
+        IndexedNodeRecord {
+            nid: 1,
+            id: "cluster:services",
+            kind: NodeKind::Cluster,
+            name: "Services",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&svc_props).unwrap(),
+        },
+        IndexedNodeRecord {
+            nid: 2,
+            id: "cluster:shared-libraries",
+            kind: NodeKind::Cluster,
+            name: "Shared Libraries",
+            path: None,
+            file_path: None,
+            properties_json: serde_json::to_string(&lib_props).unwrap(),
+        },
+        IndexedNodeRecord {
+            nid: 3,
+            id: "db:mongodb",
+            kind: NodeKind::Database,
+            name: "mongodb",
+            path: None,
+            file_path: None,
+            properties_json: "{}".into(),
+        },
+        IndexedNodeRecord {
+            nid: 4,
+            id: "db:snowflake",
+            kind: NodeKind::Database,
+            name: "snowflake",
+            path: None,
+            file_path: None,
+            properties_json: "{}".into(),
+        },
+        IndexedNodeRecord {
+            nid: 5,
+            id: "db:redis",
+            kind: NodeKind::Database,
+            name: "redis",
+            path: None,
+            file_path: None,
+            properties_json: "{}".into(),
+        },
+    ];
+    let edges = vec![
+        IndexedEdgeRecord { from_nid: 1, to_nid: 3, kind: RelationshipKind::UsesDb, properties_json: None },
+        IndexedEdgeRecord { from_nid: 2, to_nid: 3, kind: RelationshipKind::UsesDb, properties_json: None },
+        IndexedEdgeRecord { from_nid: 1, to_nid: 4, kind: RelationshipKind::UsesDb, properties_json: None },
+        IndexedEdgeRecord { from_nid: 2, to_nid: 4, kind: RelationshipKind::UsesDb, properties_json: None },
+        IndexedEdgeRecord { from_nid: 1, to_nid: 5, kind: RelationshipKind::UsesDb, properties_json: None },
+        IndexedEdgeRecord { from_nid: 2, to_nid: 5, kind: RelationshipKind::UsesDb, properties_json: None },
+    ];
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write test graph");
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path),
+        version: "2.5.3".into(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
+    };
+
+    let collapsed = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            cluster_mode: Some(crate::cluster_projector::ClusterMode::Role),
+            ..Default::default()
+        },
+    )
+    .expect("collapsed l5 role graph");
+    let c_nodes = collapsed["nodes"].as_array().unwrap();
+    let shared_db = c_nodes
+        .iter()
+        .find(|n| n["id"] == "cluster:shared:databases")
+        .expect("3 shared databases must collapse into cluster:shared:databases");
+    assert_eq!(shared_db["properties"]["member_count"], "3");
+    assert!(!c_nodes.iter().any(|n| n["id"] == "db:mongodb"));
+    let c_edges = collapsed["edges"].as_array().unwrap();
+    let svc_to_shared = c_edges
+        .iter()
+        .find(|e| e["source"] == "cluster:services" && e["target"] == "cluster:shared:databases")
+        .expect("rolled-up edge from services to shared databases");
+    assert_eq!(svc_to_shared["properties"]["count"], "3");
+
+    let expanded = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            cluster_mode: Some(crate::cluster_projector::ClusterMode::Role),
+            expanded_clusters: vec!["cluster:shared:databases".into()],
+            ..Default::default()
+        },
+    )
+    .expect("expanded l5 role graph");
+    let e_nodes = expanded["nodes"].as_array().unwrap();
+    assert!(!e_nodes.iter().any(|n| n["id"] == "cluster:shared:databases"));
+    assert!(e_nodes.iter().any(|n| n["id"] == "db:mongodb" && n["properties"]["parent_cluster_id"] == "shared:databases"));
+    assert!(e_nodes.iter().any(|n| n["id"] == "db:snowflake"));
+    assert!(e_nodes.iter().any(|n| n["id"] == "db:redis"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

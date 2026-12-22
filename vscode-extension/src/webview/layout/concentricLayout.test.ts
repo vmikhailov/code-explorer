@@ -318,7 +318,7 @@ test('computeAutoLayoutSizing: computes cohesive layout & typography parameters 
     `expected compact orbitDistance for sparse outer orbits [7, 2, 4], got ${domainMap.orbitDistance}`
   );
   assert.ok(
-    domainMap.fontSize >= 12 && domainMap.fontSize <= 24,
+    domainMap.fontSize >= 18 && domainMap.fontSize <= 36,
     `expected crisp readable fontSize for 13-node domain map, got ${domainMap.fontSize}`
   );
   assert.ok(domainMap.minOrbitNodeDistance > large.minOrbitNodeDistance);
@@ -590,6 +590,145 @@ test('computeConcentricOrbitFit: centers origin (0,0) and fits outermost orbit r
   assert.ok(topY >= 48, `top of outer orbit clipped: ${topY}`);
   assert.ok(bottomY <= 800 - 48, `bottom of outer orbit clipped: ${bottomY}`);
 });
+
+test('computeConcentricLayout: keeps private sibling libraries of a service contiguous despite shared outer hubs', () => {
+  const nodes = [
+    { id: 'svc-ref', echelonTier: 0, kind: 'Service' },
+    { id: 'svc-order', echelonTier: 0, kind: 'Service' },
+    { id: 'svc-alert', echelonTier: 0, kind: 'Service' },
+    // 4 private libraries of svc-ref
+    { id: 'lib-ref-logic', echelonTier: 1, kind: 'Library' },
+    { id: 'lib-ref-data', echelonTier: 1, kind: 'Library' },
+    { id: 'lib-ref-gql', echelonTier: 1, kind: 'Library' },
+    { id: 'lib-ref-contracts', echelonTier: 1, kind: 'Library' },
+    // 3 private libraries of svc-order
+    { id: 'lib-order-logic', echelonTier: 1, kind: 'Library' },
+    { id: 'lib-order-data', echelonTier: 1, kind: 'Library' },
+    { id: 'lib-order-gql', echelonTier: 1, kind: 'Library' },
+    // Shared foundation library
+    { id: 'lib-core', echelonTier: 1, kind: 'Library' },
+    // Shared outer DB
+    { id: 'db-lightning', echelonTier: 2, kind: 'Database' },
+  ];
+  const edges = [
+    { source: 'svc-ref', target: 'lib-ref-logic', count: 1 },
+    { source: 'svc-ref', target: 'lib-ref-data', count: 1 },
+    { source: 'svc-ref', target: 'lib-ref-gql', count: 1 },
+    { source: 'svc-ref', target: 'lib-ref-contracts', count: 1 },
+    { source: 'svc-order', target: 'lib-order-logic', count: 1 },
+    { source: 'svc-order', target: 'lib-order-data', count: 1 },
+    { source: 'svc-order', target: 'lib-order-gql', count: 1 },
+    // Shared hub edges that previously ripped families apart
+    { source: 'svc-ref', target: 'lib-core', count: 3 },
+    { source: 'svc-order', target: 'lib-core', count: 3 },
+    { source: 'svc-alert', target: 'lib-core', count: 3 },
+    { source: 'lib-ref-data', target: 'db-lightning', count: 2 },
+    { source: 'lib-order-data', target: 'db-lightning', count: 2 },
+    { source: 'lib-ref-logic', target: 'lib-core', count: 1 },
+    { source: 'lib-order-logic', target: 'lib-core', count: 1 },
+  ];
+
+  const layout = computeConcentricLayout(nodes, edges, 1.0);
+  const libOrbit = layout.populatedOrbits.find((o) => o.levelIndex === 1)!;
+  const sortedLibs = [...libOrbit.nodeIds].sort(
+    (a, b) => (layout.nodeAngles.get(a) ?? 0) - (layout.nodeAngles.get(b) ?? 0)
+  );
+
+  // Check circular contiguity of the 4 svc-ref libraries (at most 1 contiguous run around the circle)
+  const isRef = (id: string) => id.startsWith('lib-ref-');
+  let transitions = 0;
+  for (let i = 0; i < sortedLibs.length; i++) {
+    const curr = isRef(sortedLibs[i]);
+    const next = isRef(sortedLibs[(i + 1) % sortedLibs.length]);
+    if (curr !== next) transitions++;
+  }
+  assert.equal(
+    transitions,
+    2,
+    `expected svc-ref libraries to form 1 contiguous circular block (2 transitions), got ${transitions}: ${sortedLibs.join(', ')}`
+  );
+});
+
+test('computeConcentricLayout: keeps gateway-referenced GraphQL library contiguous with its owning service siblings', () => {
+  const nodes = [
+    { id: 'gw', echelonTier: 0, kind: 'Service' },
+    { id: 'svc-customer', echelonTier: 1, kind: 'Service' },
+    { id: 'svc-tariff', echelonTier: 1, kind: 'Service' },
+    { id: 'svc-media', echelonTier: 1, kind: 'Service' },
+    // Customer family: GraphQL is referenced by BOTH gw (Orbit 0) and svc-customer (Orbit 1)
+    { id: 'lib-cust-logic', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-cust-data', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-cust-contracts', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-cust-gql', echelonTier: 2, kind: 'Library' },
+    // Other services' libraries
+    { id: 'lib-tariff-logic', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-tariff-gql', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-media-logic', echelonTier: 2, kind: 'Library' },
+    { id: 'lib-media-gql', echelonTier: 2, kind: 'Library' },
+  ];
+  const edges = [
+    { source: 'svc-customer', target: 'lib-cust-logic', count: 1 },
+    { source: 'svc-customer', target: 'lib-cust-contracts', count: 1 },
+    { source: 'svc-customer', target: 'lib-cust-gql', count: 1 },
+    { source: 'lib-cust-logic', target: 'lib-cust-data', count: 1 },
+    { source: 'lib-cust-logic', target: 'lib-cust-contracts', count: 1 },
+    { source: 'lib-cust-gql', target: 'lib-cust-contracts', count: 1 },
+    // Gateway pulls all *.GraphQL libraries
+    { source: 'gw', target: 'lib-cust-gql', count: 1 },
+    { source: 'gw', target: 'lib-tariff-gql', count: 1 },
+    { source: 'gw', target: 'lib-media-gql', count: 1 },
+    // Other services
+    { source: 'svc-tariff', target: 'lib-tariff-logic', count: 1 },
+    { source: 'svc-tariff', target: 'lib-tariff-gql', count: 1 },
+    { source: 'svc-media', target: 'lib-media-logic', count: 1 },
+    { source: 'svc-media', target: 'lib-media-gql', count: 1 },
+  ];
+
+  const layout = computeConcentricLayout(nodes, edges, 1.0);
+  const libOrbit = layout.populatedOrbits.find((o) => o.levelIndex === 2)!;
+  const sortedLibs = [...libOrbit.nodeIds].sort(
+    (a, b) => (layout.nodeAngles.get(a) ?? 0) - (layout.nodeAngles.get(b) ?? 0)
+  );
+  const isCust = (id: string) => id.startsWith('lib-cust-');
+  let transitions = 0;
+  for (let i = 0; i < sortedLibs.length; i++) {
+    if (isCust(sortedLibs[i]) !== isCust(sortedLibs[(i + 1) % sortedLibs.length])) transitions++;
+  }
+  assert.equal(
+    transitions,
+    2,
+    `expected all 4 Customer libraries (including gateway-referenced GraphQL) to stay contiguous, got ${transitions}: ${sortedLibs.join(', ')}`
+  );
+});
+
+test('computeEchelonTiers: separates ubiquitous foundation libraries onto their own orbit between service libraries and databases', () => {
+  const nodes = [
+    { id: 'svc-1', kind: 'Service' },
+    { id: 'svc-2', kind: 'Service' },
+    { id: 'svc-3', kind: 'Service' },
+    { id: 'svc-4', kind: 'Service' },
+    { id: 'lib-svc1-logic', kind: 'Library' },
+    { id: 'lib-core-common', kind: 'Library' },
+    { id: 'db-main', kind: 'Database' },
+  ];
+  const edges = [
+    { source: 'svc-1', target: 'lib-svc1-logic', category: 'library' },
+    { source: 'svc-1', target: 'lib-core-common', category: 'library' },
+    { source: 'svc-2', target: 'lib-core-common', category: 'library' },
+    { source: 'svc-3', target: 'lib-core-common', category: 'library' },
+    { source: 'svc-4', target: 'lib-core-common', category: 'library' },
+    { source: 'svc-1', target: 'db-main', category: 'database' },
+  ];
+
+  const tiers = computeEchelonTiers(nodes, edges);
+  const svcLibTier = tiers.get('lib-svc1-logic')!;
+  const foundationTier = tiers.get('lib-core-common')!;
+  const dbTier = tiers.get('db-main')!;
+
+  assert.ok(foundationTier > svcLibTier, `foundation (${foundationTier}) should sit outside service libs (${svcLibTier})`);
+  assert.ok(dbTier > foundationTier, `databases (${dbTier}) should sit outside foundation libs (${foundationTier})`);
+});
+
 
 
 

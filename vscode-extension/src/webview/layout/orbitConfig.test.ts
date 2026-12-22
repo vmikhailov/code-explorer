@@ -130,7 +130,34 @@ test('compactSparseOrbits: merges sparse outer infra rings without swallowing de
   );
 });
 
-test('compactSparseOrbits: greedily merges sparsest adjacent pairs until all pairs exceed threshold', () => {
+test('compactSparseOrbits: preserves single-node center hub and merges sparse outer rings without fusing healthy rings', () => {
+  // Mirrors Molnia root: 1 Gateway at center (tier 0), 5 domains (tier 1), 1 Core Platform (tier 2),
+  // 2 outer nodes (Shared Topics + Cloud Infra on tier 3), 1 Shared Databases (tier 4).
+  const nodes = [
+    { kind: 'Group', echelonTier: 0 },
+    ...Array.from({ length: 5 }, () => ({ kind: 'Group', echelonTier: 1 })),
+    { kind: 'Group', echelonTier: 2 },
+    { kind: 'Topic', echelonTier: 3 },
+    { kind: 'Group', echelonTier: 3 },
+    { kind: 'Database', echelonTier: 4 },
+  ];
+
+  const compacted = compactSparseOrbits(DEFAULT_ORBIT_CONFIG, nodes, 10);
+  const populatedGroups = compacted.orbits
+    .map((tiers) => ({
+      tiers,
+      count: nodes.filter((n) => tiers.includes(n.echelonTier)).length,
+    }))
+    .filter((g) => g.count > 0);
+
+  assert.deepEqual(populatedGroups, [
+    { tiers: [0], count: 1 },
+    { tiers: [1], count: 5 },
+    { tiers: [2, 3, 4], count: 4 },
+  ]);
+});
+
+test('compactSparseOrbits: greedily merges sparsest adjacent pairs while keeping center hub intact', () => {
   const nodes = [
     { echelonTier: 0 },
     { echelonTier: 1 },
@@ -155,7 +182,8 @@ test('compactSparseOrbits: greedily merges sparsest adjacent pairs until all pai
     .filter((g) => g.count > 0);
 
   assert.deepEqual(populatedGroups, [
-    { tiers: [0, 1, 2, 3], count: 8 },
+    { tiers: [0], count: 1 },
+    { tiers: [1, 2, 3], count: 7 },
     { tiers: [4], count: 4 },
   ]);
 });
@@ -172,4 +200,19 @@ test('compactSparseOrbits: leaves dense orbits untouched when every adjacent pai
     nodes.some((n) => tiers.includes(n.echelonTier))
   );
   assert.deepEqual(populatedTiers, [[0], [1], [2]]);
+});
+
+test('compactSparseOrbits: keeps dynamically appended high tiers (>5) sorted ascending regardless of node order', () => {
+  // Database (tier 7) appears BEFORE Library (tier 6) in input; Databases must stay strictly outer.
+  const nodes = [
+    ...Array.from({ length: 6 }, () => ({ kind: 'Service', echelonTier: 0 })),
+    ...Array.from({ length: 6 }, () => ({ kind: 'Database', echelonTier: 7 })),
+    ...Array.from({ length: 6 }, () => ({ kind: 'Library', echelonTier: 6 })),
+  ];
+
+  const compacted = compactSparseOrbits(DEFAULT_ORBIT_CONFIG, nodes, 10);
+  const populatedTiers = compacted.orbits.filter((tiers) =>
+    nodes.some((n) => tiers.includes(n.echelonTier))
+  );
+  assert.deepEqual(populatedTiers, [[0], [6], [7]]);
 });

@@ -479,11 +479,12 @@ export class GraphPanel {
           case 'SCAN_STATUS_UPDATE': {
             const scanning = Boolean(message.isScanning);
             const label = typeof message.scanLabel === 'string' ? message.scanLabel : undefined;
+            const explicit = Boolean(message.explicit);
             const coordinator = WorkspaceProgressCoordinator.getInstance();
             if (coordinator) {
-              coordinator.notifyWebviewScanState(scanning, label);
+              coordinator.notifyWebviewScanState(scanning, label, explicit);
             } else {
-              EngineSupervisor.getInstance()?.setScanning(scanning, label);
+              EngineSupervisor.getInstance()?.setScanning(scanning, explicit ? undefined : label);
             }
             break;
           }

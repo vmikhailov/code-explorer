@@ -4,7 +4,7 @@ use ce_ontology::{EdgeData, GraphNode, JobProps, NodeData, NodeKind, PolicyProps
 use rustc_hash::FxHashMap;
 
 use crate::graph::NodeIdx;
-use crate::ids;
+use crate::ids::{self, normalize_rel_path};
 use crate::passes::{GraphPass, PassContext, PassStats};
 
 pub struct JobsPoliciesPass;
@@ -471,8 +471,30 @@ impl GraphPass for JobsPoliciesPass {
                 stats.edges_added += 1;
             }
         }
+        // Index workspace projects by lowercase name and normalized path so `Container` nodes
+        // (e.g. `docker-compose.yml` services with `build.context` / `build.dockerfile`) resolve
+        // cleanly to the workspace projects they build and deploy.
+        let mut proj_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+        let mut proj_by_path: Vec<(String, NodeIdx)> = Vec::new();
+        for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+            let pnode = ctx.graph.node(pidx);
+            let name_low = pnode.name.trim().to_ascii_lowercase();
+            if !name_low.is_empty() {
+                proj_by_name.entry(name_low).or_insert(pidx);
+            }
+            if let Some(ref p) = pnode.path {
+                let norm = normalize_rel_path(p);
+                if !norm.is_empty() {
+                    proj_by_path.push((norm, pidx));
+                }
+            }
+        }
+        // Longest paths first so nested projects win over workspace root projects
+        proj_by_path.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
         for cidx in ctx.graph.collect_kind(NodeKind::Container) {
-            if let Some(pidx) = ctx.graph.owner_project(cidx)
+            let owner_proj = ctx.graph.owner_project(cidx);
+            if let Some(pidx) = owner_proj
                 && ctx
                     .graph
                     .add_edge(pidx, cidx, RelationshipKind::HostedIn, EdgeData::None)
@@ -480,7 +502,55 @@ impl GraphPass for JobsPoliciesPass {
             {
                 stats.edges_added += 1;
             }
+
+            let (build_ctx, dockerfile) = match ctx.graph.data(cidx) {
+                NodeData::Container(cp) => (cp.build_context.clone(), cp.dockerfile.clone()),
+                _ => (None, None),
+            };
+            let cname = ctx.graph.node(cidx).name.clone();
+            let cfile_dir = ctx
+                .graph
+                .node(cidx)
+                .file_path
+                .as_deref()
+                .map(|fp| {
+                    let norm = normalize_rel_path(fp);
+                    match norm.rsplit_once('/') {
+                        Some((dir, _)) => dir.to_owned(),
+                        None => String::new(),
+                    }
+                })
+                .unwrap_or_default();
+
+            let target_proj = resolve_container_target_project(
+                &cname,
+                &cfile_dir,
+                build_ctx.as_deref(),
+                dockerfile.as_deref(),
+                owner_proj,
+                &proj_by_name,
+                &proj_by_path,
+            );
+            if let Some(target_pidx) = target_proj {
+                if ctx
+                    .graph
+                    .add_edge(cidx, target_pidx, RelationshipKind::Deploys, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                if let Some(pidx) = owner_proj
+                    && pidx != target_pidx
+                    && ctx
+                        .graph
+                        .add_edge(pidx, target_pidx, RelationshipKind::Deploys, EdgeData::None)
+                        .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
         }
+        link_container_dns_service_calls(ctx.graph, &mut stats);
         for ridx in ctx.graph.collect_kind(NodeKind::CloudResource) {
             if let Some(pidx) = ctx.graph.owner_project(ridx)
                 && ctx
@@ -495,6 +565,83 @@ impl GraphPass for JobsPoliciesPass {
         prune_test_only_jobs(ctx.graph, &mut stats);
         stats
     }
+}
+
+fn join_and_normalize_rel(base_dir: &str, rel: &str) -> String {
+    let raw = rel.trim().replace('\\', "/");
+    let combined = if raw.starts_with('/') || base_dir.is_empty() {
+        raw
+    } else {
+        format!("{base_dir}/{raw}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/").to_ascii_lowercase()
+}
+
+fn resolve_container_target_project(
+    cname: &str,
+    cfile_dir: &str,
+    build_ctx: Option<&str>,
+    dockerfile: Option<&str>,
+    owner_proj: Option<NodeIdx>,
+    proj_by_name: &FxHashMap<String, NodeIdx>,
+    proj_by_path: &[(String, NodeIdx)],
+) -> Option<NodeIdx> {
+    let match_path_or_leaf = |raw_path: &str, strip_file: bool| -> Option<NodeIdx> {
+        let mut norm = join_and_normalize_rel(cfile_dir, raw_path);
+        if strip_file && let Some((dir, _)) = norm.rsplit_once('/') {
+            norm = dir.to_owned();
+        }
+        if norm.is_empty() {
+            return None;
+        }
+        // 1. Direct or prefix match against workspace project paths (longest-first).
+        for (ppath, pidx) in proj_by_path {
+            if owner_proj == Some(*pidx) {
+                continue;
+            }
+            let p_low = ppath.to_ascii_lowercase();
+            if norm == p_low || norm.starts_with(&format!("{p_low}/")) {
+                return Some(*pidx);
+            }
+        }
+        // 2. Leaf directory segment match against project name (handles build output paths like
+        //    `./.Build/bin_Debug_AnyCPU/Lightning.Services.Cartography`).
+        let leaf = norm.rsplit('/').next().unwrap_or(&norm);
+        if let Some(&pidx) = proj_by_name.get(leaf)
+            && owner_proj != Some(pidx)
+        {
+            return Some(pidx);
+        }
+        None
+    };
+
+    if let Some(df) = dockerfile
+        && let Some(hit) = match_path_or_leaf(df, true)
+    {
+        return Some(hit);
+    }
+    if let Some(bctx) = build_ctx
+        && let Some(hit) = match_path_or_leaf(bctx, false)
+    {
+        return Some(hit);
+    }
+    let cname_low = cname.trim().to_ascii_lowercase();
+    if let Some(&pidx) = proj_by_name.get(&cname_low)
+        && owner_proj != Some(pidx)
+    {
+        return Some(pidx);
+    }
+    None
 }
 
 fn is_test_or_docs_job_node(graph: &crate::graph::WorkGraph, idx: NodeIdx) -> bool {
@@ -529,6 +676,118 @@ fn is_test_or_docs_job_node(graph: &crate::graph::WorkGraph, idx: NodeIdx) -> bo
         || graph
             .owner_project(idx)
             .is_some_and(|p| matches!(graph.data(p), NodeData::Project(pp) if pp.is_test))
+}
+
+/// Resolves container DNS hostnames to internal workspace projects purely via graph ontology:
+/// 1. Maps each `Container` hostname (lowercased `c.name`) -> non-aggregator `Project` via
+///    `(Container)-[:DEPLOYS]->(Project)` edges (merging compose base + override files by name).
+/// 2. Connects `(Project A)-[:SERVICE_CALL]->(Project B)` when `Container A`'s environment URLs
+///    reference `Container B`'s DNS hostname.
+/// 3. Grounds any `ExternalService` whose hostname matches an internal deployed `Container` back
+///    to `Project B` and tombstones the phantom `ExternalService`.
+fn link_container_dns_service_calls(graph: &mut crate::graph::WorkGraph, stats: &mut PassStats) {
+    let mut host_to_project: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    let mut env_hosts_by_container: FxHashMap<String, Vec<String>> = FxHashMap::default();
+
+    for cidx in graph.collect_kind(NodeKind::Container) {
+        let cname_low = graph.node(cidx).name.trim().to_ascii_lowercase();
+        if cname_low.is_empty() {
+            continue;
+        }
+        if let NodeData::Container(cp) = graph.data(cidx)
+            && !cp.env_service_hosts.is_empty()
+        {
+            let entry = env_hosts_by_container.entry(cname_low.clone()).or_default();
+            for h in &cp.env_service_hosts {
+                let h_low = h.trim().to_ascii_lowercase();
+                if !h_low.is_empty() && !entry.contains(&h_low) {
+                    entry.push(h_low);
+                }
+            }
+        }
+        for e in graph.out_edges(cidx) {
+            if e.kind == RelationshipKind::Deploys && graph.is_alive(e.to) {
+                let is_non_agg_proj = matches!(
+                    graph.data(e.to),
+                    NodeData::Project(pp) if !pp.is_aggregator
+                );
+                if is_non_agg_proj {
+                    host_to_project.entry(cname_low.clone()).or_insert(e.to);
+                }
+            }
+        }
+    }
+
+    if host_to_project.is_empty() {
+        return;
+    }
+
+    // 1. Container-environment service wiring: `(Project A)-[:SERVICE_CALL]->(Project B)`
+    let mut proj_calls: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    for (src_host, &src_proj) in &host_to_project {
+        if let Some(target_hosts) = env_hosts_by_container.get(src_host) {
+            for tgt_host in target_hosts {
+                if let Some(&tgt_proj) = host_to_project.get(tgt_host)
+                    && tgt_proj != src_proj
+                {
+                    proj_calls.push((src_proj, tgt_proj));
+                }
+            }
+        }
+    }
+    for (src_proj, tgt_proj) in proj_calls {
+        if graph
+            .add_edge(src_proj, tgt_proj, RelationshipKind::ServiceCall, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+
+    // 2. Re-ground phantom ExternalService nodes whose hostname is actually an internal Container
+    let ext_nodes = graph.collect_kind(NodeKind::ExternalService);
+    for ext_idx in ext_nodes {
+        let host_low = match graph.data(ext_idx) {
+            NodeData::ExternalService(es) => es
+                .service_name
+                .as_deref()
+                .unwrap_or(&graph.node(ext_idx).name)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase(),
+            _ => continue,
+        };
+        let Some(&target_proj) = host_to_project.get(&host_low) else {
+            continue;
+        };
+        let caller_projs: Vec<NodeIdx> = graph
+            .in_edges(ext_idx)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RelationshipKind::ServiceCall
+                        | RelationshipKind::Calls
+                        | RelationshipKind::CallsEndpoint
+                        | RelationshipKind::IntegratesWith
+                ) && graph.is_alive(e.from)
+            })
+            .filter_map(|e| graph.owner_project(e.from))
+            .filter(|&p| p != target_proj)
+            .collect();
+        for cproj in caller_projs {
+            if graph
+                .add_edge(cproj, target_proj, RelationshipKind::ServiceCall, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        if graph.tombstone_node(ext_idx) {
+            stats.nodes_pruned += 1;
+        }
+    }
 }
 
 fn prune_test_only_jobs(graph: &mut crate::graph::WorkGraph, stats: &mut PassStats) {
@@ -574,7 +833,10 @@ fn link_policies_to_enforcing_guards(graph: &mut crate::graph::WorkGraph, stats:
     let mut edges_to_add: Vec<(NodeIdx, NodeIdx)> = Vec::new();
     for pidx in graph.collect_kind(NodeKind::Policy) {
         let pname = graph.node(pidx).name.trim().to_ascii_lowercase();
-        if pname.is_empty() || is_anonymous_policy_name(&pname) || pname == "authorize" {
+        if pname.is_empty()
+            || is_anonymous_policy_name(&pname)
+            || ce_semantics::typed_bridge::is_generic_auth_policy_name(&pname)
+        {
             continue;
         }
         if let Some(type_indices) = types_by_name.get(&pname) {
@@ -757,5 +1019,67 @@ mod tests {
         assert_ne!(p_admin, p_user);
         assert_ne!(p_admin, p_bare);
         assert_ne!(p_user, p_bare);
+    }
+
+    #[test]
+    fn container_env_hosts_and_external_service_dns_ground_to_deployed_projects() {
+        let mut g = WorkGraph::new();
+        let scratch = AnalysisScratch::default();
+
+        let (gw_proj, _) = g.add_node_or_get(GraphNode::new(
+            "proj:gateway",
+            "WebAppGateway",
+            NodeData::Project(ce_ontology::ProjectProps::default()),
+        ));
+        let (ord_proj, _) = g.add_node_or_get(GraphNode::new(
+            "proj:order",
+            "OrderService",
+            NodeData::Project(ce_ontology::ProjectProps::default()),
+        ));
+        let (gw_ctr, _) = g.add_node_or_get(GraphNode::new(
+            "ctr:base:gatewayservice",
+            "gatewayservice",
+            NodeData::Container(ce_ontology::ContainerProps::default()),
+        ));
+        let (gw_override_ctr, _) = g.add_node_or_get(GraphNode::new(
+            "ctr:override:gatewayservice",
+            "gatewayservice",
+            NodeData::Container(ce_ontology::ContainerProps {
+                env_service_hosts: vec!["orderservice".to_owned()],
+                ..Default::default()
+            }),
+        ));
+        let (ord_ctr, _) = g.add_node_or_get(GraphNode::new(
+            "ctr:base:orderservice",
+            "orderservice",
+            NodeData::Container(ce_ontology::ContainerProps::default()),
+        ));
+        let _ = gw_override_ctr;
+        g.add_edge(gw_ctr, gw_proj, RelationshipKind::Deploys, EdgeData::None);
+        g.add_edge(ord_ctr, ord_proj, RelationshipKind::Deploys, EdgeData::None);
+
+        let (ext_ord, _) = g.add_node_or_get(GraphNode::new(
+            "ws:es:http:orderservice",
+            "orderservice",
+            NodeData::ExternalService(ce_ontology::ExternalServiceProps {
+                service_name: Some("orderservice".to_owned()),
+                target: "http://orderservice:5020/api".to_owned(),
+                ..Default::default()
+            }),
+        ));
+
+        let mut stats = PassStats::default();
+        link_container_dns_service_calls(&mut g, &mut stats);
+
+        assert!(
+            g.out_edges(gw_proj)
+                .any(|e| e.kind == RelationshipKind::ServiceCall && e.to == ord_proj),
+            "gateway project must have SERVICE_CALL edge to deployed order project via container env host"
+        );
+        assert!(
+            !g.is_alive(ext_ord),
+            "phantom ExternalService matching internal deployed container must be tombstoned"
+        );
+        let _ = scratch;
     }
 }
