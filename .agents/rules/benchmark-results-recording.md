@@ -81,7 +81,9 @@ Every benchmark run MUST persist its verbatim inputs and outputs before updating
      }
      ```
    - **For `cs01` (`01-agent-audit-ce-vs-cbm-on-twenty/results/metrics.json`)** — preserve the `{ "ce": { ..., "milestones": { "turn_1": { "active_tokens", "cum_input_tokens" }, ... } }, "cbm": { ..., "milestones": { ... } } }` schema so the 28-turn progression table (`cs01.turns_tbody`) regenerates automatically.
-   - **For Deterministic Engine Benchmarks (`cs03`, `cs04`)** — write `results/scores.csv` (`repo,part,category,tool,gt_count,matched,recall,total_extracted,notes`) and `results/mcp-benchmark.json`.
+   - **For Deterministic Engine Benchmarks (`cs03`, `cs04`, `cs11`, `cs12`, and all future engine comparisons)** — write `results/scores.csv` (`repo,part,category,tool,gt_count,matched,recall,total_extracted,notes`) and `results/mcp-benchmark.json`, and **ALWAYS benchmark `ce` in TWO explicit categories**:
+     1. **`CodeExplorer (L1–L3)` (`--max-layer 3 --profile arch`)** — apples-to-apples speed, incremental update, RAM, and DB-footprint parity against L1–L3 symbol/call-graph competitors (`SpannerCG`, `ripwire`, `CBM`, `gortex`, `Graphify`, `code-review-graph`).
+     2. **`CodeExplorer (L1–L5)` (default full scan)** — full 5-layer architectural graph (HTTP/gRPC endpoints, SQL/ORM read/write lineage, message queues/topics, cloud/IaC, CI/CD, Cypher, and deterministic ratchet gates).
 
 ---
 
