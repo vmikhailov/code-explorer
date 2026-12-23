@@ -301,8 +301,21 @@ jobs:
             echo "Successfully updated and pushed vmikhailov/homebrew-tap."
           fi
 
+      - name: Check WinGet Token
+        id: winget-check
+        if: needs.resolve-tag.outputs.is_prerelease != 'true'
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN || secrets.GH_PAT }}
+        run: |
+          if [ -n "$WINGET_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::WINGET_TOKEN / GH_PAT is not configured; skipping WinGet publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish to WinGet (microsoft/winget-pkgs)
-        if: needs.resolve-tag.outputs.is_prerelease != 'true' && (secrets.WINGET_TOKEN != '' || secrets.GH_PAT != '')
+        if: needs.resolve-tag.outputs.is_prerelease != 'true' && steps.winget-check.outputs.enabled == 'true'
         continue-on-error: true
         uses: vedantmgoyal9/winget-releaser@v2
         with:
