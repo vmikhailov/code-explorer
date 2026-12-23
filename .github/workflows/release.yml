@@ -301,6 +301,63 @@ jobs:
             echo "Successfully updated and pushed vmikhailov/homebrew-tap."
           fi
 
+      - name: Publish to WinGet (microsoft/winget-pkgs)
+        if: needs.resolve-tag.outputs.is_prerelease != 'true' && (secrets.WINGET_TOKEN != '' || secrets.GH_PAT != '')
+        continue-on-error: true
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: vmikhailov.CodeExplorer
+          version: ${{ needs.resolve-tag.outputs.version }}
+          installers-regex: '^ce-win-(x64|arm64)\.zip$'
+          token: ${{ secrets.WINGET_TOKEN || secrets.GH_PAT }}
+
+      - name: Sync Agent Plugin Repo Version
+        if: needs.resolve-tag.outputs.is_prerelease != 'true'
+        continue-on-error: true
+        env:
+          PLUGIN_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN || secrets.GH_PAT }}
+          VERSION: ${{ needs.resolve-tag.outputs.version }}
+        run: |
+          if [ -z "$PLUGIN_TOKEN" ]; then
+            echo "::warning::PLUGIN_TOKEN is not configured; skipping vmikhailov/code-explorer-plugin version sync."
+            exit 0
+          fi
+
+          git clone "https://x-access-token:${PLUGIN_TOKEN}@github.com/vmikhailov/code-explorer-plugin.git" /tmp/code-explorer-plugin
+          python3 - "$VERSION" /tmp/code-explorer-plugin <<'PY'
+          import json, os, sys
+          ver, root = sys.argv[1].lstrip("v").strip(), sys.argv[2]
+          manifests = [
+              "plugin.json",
+              "gemini-extension.json",
+              ".claude-plugin/plugin.json",
+              ".cursor-plugin/plugin.json",
+              ".codex-plugin/plugin.json",
+          ]
+          for rel in manifests:
+              p = os.path.join(root, rel)
+              if not os.path.exists(p):
+                  continue
+              with open(p, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              data["version"] = ver
+              with open(p, "w", encoding="utf-8", newline="\n") as f:
+                  json.dump(data, f, indent=2)
+                  f.write("\n")
+          PY
+
+          cd /tmp/code-explorer-plugin
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "vmikhailov/code-explorer-plugin is already at v${VERSION}."
+          else
+            git commit -m "chore(release): bump plugin manifests to v${VERSION}"
+            git push origin main
+            echo "Successfully updated vmikhailov/code-explorer-plugin to v${VERSION}."
+          fi
+
   package-and-publish-extension:
     name: Package & Publish 6 Platform VSIX Packages
     needs: [resolve-tag, build-matrix, create-release]

@@ -50,17 +50,20 @@ Under the hood, CodeExplorer v2 is a zero-dependency native Rust engine that ind
 # macOS & Linux (Homebrew)
 brew install vmikhailov/tap/ce
 
-# VS Code / Cursor / Windsurf / Antigravity extension (ships with native 'ce' binary bundled inside)
-code --install-extension vmikhailov.code-explorer-vscode
+# Windows (WinGet — works in cmd, PowerShell, and Git Bash)
+winget install vmikhailov.CodeExplorer
+
+# Windows (standalone installer script — works in cmd, PowerShell, and Git Bash)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://code-explorer.app/install.ps1 | iex"
 
 # Standalone binary installer (macOS / Linux)
 curl -fsSL https://code-explorer.app/install.sh | sh
 
-# Standalone binary installer (Windows PowerShell)
-irm https://code-explorer.app/install.ps1 | iex
+# VS Code / Cursor / Windsurf / Antigravity extension (ships with native 'ce' binary bundled inside)
+code --install-extension vmikhailov.code-explorer-vscode
 ```
 
-Prebuilt standalone native archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`) and platform-specific VSIX packages are attached to [GitHub Releases](https://github.com/vmikhailov/code-explorer/releases/latest). Extension builds are published on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode) and [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode). For agent plugins, run `/plugin marketplace add vmikhailov/code-explorer` then `/plugin install code-explorer@code-explorer` in Claude Code, or `gemini extensions install https://github.com/vmikhailov/code-explorer` in Gemini CLI. *(Looking for the v1 C#/.NET codebase? It is archived on the [`legacy/v1`](https://github.com/vmikhailov/code-explorer/tree/legacy/v1) branch at `v1.110.0`.)*
+Prebuilt standalone native archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`) and platform-specific VSIX packages are attached to [GitHub Releases](https://github.com/vmikhailov/code-explorer/releases/latest). Extension builds are published on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode) and [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode). For agent plugins (Antigravity, Claude Code, Gemini CLI, Cursor, Codex), see [`vmikhailov/code-explorer-plugin`](https://github.com/vmikhailov/code-explorer-plugin): run `/plugin marketplace add vmikhailov/code-explorer-plugin` then `/plugin install code-explorer@code-explorer` in Claude Code, or `gemini extensions install https://github.com/vmikhailov/code-explorer-plugin` in Gemini CLI. *(Looking for the v1 C#/.NET codebase? It is archived on the [`legacy/v1`](https://github.com/vmikhailov/code-explorer/tree/legacy/v1) branch at `v1.110.0`.)*
 
 ---
 
