@@ -1982,7 +1982,7 @@ fn process_database_node(
     props.insert("technology".into(), engine.clone());
     let schema_val = c_name
         .split_once('.')
-        .map_or_else(|| schema_prop, |(_, s)| s.to_owned());
+        .map_or(schema_prop, |(_, s)| s.to_owned());
     props.insert("schema".into(), schema_val);
 
     let disp_name = non_empty_opt(Some(row.prop("display_name"))).unwrap_or_else(|| {
