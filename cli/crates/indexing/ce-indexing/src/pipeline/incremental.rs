@@ -601,6 +601,29 @@ pub fn try_incremental_update(
         // Emit canonical 1-to-1 inverse mirrors (`CALLED_BY`, `ACCESSED_BY`, `PUBLISHED_BY`,
         // `SUBSCRIBED_BY`, `EXPOSED_BY`, `IMPLEMENTED_BY`, `TRIGGERS`) for dirty nodes.
         emit_local_mirror_edges(&mut graph, &hydrated_nodes);
+    } else if options.max_layer >= OntologyLayer::L3 {
+        hydrate_referenced_symbol_targets(
+            &store,
+            options,
+            discovery,
+            parsers,
+            semantics,
+            &dirty_path_set,
+            &mut scratch,
+            &ownership,
+            has_projects,
+            &mut graph,
+            &mut hydrated_nodes,
+        );
+        let mut pctx = PassContext {
+            graph: &mut graph,
+            scratch: &mut scratch,
+            parsers,
+            semantics,
+            options,
+        };
+        let sym_stats = SymbolResolutionPass.run(&mut pctx);
+        stats.unresolved_refs_resolved = sym_stats.refs_resolved;
     }
     let layer5_ms = l5_t.elapsed().as_millis() as u64;
 

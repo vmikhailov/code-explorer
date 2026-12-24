@@ -251,7 +251,13 @@ impl PhaseWeights {
         let w_l1 = 0.5_f32;
         let w_l2 = if max_layer >= OntologyLayer::L2 { 1.5 } else { 0.0 };
         let w_l34 = if max_layer >= OntologyLayer::L3 { 36.0 } else { 0.0 };
-        let w_sym = if max_layer >= OntologyLayer::L5 { 19.0 } else { 0.0 };
+        let w_sym = if max_layer >= OntologyLayer::L5 {
+            19.0
+        } else if max_layer >= OntologyLayer::L3 {
+            8.0
+        } else {
+            0.0
+        };
         let w_l4 = if max_layer >= OntologyLayer::L5 { 6.0 } else { 0.0 };
         let w_db = 28.0_f32;
 

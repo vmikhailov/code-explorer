@@ -5,6 +5,13 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.9] - 2026-12-24
+
+### Fixed
+- **Cross-File Symbol Resolution at `--max-layer 3` (`ce-indexing`)**:
+  - Uncoupled Layer 3 cross-file symbol resolution (`SymbolResolutionPass` via `run_l3_symbol_resolution_only`) from the `--max-layer 5` gate in both full scans (`pipeline.rs`) and incremental updates (`pipeline/incremental.rs`), with calibrated `ProgressPhase::SymbolResolution` weights (`progress.rs`).
+  - `--max-layer 3 --profile arch` (`CodeExplorer Lite`) now resolves cross-file `CALLS`, `IMPORTS`, `INHERITS_FROM`, and `IMPLEMENTS` edges cleanly without leaking Layer 4/5 nodes (lifting 7-language compiler-verified call-graph Macro F1 from 44.8% to 87.6% — matching full L1–L5 mode — while scanning `twenty` to 1.05M edges in 16.4 s).
+
 ## [2.5.8] - 2026-12-24
 
 ### Added

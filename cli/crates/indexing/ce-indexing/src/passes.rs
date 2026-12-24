@@ -276,6 +276,36 @@ pub fn run_l3_resolution_passes(
     );
 }
 
+/// Executes pure Layer 3 cross-file symbol resolution (`SymbolResolutionPass` only)
+/// for `--max-layer 3` / `--max-layer 4` scans without running Layer 4/5 passes.
+pub fn run_l3_symbol_resolution_only(
+    options: &IndexOptions,
+    parsers: &ParserRegistry,
+    semantics: &SemanticsRegistry,
+    graph: &mut WorkGraph,
+    scratch: &mut AnalysisScratch,
+    stats: &mut IndexStats,
+    tracker: &ProgressTracker,
+) {
+    let pipeline: [PassDescriptor<'_>; 1] = [PassDescriptor {
+        pass: &symbol_resolution::SymbolResolutionPass,
+        weight: 1.0,
+    }];
+    run_pass_batch(
+        ProgressPhase::SymbolResolution,
+        &pipeline,
+        0,
+        1,
+        options,
+        parsers,
+        semantics,
+        graph,
+        scratch,
+        stats,
+        tracker,
+    );
+}
+
 /// Executes Layer 4 service, resource, and cross-service link identification passes
 /// (Stages 5.5 → 5.9: late binding, CQRS, transactions, caches, jobs/policies, ORM,
 /// databases, complexity, workload/service attribution, and derived roll-up links).

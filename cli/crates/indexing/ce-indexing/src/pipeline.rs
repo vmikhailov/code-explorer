@@ -23,7 +23,9 @@ use crate::graph::scratch::AnalysisScratch;
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids::normalize_rel_path;
 use crate::options::{IndexOptions, IndexStats};
-use crate::passes::{run_l3_resolution_passes, run_l4_architecture_passes};
+use crate::passes::{
+    run_l3_resolution_passes, run_l3_symbol_resolution_only, run_l4_architecture_passes,
+};
 use crate::persist::{
     persist_graph, META_CONFIG_FINGERPRINT_KEY, META_INDEXER_ENGINE_KEY,
     META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
@@ -352,6 +354,33 @@ pub fn execute_pipeline(
                 format_l4_architecture_summary(&graph, l4_ms, l4_edges),
                 l4_edges,
                 l4_edges,
+            );
+        } else if effective_opts.max_layer >= OntologyLayer::L3 {
+            stats.unresolved_refs_total = scratch.unresolved_refs.len();
+            tracker.begin_phase(
+                ProgressPhase::SymbolResolution,
+                format!(
+                    "Resolving cross-references ({} refs, {} local project deps)...",
+                    stats.unresolved_refs_total, l2.local_dep_edges
+                ),
+            );
+            let resolve_t = Instant::now();
+            run_l3_symbol_resolution_only(
+                &effective_opts,
+                parsers,
+                semantics,
+                &mut graph,
+                &mut scratch,
+                &mut stats,
+                &tracker,
+            );
+            let resolve_ms = resolve_t.elapsed().as_millis() as u64;
+            phases.layer5_ms = resolve_ms;
+            tracker.end_phase(
+                ProgressPhase::SymbolResolution,
+                format!("Cross-reference analysis complete in {resolve_ms}ms."),
+                stats.unresolved_refs_resolved,
+                stats.unresolved_refs_total,
             );
         }
     } else {

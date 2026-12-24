@@ -6,7 +6,7 @@ mod harness;
 use std::collections::BTreeMap;
 
 use ce_indexing::{IndexOptions, IndexerV2, ScanProfile};
-use ce_ontology::{NodeKind, OntologyLayer};
+use ce_ontology::{NodeKind, OntologyLayer, RelationshipKind};
 use ce_storage::GraphStore;
 
 #[test]
@@ -114,4 +114,82 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
         .expect("arch depth i64");
     assert!(full_depth >= 1, "caller loop depth should propagate into SaveOrder");
     assert_eq!(full_depth, arch_depth);
+}
+
+#[test]
+fn max_layer_l3_resolves_cross_file_calls_without_leaking_l4_nodes() {
+    let ws = harness::TempWorkspace::new("l3_cross_file_calls");
+    harness::seed_sample_workspace(&ws);
+
+    let (parsers, semantics) = harness::build_registries();
+    let indexer = IndexerV2::new(&parsers, &semantics);
+    let db = ws.db_path("l3-arch.db");
+    let opts = IndexOptions::new(&ws.root, &db)
+        .with_clear(true)
+        .with_gitignore(false)
+        .with_max_layer(OntologyLayer::L3)
+        .with_profile(ScanProfile::Arch);
+    indexer.scan(&opts).expect("L3 arch scan succeeds");
+
+    let count_calls = |db_path: &std::path::Path| -> i64 {
+        let store = GraphStore::open_read_only(db_path).expect("open db");
+        store
+            .execute_sql(
+                &format!(
+                    "SELECT COUNT(*) FROM edges e \
+                     JOIN nodes s ON s.nid = e.from_id \
+                     JOIN nodes t ON t.nid = e.to_id \
+                     WHERE e.kind = {} AND s.name = 'GetOrder' AND t.name = 'SaveOrder'",
+                    RelationshipKind::Calls.id()
+                ),
+                &BTreeMap::new(),
+            )
+            .expect("query calls")
+            .rows[0][0]
+            .as_i64()
+            .expect("count i64")
+    };
+    assert!(
+        count_calls(&db) >= 1,
+        "L3 arch cold scan must resolve cross-project CALLS edge GetOrder -> SaveOrder"
+    );
+
+    // Strictly enforce L3 boundary: no L4/L5 nodes may leak.
+    let store = GraphStore::open_read_only(&db).expect("open db");
+    for row in store
+        .execute_sql("SELECT DISTINCT kind FROM nodes", &BTreeMap::new())
+        .expect("query kinds")
+        .rows
+    {
+        let kind_id = row[0].as_i64().expect("integer kind") as i32;
+        let kind = NodeKind::from_id(kind_id).expect("known NodeKind");
+        assert!(
+            kind.layer() <= OntologyLayer::L3,
+            "NodeKind::{kind:?} leaked into --max-layer 3"
+        );
+    }
+    drop(store);
+
+    // Incremental L3 arch update on dirty caller file must also resolve cross-project calls.
+    ws.write(
+        "Api/OrdersController.dcs",
+        "ns Demo.Api\n\
+         const ORDERS_URL = \"/v1/orders/42\"\n\
+         type OrdersController @Route(\"/orders\") @Authorize\n\
+           fn async GetOrder(svc: OrderService) @HttpGet(\"/{id}\") loop\n\
+             call svc.SaveOrder(item)\n\
+             call bus.EmitEvent(\"orders.fetched.v2\")\n\
+           end\n\
+         end\n",
+    );
+    let incr_opts = IndexOptions::new(&ws.root, &db)
+        .with_clear(false)
+        .with_gitignore(false)
+        .with_max_layer(OntologyLayer::L3)
+        .with_profile(ScanProfile::Arch);
+    indexer.scan(&incr_opts).expect("L3 arch incremental scan succeeds");
+    assert!(
+        count_calls(&db) >= 1,
+        "L3 arch incremental scan must keep cross-project CALLS edge GetOrder -> SaveOrder"
+    );
 }
