@@ -454,17 +454,12 @@ fn flush_moon_frame(
 }
 
 fn push_moon_node(stack: &mut [MoonFrame], top_kids: &mut Vec<NodeId>, node: NodeId) {
-    for f in stack.iter_mut().rev() {
+    if let Some(f) = stack.last_mut() {
         match f {
-            MoonFrame::Function { calls, .. } => {
-                calls.push(node);
-                return;
-            }
-            MoonFrame::Class { members, .. } => {
-                members.push(node);
-                return;
-            }
+            MoonFrame::Function { calls, .. } => calls.push(node),
+            MoonFrame::Class { members, .. } => members.push(node),
         }
+        return;
     }
     top_kids.push(node);
 }

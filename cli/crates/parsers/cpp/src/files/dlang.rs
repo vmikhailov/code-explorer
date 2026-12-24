@@ -290,7 +290,7 @@ fn parse_d_scope(
                     .next()
                     .unwrap_or("")
                     .split('=')
-                    .last()
+                    .next_back()
                     .unwrap_or("")
                     .trim();
                 if is_d_dotted_ident(mod_name) {

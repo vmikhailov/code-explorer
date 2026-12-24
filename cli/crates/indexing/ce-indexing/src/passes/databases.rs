@@ -1114,7 +1114,7 @@ fn collect_dependency_concrete_dbs(
     result
 }
 
-fn project_package_ident<'a>(graph: &'a crate::graph::WorkGraph, pidx: NodeIdx) -> &'a str {
+fn project_package_ident(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> &str {
     match graph.data(pidx) {
         NodeData::Project(p) => p
             .package_name
@@ -3016,7 +3016,7 @@ fn prune_test_only_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
     }
 }
 
-fn node_effective_path<'a>(graph: &'a crate::graph::WorkGraph, idx: NodeIdx) -> &'a str {
+fn node_effective_path(graph: &crate::graph::WorkGraph, idx: NodeIdx) -> &str {
     let n = graph.node(idx);
     if let Some(p) = n.file_path.as_deref().or(n.path.as_deref()) {
         return p;

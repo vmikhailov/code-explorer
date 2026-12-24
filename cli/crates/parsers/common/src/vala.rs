@@ -551,10 +551,7 @@ fn split_vala_modifiers<'a>(raw: &'a str, _masked: &str) -> (SyntaxModifiers, bo
     let mut mods = SyntaxModifiers::NONE;
     let mut is_signal = false;
     let mut rest = raw.trim_start();
-    loop {
-        let Some(tok_end) = rest.find(|c: char| c.is_ascii_whitespace()) else {
-            break;
-        };
+    while let Some(tok_end) = rest.find(|c: char| c.is_ascii_whitespace()) {
         let tok = &rest[..tok_end];
         match tok {
             "public" => mods.insert(SyntaxModifiers::PUBLIC),

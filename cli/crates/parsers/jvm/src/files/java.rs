@@ -202,7 +202,7 @@ fn normalize_java22_unnamed_case_patterns(source: &str) -> String {
                         .replace(" _", " __ce_u");
                     out.push_str(first.trim_end());
                     out.push(' ');
-                    for &b in head[comma_rel..].as_bytes() {
+                    for &b in &head.as_bytes()[comma_rel..] {
                         if b == b'\n' {
                             out.push('\n');
                         }

@@ -98,12 +98,12 @@ impl FileParser for SfcParser {
                 if block_src.trim().is_empty() {
                     continue;
                 }
-                let parsed = parse_script_block(ctx, &ctx.file_path, block_src, sp.is_ts, sp.is_tsx);
+                let parsed = parse_script_block(ctx, ctx.file_path, block_src, sp.is_ts, sp.is_tsx);
                 let parsed = match parsed {
                     Ok((arena, root))
                         if sp.is_ts && !sp.is_tsx && !arena.syntax_errors.is_empty() =>
                     {
-                        match parse_script_block(ctx, &ctx.file_path, block_src, true, true) {
+                        match parse_script_block(ctx, ctx.file_path, block_src, true, true) {
                             Ok((tsx_arena, tsx_root))
                                 if tsx_arena.syntax_errors.len() < arena.syntax_errors.len() =>
                             {

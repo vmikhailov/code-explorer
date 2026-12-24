@@ -623,7 +623,7 @@ fn build_manifest_precedence_index(
         if let Some(parent_wrangler) = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs)
         {
             for decl in &snap.declarations {
-                if decl.ecosystem.to_ascii_lowercase() == "js" {
+                if decl.ecosystem.eq_ignore_ascii_case("js") {
                     absorbed_wrangler_deps
                         .entry(parent_wrangler.clone())
                         .or_default()

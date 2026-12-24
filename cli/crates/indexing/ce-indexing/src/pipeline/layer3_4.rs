@@ -203,7 +203,6 @@ pub fn run_layers_3_and_4(
             let ownership = ownership_ref;
             let files_by_project = &files_by_project;
             let project_waves = &project_waves;
-            let tracker = tracker;
             let parsed_counter = &parsed_counter;
             let completed_projects_hint = &completed_projects_hint;
             let emit_project_milestone = &emit_project_milestone;

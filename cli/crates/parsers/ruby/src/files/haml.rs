@@ -127,17 +127,17 @@ fn parse_haml_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
                             );
                         }
                     }
-                } else if filter_low == "javascript" {
-                    if !delegate_filter_block(
+                } else if filter_low == "javascript"
+                    && !delegate_filter_block(
                         ctx,
                         ParserId("typescript"),
                         &block_src,
                         sp,
                         &mut arena,
                         &mut top_kids,
-                    ) {
-                        extract_simple_calls(&block_src, sp, &mut arena, &mut top_kids);
-                    }
+                    )
+                {
+                    extract_simple_calls(&block_src, sp, &mut arena, &mut top_kids);
                 }
             }
             continue;
@@ -394,21 +394,21 @@ fn extract_haml_ruby_expr(
     }
 
     // Partial rendering: `render 'shared/header'`, `render partial: "cards/item"`
-    if trimmed.starts_with("render ") || trimmed.starts_with("render(") {
-        if let Some(partial_name) = extract_first_quoted(trimmed) {
-            let ps = arena.intern_str(partial_name);
-            out.push(arena.alloc(
-                sp,
-                NodePayload::ImportDeclaration {
-                    source: ps,
-                    alias: SourceSlice::EMPTY,
-                    modifiers: SyntaxModifiers::NONE,
-                    is_reexport: false,
-                    is_wildcard: false,
-                    specifiers: NodeRange::EMPTY,
-                },
-            ));
-        }
+    if (trimmed.starts_with("render ") || trimmed.starts_with("render("))
+        && let Some(partial_name) = extract_first_quoted(trimmed)
+    {
+        let ps = arena.intern_str(partial_name);
+        out.push(arena.alloc(
+            sp,
+            NodePayload::ImportDeclaration {
+                source: ps,
+                alias: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::NONE,
+                is_reexport: false,
+                is_wildcard: false,
+                specifiers: NodeRange::EMPTY,
+            },
+        ));
     }
 
     extract_simple_calls(trimmed, sp, arena, out);
@@ -564,7 +564,7 @@ fn extract_simple_calls(
     let _ = emitted_any;
 }
 
-fn collect_lines<'a>(body: &'a str, base_off: usize) -> Vec<(usize, &'a str)> {
+fn collect_lines(body: &str, base_off: usize) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut cur = 0usize;
     for raw in body.split_inclusive('\n') {

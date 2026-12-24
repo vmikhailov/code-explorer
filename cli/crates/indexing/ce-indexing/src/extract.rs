@@ -945,7 +945,7 @@ impl<'a> Extractor<'a> {
 
         if let Some(rt) = ret_str {
             if self.language == "go" && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
-                for (rname, rtype) in extract_go_named_returns(&rt) {
+                for (rname, rtype) in ce_semantics::go::extract_go_named_returns(&rt) {
                     let short = strip_generics(&rtype);
                     if is_non_primitive_type(short) {
                         self.out.var_bindings.push(LocalVarBinding {
@@ -4930,71 +4930,6 @@ fn strip_generics(raw: &str) -> &str {
     strip_type_prefixes(leaf)
 }
 
-fn extract_go_named_returns(raw_ret: &str) -> Vec<(String, String)> {
-    let trimmed = raw_ret.trim();
-    let Some(inner) = trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
-        return Vec::new();
-    };
-    let mut parts = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (i, ch) in inner.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = (depth - 1).max(0),
-            ',' if depth == 0 => {
-                parts.push(inner[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(inner[start..].trim());
-
-    let mut out = Vec::new();
-    let mut carried_ty: Option<&str> = None;
-    for part in parts.into_iter().rev() {
-        if part.is_empty() {
-            continue;
-        }
-        let is_compound_unnamed = part.starts_with("func(")
-            || part.starts_with("chan ")
-            || part.starts_with("<-chan ")
-            || part.starts_with("chan<- ")
-            || part.starts_with("struct{")
-            || part.starts_with("interface{");
-        if is_compound_unnamed {
-            carried_ty = None;
-            continue;
-        }
-        if let Some((first, rest)) = part.split_once(char::is_whitespace) {
-            let vname = first.trim();
-            let vty = rest.trim();
-            if !vname.is_empty()
-                && vname != "_"
-                && !vty.is_empty()
-                && vname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && vname.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-            {
-                carried_ty = Some(vty);
-                out.push((vname.to_owned(), vty.to_owned()));
-            } else {
-                carried_ty = None;
-            }
-        } else if let Some(ty) = carried_ty
-            && part != "_"
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && part.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        {
-            out.push((part.to_owned(), ty.to_owned()));
-        } else {
-            carried_ty = None;
-        }
-    }
-    out.reverse();
-    out
-}
-
 fn binding_type_name(raw: &str, language: &str) -> String {
     if language == "go" {
         let stripped = strip_type_prefixes(raw);
@@ -5891,6 +5826,7 @@ mod tests {
         assert_eq!(binding_type_name("*pkg.Engine", "go"), "pkg.Engine");
         assert_eq!(binding_type_name("http.ResponseWriter", "csharp"), "ResponseWriter");
 
+        use ce_semantics::go::extract_go_named_returns;
         assert_eq!(
             extract_go_named_returns("(c *Context, r *Engine)"),
             vec![

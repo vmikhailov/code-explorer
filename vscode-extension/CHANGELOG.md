@@ -5,6 +5,23 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.8] - 2026-12-24
+
+### Added
+- **15 New Language & Format Parsers (`ce-parser-*`, `ce-parser-sdk`)**:
+  - Added native UAST parsers for **JCL** (`ce-parser-cobol`), **BPMN**, **Haxe** (`.hx`), **Tcl**, **Vala**, and **Velocity** (`.vm`) (`ce-parser-common`), **Assembly**, **CUDA**, and **D** (`ce-parser-cpp`), **Bicep** (`ce-parser-dotnet`), **Delphi DFM** (`ce-parser-enterprise`), **CUE** (`ce-parser-infra`), **MoonScript** (`ce-parser-lua`), **Cython** (`ce-parser-python`), and **Haml** (`ce-parser-ruby`), plus expanded SBT, Bazel, Docker, reverse-proxy, and template extraction.
+- **Infrastructure Isolation Pass (`ce-indexing`)**:
+  - Added `InfraIsolationPass` (`passes/infra_isolation.rs`) alongside updated ontology/storage schemas and attribution rules to isolate infrastructure-only nodes and IaC trees cleanly from application service topology.
+
+### Fixed
+- **Multi-Language Call-Graph Resolution Precision & Recall (`ce-indexing`, `ce-semantics`, `ce-parser-*`)**:
+  - **Go**: resolved local receiver variables, method values, and calls nested inside closures (raising compiler-verified call-graph F1 on `gin` from 62.9% to 98.8%).
+  - **Rust**: normalized `&mut` / lifetime prefixes on `impl` targets and extracted call expressions inside macro `token_tree` arguments such as `tri!(self.parse_whitespace())` (lifting `serde_json` MIR call-graph F1 from 52.8% to 78.0%).
+  - **Kotlin & Java**: added extension-function receiver fields, `companion object` projection (`has_companion_object_projection`), fluent builder `origin_file` pinning, KMP test-directory recognition, and Java 21 unnamed pattern (`_`) switch handling (lifting `kotlinpoet` F1 from 64.5% to 74.4% and `gson` to 94.7%).
+  - **C#**: resolved static extension methods with a competing class-method guard (lifting `FluentValidation` Roslyn F1 from 85.9% to 91.2%).
+  - **Python**: resolved dot-relative imports (`.ctx`, `.sansio.app`, `from . import cli`), function-local imports, `Instantiates -> CALLS __init__` projection, and `super()` `InheritsFrom` traversal (lifting `flask` runtime-traced F1 from 78.4% to 83.8%).
+  - **Receiver & HTTP Precision**: filtered call/index markers and outer dotted-chain types out of `ReceiverTypeIndex` (`ce_bridge.rs`) and stopped fabricating phantom `ExternalService` nodes from bare dynamic `fetch(url)` / `fetch(...args)` expressions.
+
 ## [2.5.7] - 2026-12-24
 
 ### Added

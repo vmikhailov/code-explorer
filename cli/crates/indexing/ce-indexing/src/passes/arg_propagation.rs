@@ -540,7 +540,8 @@ impl GraphPass for ArgPropagationPass {
             ),
         );
         let t4 = std::time::Instant::now();
-        let mut slice_info: FxHashMap<(NodeIdx, u16, u32), Vec<(&str, &str, Option<&str>)>> =
+        type SliceInfoEntry<'a> = (&'a str, &'a str, Option<&'a str>);
+        let mut slice_info: FxHashMap<(NodeIdx, u16, u32), Vec<SliceInfoEntry<'_>>> =
             FxHashMap::default();
         let has_http_sinks = ctx.graph.nodes_of_kind(NodeKind::Endpoint).next().is_some()
             || ctx
@@ -1641,7 +1642,7 @@ fn param_nature_from_label(label: &str) -> Option<ParameterNature> {
 
 #[inline]
 fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
-    haystack.as_bytes().len() >= needle_lower.len()
+    haystack.len() >= needle_lower.len()
         && haystack
             .as_bytes()
             .windows(needle_lower.len())

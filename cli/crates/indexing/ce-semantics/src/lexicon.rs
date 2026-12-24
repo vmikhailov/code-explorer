@@ -1859,9 +1859,7 @@ pub fn is_declarative_schema_file(path: &str, lang: Option<&str>) -> bool {
             if low_path.ends_with(marker) {
                 return true;
             }
-        } else if !low_lang.is_empty() && low_lang == marker {
-            return true;
-        } else if low_path.ends_with(marker) {
+        } else if (!low_lang.is_empty() && low_lang == marker) || low_path.ends_with(marker) {
             return true;
         }
     }

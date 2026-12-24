@@ -292,7 +292,7 @@ pub(crate) fn parse_cython_to_uast(source: &str) -> (UastArena, NodeId) {
                 let clean = rest.trim_start_matches("fused ").trim();
                 let alias_name = clean
                     .split(|c: char| c.is_ascii_whitespace() || c == '(' || c == ':')
-                    .last()
+                    .next_back()
                     .unwrap_or("")
                     .trim();
                 if is_valid_py_ident(alias_name) {
@@ -443,39 +443,40 @@ pub(crate) fn parse_cython_to_uast(source: &str) -> (UastArena, NodeId) {
         }
 
         // Typed field inside a class/struct (`cdef int count`, `cdef public str name`)
-        if in_type && !in_fn {
-            if let Some(after_cdef) = trimmed.strip_prefix("cdef ") {
-                let mut tokens: Vec<&str> = after_cdef
-                    .split('=')
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect();
-                if let Some(fname) = tokens.pop() {
-                    let clean = fname.trim_start_matches('*').trim_end_matches(';');
-                    if is_valid_py_ident(clean) {
-                        let mods = if tokens.contains(&"public") {
-                            SyntaxModifiers::PUBLIC
-                        } else if tokens.contains(&"readonly") {
-                            SyntaxModifiers::PUBLIC.union(SyntaxModifiers::READONLY)
-                        } else {
-                            SyntaxModifiers::PRIVATE
-                        };
-                        let ns = arena.intern_str(clean);
-                        let mem = arena.alloc(
-                            sp,
-                            NodePayload::MemberDeclaration {
-                                kind: MemberSyntaxKind::Field,
-                                name: ns,
-                                modifiers: mods,
-                                type_ref: None,
-                                initializer: None,
-                                annotations: NodeRange::EMPTY,
-                            },
-                        );
-                        push_cython_node(&mut stack, &mut top_kids, mem);
-                        continue;
-                    }
+        if in_type
+            && !in_fn
+            && let Some(after_cdef) = trimmed.strip_prefix("cdef ")
+        {
+            let mut tokens: Vec<&str> = after_cdef
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect();
+            if let Some(fname) = tokens.pop() {
+                let clean = fname.trim_start_matches('*').trim_end_matches(';');
+                if is_valid_py_ident(clean) {
+                    let mods = if tokens.contains(&"public") {
+                        SyntaxModifiers::PUBLIC
+                    } else if tokens.contains(&"readonly") {
+                        SyntaxModifiers::PUBLIC.union(SyntaxModifiers::READONLY)
+                    } else {
+                        SyntaxModifiers::PRIVATE
+                    };
+                    let ns = arena.intern_str(clean);
+                    let mem = arena.alloc(
+                        sp,
+                        NodePayload::MemberDeclaration {
+                            kind: MemberSyntaxKind::Field,
+                            name: ns,
+                            modifiers: mods,
+                            type_ref: None,
+                            initializer: None,
+                            annotations: NodeRange::EMPTY,
+                        },
+                    );
+                    push_cython_node(&mut stack, &mut top_kids, mem);
+                    continue;
                 }
             }
         }
@@ -697,10 +698,8 @@ fn parse_cython_type_decl(trimmed: &str) -> Option<(TypeSyntaxKind, &str, Vec<&s
         (TypeSyntaxKind::Enum, r.trim())
     } else if let Some(r) = body.strip_prefix("cdef union ") {
         (TypeSyntaxKind::Union, r.trim())
-    } else if let Some(r) = body.strip_prefix("union ") {
-        (TypeSyntaxKind::Union, r.trim())
     } else {
-        return None;
+        (TypeSyntaxKind::Union, body.strip_prefix("union ")?.trim())
     };
 
     let (name_part, bases_part) = match after.split_once('(') {
@@ -758,7 +757,7 @@ fn parse_cython_fn_decl(
         .trim();
     let fname = before_clean
         .split(|c: char| c.is_ascii_whitespace() || c == '*')
-        .last()?
+        .next_back()?
         .trim();
     if !is_valid_py_ident(fname) {
         return None;

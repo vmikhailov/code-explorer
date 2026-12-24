@@ -343,10 +343,8 @@ fn parse_dfm_object_header(trimmed: &str) -> Option<(&'static str, &str, &str)> 
         ("object", r.trim())
     } else if let Some(r) = trimmed.strip_prefix("inherited ") {
         ("inherited", r.trim())
-    } else if let Some(r) = trimmed.strip_prefix("inline ") {
-        ("inline", r.trim())
     } else {
-        return None;
+        ("inline", trimmed.strip_prefix("inline ")?.trim())
     };
     let head = rest.split('[').next().unwrap_or(rest).trim();
     if let Some((name_part, class_part)) = head.split_once(':') {

@@ -797,11 +797,9 @@ fn finalize_or_prune_external_service(
                 && spa_proj.is_some_and(|p| {
                     projs_with_fe_pkg.contains(&p) && !projs_with_eps.contains(&p)
                 });
-            if !keep_spa_template {
-                if ctx.graph.tombstone_node(ext_idx) {
-                    stats.nodes_pruned += 1;
-                    return true;
-                }
+            if !keep_spa_template && ctx.graph.tombstone_node(ext_idx) {
+                stats.nodes_pruned += 1;
+                return true;
             }
             kept_spa_template = keep_spa_template;
         }
