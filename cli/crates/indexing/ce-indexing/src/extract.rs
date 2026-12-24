@@ -2388,13 +2388,21 @@ impl<'a> Extractor<'a> {
                 if eff_policy.contains(ExtractionPolicy::CALL_SLICES)
                     && !matches!(role, CallLiteralRole::Logging | CallLiteralRole::Assertion)
                 {
+                    let resolved_value = if matches!(
+                        lk,
+                        LiteralSyntaxKind::Null | LiteralSyntaxKind::Boolean
+                    ) {
+                        None
+                    } else {
+                        Some(lit_val)
+                    };
                     self.out.call_slices.push(LocalCallSlice {
                         caller: call_source,
                         callee_name: meth.clone(),
                         receiver: (!recv.is_empty()).then(|| recv.clone()),
                         arg_index: pos,
                         raw_expr,
-                        resolved_value: Some(lit_val),
+                        resolved_value,
                         role,
                         line,
                     });

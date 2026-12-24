@@ -483,6 +483,119 @@ impl GraphStore {
         self.execute_sql(&sql, &BTreeMap::new())
     }
 
+    /// Fast index-bounded type-to-type edges (`IMPLEMENTS`, `INHERITS_FROM`, `USES_TYPE`, and
+    /// method-mediated `CALLS`) restricted strictly to `type_nids`. Avoids full-workspace
+    /// 4-hop joins that stall `project-map` / `class-map` on large monorepos.
+    pub fn query_scoped_type_edges(
+        &self,
+        type_nids: &[i64],
+        limit: usize,
+    ) -> Result<Vec<(String, String, String)>> {
+        if type_nids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let in_csv = join_i64_csv(type_nids);
+        let type_rels = join_i32_csv(
+            [
+                RelationshipKind::Implements.id(),
+                RelationshipKind::InheritsFrom.id(),
+                RelationshipKind::UsesType.id(),
+            ]
+            .into_iter(),
+        );
+        let direct_sql = format!(
+            "SELECT COALESCE(a.name, ''), COALESCE(b.name, ''), COALESCE(ce_rel_kind(e.kind), '') \
+             FROM edges e \
+             JOIN nodes a ON a.nid = e.from_id \
+             JOIN nodes b ON b.nid = e.to_id \
+             WHERE e.from_id IN ({in_csv}) AND e.to_id IN ({in_csv}) AND e.kind IN ({type_rels}) \
+             LIMIT {limit}"
+        );
+        let mut out: Vec<(String, String, String)> = Vec::new();
+        let mut seen: std::collections::BTreeSet<(String, String, String)> =
+            std::collections::BTreeSet::new();
+        let direct = self.execute_sql(&direct_sql, &BTreeMap::new())?;
+        for row in &direct.rows {
+            let from = row.first().and_then(Value::as_str).unwrap_or("");
+            let to = row.get(1).and_then(Value::as_str).unwrap_or("");
+            let rel = row.get(2).and_then(Value::as_str).unwrap_or("");
+            if !from.is_empty()
+                && !to.is_empty()
+                && from != to
+                && seen.insert((from.to_owned(), to.to_owned(), rel.to_owned()))
+            {
+                out.push((from.to_owned(), to.to_owned(), rel.to_owned()));
+            }
+        }
+
+        // Resolve method ownership for the scoped types using indexed `edges(from_id, kind)`.
+        let methods_sql = format!(
+            "SELECT e.from_id, COALESCE(t.name, ''), e.to_id \
+             FROM edges e \
+             JOIN nodes t ON t.nid = e.from_id \
+             WHERE e.from_id IN ({in_csv}) AND e.kind = {}",
+            RelationshipKind::HasMethod.id()
+        );
+        let methods_res = self.execute_sql(&methods_sql, &BTreeMap::new())?;
+        let mut fn_to_type: std::collections::HashMap<i64, (i64, String)> =
+            std::collections::HashMap::with_capacity(methods_res.rows.len());
+        let mut fn_nids: Vec<i64> = Vec::with_capacity(methods_res.rows.len());
+        for row in &methods_res.rows {
+            let Some(tnid) = row.first().and_then(Value::as_i64) else {
+                continue;
+            };
+            let tname = row.get(1).and_then(Value::as_str).unwrap_or("");
+            let Some(fnid) = row.get(2).and_then(Value::as_i64) else {
+                continue;
+            };
+            if !tname.is_empty() && fn_to_type.insert(fnid, (tnid, tname.to_owned())).is_none() {
+                fn_nids.push(fnid);
+            }
+        }
+        if fn_nids.is_empty() {
+            return Ok(out);
+        }
+
+        // Batch `CALLS` lookups across owned functions so SQL `IN (...)` stays bounded.
+        let mut call_edges = 0usize;
+        for chunk in fn_nids.chunks(500) {
+            if call_edges >= limit {
+                break;
+            }
+            let fn_csv = join_i64_csv(chunk);
+            let calls_sql = format!(
+                "SELECT e.from_id, e.to_id FROM edges e \
+                 WHERE e.from_id IN ({fn_csv}) AND e.kind = {}",
+                RelationshipKind::Calls.id()
+            );
+            let calls_res = self.execute_sql(&calls_sql, &BTreeMap::new())?;
+            for row in &calls_res.rows {
+                let (Some(src_fn), Some(dst_fn)) = (
+                    row.first().and_then(Value::as_i64),
+                    row.get(1).and_then(Value::as_i64),
+                ) else {
+                    continue;
+                };
+                let (Some((src_tid, src_name)), Some((dst_tid, dst_name))) =
+                    (fn_to_type.get(&src_fn), fn_to_type.get(&dst_fn))
+                else {
+                    continue;
+                };
+                if src_tid != dst_tid
+                    && src_name != dst_name
+                    && seen.insert((src_name.clone(), dst_name.clone(), "CALLS".to_owned()))
+                {
+                    out.push((src_name.clone(), dst_name.clone(), "CALLS".to_owned()));
+                    call_edges += 1;
+                    if call_edges >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Helper used by `lineage` and `calls` queries: executes a parameterized single-string lookup.
     pub(crate) fn query_with_single_param(
         &self,

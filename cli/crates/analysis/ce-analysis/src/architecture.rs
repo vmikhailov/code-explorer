@@ -131,7 +131,10 @@ impl<'a> AnalysisService<'a> {
         let mut all_external_services = BTreeSet::new();
         for row in &es_res.rows {
             let es_name = val_str(&row[1]);
-            if !es_name.is_empty() && es_name != "ArbitraryInternetResource" {
+            if !es_name.is_empty()
+                && es_name != "ArbitraryInternetResource"
+                && !is_unresolved_external_name(es_name)
+            {
                 all_external_services.insert(es_name.to_string());
             }
         }
@@ -170,7 +173,10 @@ impl<'a> AnalysisService<'a> {
         for row in &egress_res.rows {
             let from_nid = val_i64(&row[0]);
             let target_name = val_str(&row[1]);
-            if selected_nids.contains(&from_nid) && target_name != "ArbitraryInternetResource" {
+            if selected_nids.contains(&from_nid)
+                && target_name != "ArbitraryInternetResource"
+                && !is_unresolved_external_name(target_name)
+            {
                 egress_by_nid
                     .entry(from_nid)
                     .or_default()
@@ -318,6 +324,24 @@ impl<'a> AnalysisService<'a> {
 
         projects.sort_by(|a, b| a.name.cmp(&b.name));
 
+        let (databases, external_services) = if filter_trimmed.is_some() {
+            let mut scoped_dbs = BTreeSet::new();
+            let mut scoped_exts = BTreeSet::new();
+            for p in &projects {
+                scoped_dbs.extend(p.databases.iter().cloned());
+                scoped_exts.extend(p.egress.iter().cloned());
+            }
+            (
+                scoped_dbs.into_iter().collect(),
+                scoped_exts.into_iter().collect(),
+            )
+        } else {
+            (
+                all_databases.into_iter().collect(),
+                all_external_services.into_iter().collect(),
+            )
+        };
+
         Ok(ArchitectureMapReport {
             workspace,
             path: ws_path,
@@ -328,8 +352,8 @@ impl<'a> AnalysisService<'a> {
                 total_project_dependencies,
             },
             projects,
-            databases: all_databases.into_iter().collect(),
-            external_services: all_external_services.into_iter().collect(),
+            databases,
+            external_services,
         })
     }
 
@@ -631,4 +655,14 @@ fn is_project_kind_label(label: &str) -> bool {
     NodeKind::from_label(label)
         .map(|k| k == NodeKind::Project || PROJECT_ROLE_KINDS.contains(&k))
         .unwrap_or(false)
+}
+
+#[inline]
+fn is_unresolved_external_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.contains('{')
+        || trimmed.contains('}')
+        || trimmed.contains("${")
+        || trimmed.eq_ignore_ascii_case("unknown-service")
 }

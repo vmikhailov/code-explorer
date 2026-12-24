@@ -52,10 +52,7 @@ fn invoke_mcp_tool(
         } else {
             let rendered =
                 crate::human_fmt::format_mcp_payload(text, hint.unwrap_or(tool_name), format);
-            print!("{rendered}");
-            if !rendered.ends_with('\n') {
-                println!();
-            }
+            crate::human_fmt::write_stdout_safe(&rendered)?;
         }
     }
     if result.is_error {
@@ -750,7 +747,7 @@ fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
     use std::io::Write;
 
     if !enabled {
-        print!("{text}");
+        crate::human_fmt::write_stdout_raw_best_effort(text);
         return;
     }
 
@@ -813,7 +810,7 @@ fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
         {
             let bg = info.attributes & 0x00F0;
             SetConsoleTextAttribute(handle, bg | fg);
-            print!("{text}");
+            let _ = out.write_all(text.as_bytes());
             let _ = out.flush();
             SetConsoleTextAttribute(handle, info.attributes);
             true
@@ -822,14 +819,14 @@ fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
         }
     };
     if !applied {
-        print!("{text}");
+        crate::human_fmt::write_stdout_raw_best_effort(text);
     }
 }
 
 #[cfg(not(windows))]
 fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
     if !enabled {
-        print!("{text}");
+        crate::human_fmt::write_stdout_raw_best_effort(text);
         return;
     }
     let code = match color {
@@ -839,7 +836,7 @@ fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
         StatusColor::Cyan => "96",
     };
     // Reset foreground only (`39m`) so terminal background is never altered.
-    print!("\x1b[{code}m{text}\x1b[39m");
+    crate::human_fmt::write_stdout_raw_best_effort(&format!("\x1b[{code}m{text}\x1b[39m"));
 }
 
 fn use_ansi_colors() -> bool {
@@ -911,29 +908,29 @@ pub fn print_gate_report_table(report: &ce_gates::GateCheckReport) {
     }
     let rule_len = w_status + w_id + w_cat + w_plat + w_scope + w_viols + w_name + 12;
 
-    println!("\n--- Semantic Invariant Gates Evaluation ---\n");
-    println!(
+    crate::human_fmt::write_stdout_line_best_effort("\n--- Semantic Invariant Gates Evaluation ---\n");
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         "{:<w_status$}  {:<w_id$}  {:<w_cat$}  {:<w_plat$}  {:<w_scope$}  {:<w_viols$}  NAME",
         "STATUS", "ID", "CATEGORY", "PLATFORM", "SCOPE", "VIOLATIONS"
-    );
-    println!("{}", "-".repeat(rule_len));
+    ));
+    crate::human_fmt::write_stdout_line_best_effort(&"-".repeat(rule_len));
     for row in &rows {
         let padded_status = format!("{:<w_status$}  ", row.status);
         print_colored_status(&padded_status, row.color, color);
-        println!(
+        crate::human_fmt::write_stdout_line_best_effort(&format!(
             "{:<w_id$}  {:<w_cat$}  {:<w_plat$}  {:<w_scope$}  {:<w_viols$}  {}",
             row.id, row.category, row.platform, row.scope, row.viols, row.name
-        );
+        ));
     }
-    println!("{}", "-".repeat(rule_len));
-    println!(
+    crate::human_fmt::write_stdout_line_best_effort(&"-".repeat(rule_len));
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         "Total: {} gates | Passed: {} | Warnings: {} | Failed: {} | Duration: {}ms\n",
         report.total_gates,
         report.passed_count,
         report.warning_count,
         report.failed_count,
         report.total_duration_ms
-    );
+    ));
     if report.ratchet_opportunities > 0 {
         let msg = format!(
             "{} gate(s) have fewer violations than allowed by baseline.\n   Run 'ce gate ratchet --update' to lock down resolved technical debt.\n",
@@ -948,16 +945,19 @@ pub fn print_gate_report_table(report: &ce_gates::GateCheckReport) {
             color,
         );
     } else {
-        println!("Tip: Run 'ce gate details' to view failure details and remediation.");
+        crate::human_fmt::write_stdout_line_best_effort(
+            "Tip: Run 'ce gate details' to view failure details and remediation.",
+        );
     }
 }
 
 pub fn print_gate_report_details(
     report: &ce_gates::GateCheckReport,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
 ) {
-    println!("\n--- Semantic Invariant Gate Details ---\n");
+    crate::human_fmt::write_stdout_line_best_effort("\n--- Semantic Invariant Gate Details ---\n");
     let mut printed_any = false;
     for r in &report.results {
         let has_new = !r.new_violations.is_empty();
@@ -966,10 +966,10 @@ pub fn print_gate_report_details(
             continue;
         }
         printed_any = true;
-        print_single_gate_details_inner(r, include_tolerated, limit);
+        print_single_gate_details_inner(r, include_tolerated, offset, limit);
     }
     if !printed_any {
-        println!("No gate violations found.");
+        crate::human_fmt::write_stdout_line_best_effort("No gate violations found.");
     }
 }
 
@@ -985,40 +985,42 @@ pub fn print_single_gate_summary(res: &ce_gates::GateCheckResult) {
         ("[PASS]", StatusColor::Green)
     };
     print_colored_status(badge, status_color, color);
-    println!(
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         " {} [{}/{}] - {} ({}ms)",
         res.gate.id,
         res.gate.category.as_str(),
         res.gate.platform,
         res.gate.name,
         res.duration_ms
-    );
-    println!(
+    ));
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         "  Violations: {} new | {} tolerated | baseline: {}",
         res.new_violations.len(),
         res.tolerated_violations.len(),
         res.baseline_count
-    );
+    ));
     if !res.new_violations.is_empty() || res.status.is_failed() {
-        println!(
+        crate::human_fmt::write_stdout_line_best_effort(&format!(
             "Tip: Run 'ce gate details -g {}' to view violation details and remediation.",
             res.gate.id
-        );
+        ));
     }
 }
 
 pub fn print_single_gate_details(
     res: &ce_gates::GateCheckResult,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
 ) {
-    println!("\n--- Semantic Invariant Gate Details ---\n");
-    print_single_gate_details_inner(res, include_tolerated, limit);
+    crate::human_fmt::write_stdout_line_best_effort("\n--- Semantic Invariant Gate Details ---\n");
+    print_single_gate_details_inner(res, include_tolerated, offset, limit);
 }
 
 fn print_single_gate_details_inner(
     res: &ce_gates::GateCheckResult,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
 ) {
     let color = use_ansi_colors();
@@ -1032,56 +1034,69 @@ fn print_single_gate_details_inner(
         ("[PASS]", StatusColor::Green)
     };
     print_colored_status(badge, status_color, color);
-    println!(
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         " {} [{}/{}] - {} ({}ms)",
         res.gate.id,
         res.gate.category.as_str(),
         res.gate.platform,
         res.gate.name,
         res.duration_ms
-    );
+    ));
     if let Some(ref desc) = res.gate.description {
-        println!("  Rule: {desc}");
+        crate::human_fmt::write_stdout_line_best_effort(&format!("  Rule: {desc}"));
     }
     if let Some(ref rem) = res.gate.remediation {
-        println!("  Remediation: {rem}");
+        crate::human_fmt::write_stdout_line_best_effort(&format!("  Remediation: {rem}"));
     }
     if let Some(ref err) = res.error_message {
-        println!("  Error: {err}");
+        crate::human_fmt::write_stdout_line_best_effort(&format!("  Error: {err}"));
     }
-    println!(
+    crate::human_fmt::write_stdout_line_best_effort(&format!(
         "  Violations ({} new, {} tolerated, baseline: {})",
         res.new_violations.len(),
         res.tolerated_violations.len(),
         res.baseline_count
-    );
-    for v in res.new_violations.iter().take(limit) {
+    ));
+    for v in res.new_violations.iter().skip(offset).take(limit) {
         let sym = v.symbol.as_deref().unwrap_or("");
         let tgt = v.target.as_deref().unwrap_or("");
         let msg = v.message.as_deref().unwrap_or("");
         if tgt.is_empty() {
-            println!("  - {} ({sym}): {msg}", v.location());
+            crate::human_fmt::write_stdout_line_best_effort(&format!(
+                "  - {} ({sym}): {msg}",
+                v.location()
+            ));
         } else {
-            println!("  - {} ({sym} -> {tgt}): {msg}", v.location());
+            crate::human_fmt::write_stdout_line_best_effort(&format!(
+                "  - {} ({sym} -> {tgt}): {msg}",
+                v.location()
+            ));
         }
     }
     if include_tolerated {
-        for v in res.tolerated_violations.iter().take(limit) {
+        for v in res.tolerated_violations.iter().skip(offset).take(limit) {
             let sym = v.symbol.as_deref().unwrap_or("");
             let tgt = v.target.as_deref().unwrap_or("");
             let msg = v.message.as_deref().unwrap_or("");
             if tgt.is_empty() {
-                println!("  ~ [tol] {} ({sym}): {msg}", v.location());
+                crate::human_fmt::write_stdout_line_best_effort(&format!(
+                    "  ~ [tol] {} ({sym}): {msg}",
+                    v.location()
+                ));
             } else {
-                println!("  ~ [tol] {} ({sym} -> {tgt}): {msg}", v.location());
+                crate::human_fmt::write_stdout_line_best_effort(&format!(
+                    "  ~ [tol] {} ({sym} -> {tgt}): {msg}",
+                    v.location()
+                ));
             }
         }
     }
 }
 
 pub fn print_gate_report_markdown(report: &ce_gates::GateCheckReport) {
-    println!("| Status | ID | Category | Platform | Scope | Violations | Name |");
-    println!("|---|---|---|---|---|---|---|");
+    let mut buf = String::from(
+        "| Status | ID | Category | Platform | Scope | Violations | Name |\n|---|---|---|---|---|---|---|\n",
+    );
     for r in &report.results {
         let viols = if !r.new_violations.is_empty() {
             format!("{} new", r.new_violations.len())
@@ -1090,8 +1105,8 @@ pub fn print_gate_report_markdown(report: &ce_gates::GateCheckReport) {
         } else {
             "0".to_owned()
         };
-        println!(
-            "| {} | {} | {} | {} | {} | {} | {} |",
+        buf.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
             r.status.badge(),
             r.gate.id,
             r.gate.category.as_str(),
@@ -1099,11 +1114,13 @@ pub fn print_gate_report_markdown(report: &ce_gates::GateCheckReport) {
             r.gate.scope.as_str(),
             viols,
             r.gate.name
-        );
+        ));
     }
+    crate::human_fmt::write_stdout_raw_best_effort(&buf);
 }
 
 pub fn print_gate_report_github(report: &ce_gates::GateCheckReport) {
+    let mut buf = String::new();
     for r in &report.results {
         let level = if r.status.is_failed() { "error" } else { "warning" };
         for v in &r.new_violations {
@@ -1112,15 +1129,16 @@ pub fn print_gate_report_github(report: &ce_gates::GateCheckReport) {
                 Some(sym) => format!("{sym}: {msg}"),
                 None => msg.to_owned(),
             };
-            println!(
-                "::{level} file={},line={},col={},title={}::{full_msg}",
+            buf.push_str(&format!(
+                "::{level} file={},line={},col={},title={}::{full_msg}\n",
                 v.file.as_deref().unwrap_or(""),
                 v.line.max(1),
                 v.column.max(1),
                 r.gate.id,
-            );
+            ));
         }
     }
+    crate::human_fmt::write_stdout_raw_best_effort(&buf);
 }
 
 pub fn print_gate_report_sarif(report: &ce_gates::GateCheckReport) -> Result<(), String> {
@@ -1171,7 +1189,7 @@ pub fn print_gate_report_sarif(report: &ce_gates::GateCheckReport) -> Result<(),
         }]
     });
     let text = serde_json::to_string_pretty(&sarif).map_err(|e| e.to_string())?;
-    println!("{text}");
+    crate::human_fmt::write_stdout_safe(&text)?;
     Ok(())
 }
 

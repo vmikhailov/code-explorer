@@ -670,7 +670,7 @@ impl GraphPass for ArgPropagationPass {
                                 .or_else(|| {
                                     member_init_by_file
                                         .get(&(f, expr.to_owned()))
-                                        .map(|m| unquote_simple(m).unwrap_or_else(|| m.clone()))
+                                        .and_then(|m| unquote_simple(m))
                                 })
                         })
                     });
@@ -732,7 +732,9 @@ impl GraphPass for ArgPropagationPass {
                     }) {
                         prov = Some("ConfigOrEnv".to_owned());
                         origin_sym = Some(env_k);
-                    } else if resolved_val.is_some() {
+                    } else if let Some(ref rv) = resolved_val
+                        && is_meaningful_constant_value(rv, expr)
+                    {
                         prov = Some("InternalConstant".to_owned());
                         if is_simple_ident(expr) {
                             origin_sym = Some(expr.to_owned());
@@ -979,7 +981,7 @@ impl GraphPass for ArgPropagationPass {
                             .or_else(|| {
                                 member_init_by_file
                                     .get(&(f, expr.to_owned()))
-                                    .map(|m| unquote_simple(m).unwrap_or_else(|| m.clone()))
+                                    .and_then(|m| unquote_simple(m))
                             })
                     })
                 });
@@ -1051,10 +1053,21 @@ impl GraphPass for ArgPropagationPass {
                     ));
                 }
             }
-            if prov.is_none() && resolved_val.is_some() {
-                prov = Some("InternalConstant".to_owned());
-                if is_simple_ident(expr) {
-                    origin_sym = Some(expr.to_owned());
+            if prov.is_none() {
+                if let Some(env_k) = extract_env_key(expr).or_else(|| {
+                    owner_file
+                        .and_then(|f| member_init_by_file.get(&(f, expr.to_owned())))
+                        .and_then(|init| extract_env_key(init))
+                }) {
+                    prov = Some("ConfigOrEnv".to_owned());
+                    origin_sym = Some(env_k);
+                } else if let Some(ref rv) = resolved_val
+                    && is_meaningful_constant_value(rv, expr)
+                {
+                    prov = Some("InternalConstant".to_owned());
+                    if is_simple_ident(expr) {
+                        origin_sym = Some(expr.to_owned());
+                    }
                 }
             }
             if resolved_val.is_none() && final_nat == Some(ParameterNature::SqlQuery) {
@@ -1760,20 +1773,19 @@ fn split_composite_concat(expr: &str) -> Option<(String, String)> {
 }
 
 fn extract_env_key(expr: &str) -> Option<String> {
-    let t = expr.trim();
-    if let Some(after) = t.strip_prefix("process.env.") {
-        let key = after.split(['.', ' ', ';', ')']).next().unwrap_or("").trim();
-        if !key.is_empty() {
-            return Some(key.to_owned());
-        }
+    ce_semantics::typed_bridge::extract_env_access_key(expr)
+}
+
+fn is_meaningful_constant_value(resolved: &str, raw_expr: &str) -> bool {
+    let r = resolved.trim();
+    if r.is_empty() || ce_semantics::lexicon::is_non_value_ident_keyword(r) {
+        return false;
     }
-    if let Some(after) = t.strip_prefix("env.") {
-        let key = after.split(['.', ' ', ';', ')']).next().unwrap_or("").trim();
-        if !key.is_empty() {
-            return Some(key.to_owned());
-        }
+    let raw = raw_expr.trim();
+    if raw.starts_with('{') && raw.ends_with('}') && !raw.contains(':') {
+        return false;
     }
-    None
+    !(r.starts_with('{') && r.ends_with('}') && !r.contains(':'))
 }
 
 fn is_simple_ident(s: &str) -> bool {
@@ -1822,6 +1834,25 @@ mod tests {
         Visibility,
     };
     use ce_parser_sdk::ParserRegistry;
+
+    #[test]
+    fn env_fallback_and_null_or_object_exprs_are_not_hardcoded_constants() {
+        assert_eq!(
+            extract_env_key("process.env.MFE_GH_TOKEN || null").as_deref(),
+            Some("MFE_GH_TOKEN")
+        );
+        assert_eq!(
+            extract_env_key("fallback ?? import.meta.env.VITE_API_TOKEN").as_deref(),
+            Some("VITE_API_TOKEN")
+        );
+        assert!(!is_meaningful_constant_value("null", "null"));
+        assert!(!is_meaningful_constant_value("{command.options}", "{command.options}"));
+        assert!(!is_meaningful_constant_value(
+            "{context.idTokenClaims}",
+            "{context.idTokenClaims}"
+        ));
+        assert!(is_meaningful_constant_value("sk_live_secret_token_1234", "'sk_live_secret_token_1234'"));
+    }
 
     #[test]
     fn composite_env_url_concat_emits_base_and_suffix_call_arguments() {

@@ -86,7 +86,7 @@ description: >
 remediation: >
   Build workspace/lookup indices once before the outer loop, or partition data by key instead of
   scanning full collections inside helper methods called from loops.
-message: "Call '{caller.name}' -> '{callee.name}' amplifies loop complexity across call boundaries (transitive_loop_depth = {callee.transitive_loop_depth})"
+message: "Call '{caller.name}' -> '{callee.name}' amplifies loop complexity across call boundaries (transitive_loop_depth = {callee.transitive_loop_depth|0})"
 query: |
   MATCH (caller:Function)-[r:CALLS]->(callee:Function)
   WHERE NOT coalesce(caller.is_test, false)
@@ -852,6 +852,8 @@ query: |
   WHERE NOT coalesce(fn.is_test, false)
     AND ca.nature IN ['ConnectionString', 'SecretOrHeader']
     AND ca.provenance IN ['Literal', 'InternalConstant']
+    AND ca.resolved_value IS NOT NULL
+    AND size(trim(ca.resolved_value)) >= 6
   RETURN fn, ca
 ratchet:
   enabled: true
@@ -1343,8 +1345,8 @@ description: >
 remediation: >
   Batch the query/request outside the loop or schedule concurrent operations with bounded
   parallelism (e.g. Task.WhenAll / Promise.all / Parallel.ForEachAsync).
-target: "loop@{s.line} (depth={s.loop_depth}, awaits={s.await_count})"
-message: "Function '{fn.name}' executes {s.await_count} sequential await(s) inside a loop at line {s.line}"
+target: "loop@{s.start_line} (depth={s.loop_depth}, awaits={s.await_count})"
+message: "Function '{fn.name}' executes {s.await_count} sequential await(s) inside a loop at line {s.start_line}"
 query: |
   MATCH (fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope)
   WHERE NOT coalesce(fn.is_test, false)

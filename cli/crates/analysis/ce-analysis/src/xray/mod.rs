@@ -57,12 +57,14 @@ pub struct DiscoveredGateSpec {
 #[derive(Debug, Clone)]
 pub struct XrayOptions {
     pub limit_per_section: usize,
+    pub project_filter: Option<String>,
 }
 
 impl Default for XrayOptions {
     fn default() -> Self {
         Self {
             limit_per_section: 10,
+            project_filter: None,
         }
     }
 }
@@ -193,12 +195,198 @@ impl AnalysisService<'_> {
     /// Loads the compact X-Ray CSR snapshot from `GraphStore` and executes all X-Ray detectors.
     pub fn run_xray(&self, opts: &XrayOptions) -> Result<XrayReport> {
         let t_total = Instant::now();
-        let snap = self.store().load_xray_snapshot()?;
+        let raw_snap = self.store().load_xray_snapshot()?;
+        let snap = match opts.project_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(proj) => filter_xray_snapshot_by_project(&raw_snap, proj),
+            None => raw_snap,
+        };
         let load_ms = t_total.elapsed().as_millis() as u64;
         let mut rep = analyze_xray_snapshot(&snap, opts);
         rep.timings.snapshot_load_ms = load_ms;
         rep.timings.total_ms = t_total.elapsed().as_millis() as u64;
         Ok(rep)
+    }
+}
+
+/// Projects an [`XrayGraphSnapshot`] onto only the files (and their functions, scopes, calls,
+/// and table accesses) matching `project_filter` (by `project_name` or path segment).
+pub fn filter_xray_snapshot_by_project(
+    snap: &XrayGraphSnapshot,
+    project_filter: &str,
+) -> XrayGraphSnapshot {
+    let needle = project_filter.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return snap.clone();
+    }
+    let has_exact_project = snap
+        .files
+        .iter()
+        .any(|f| !f.project_name.is_empty() && f.project_name.eq_ignore_ascii_case(&needle));
+
+    let mut old_to_new_file: Vec<Option<u32>> = vec![None; snap.files.len()];
+    let mut files = Vec::new();
+    for (idx, f) in snap.files.iter().enumerate() {
+        let matched = if has_exact_project {
+            f.project_name.eq_ignore_ascii_case(&needle)
+        } else if !f.project_name.is_empty() {
+            f.project_name.to_ascii_lowercase().contains(&needle)
+                || f.path.to_ascii_lowercase().contains(&needle)
+        } else {
+            f.path.to_ascii_lowercase().contains(&needle)
+        };
+        if matched {
+            let new_idx = files.len() as u32;
+            old_to_new_file[idx] = Some(new_idx);
+            files.push(f.clone());
+        }
+    }
+
+    let mut old_to_new_fn: Vec<Option<u32>> = vec![None; snap.functions.len()];
+    let mut functions = Vec::new();
+    for (idx, func) in snap.functions.iter().enumerate() {
+        if let Some(old_fi) = func.file_idx
+            && let Some(new_fi) = old_to_new_file.get(old_fi as usize).copied().flatten()
+        {
+            let new_idx = functions.len() as u32;
+            old_to_new_fn[idx] = Some(new_idx);
+            let mut cloned = func.clone();
+            cloned.file_idx = Some(new_fi);
+            functions.push(cloned);
+        }
+    }
+
+    let scopes: Vec<_> = snap
+        .scopes
+        .iter()
+        .filter_map(|sc| {
+            let new_fi = old_to_new_file.get(sc.file_idx as usize).copied().flatten()?;
+            let mut cloned = sc.clone();
+            cloned.file_idx = new_fi;
+            Some(cloned)
+        })
+        .collect();
+
+    let file_deps: Vec<_> = snap
+        .file_deps
+        .iter()
+        .filter_map(|&(a, b)| {
+            let na = old_to_new_file.get(a as usize).copied().flatten()?;
+            let nb = old_to_new_file.get(b as usize).copied().flatten()?;
+            Some((na, nb))
+        })
+        .collect();
+
+    let fn_calls: Vec<_> = snap
+        .fn_calls
+        .iter()
+        .filter_map(|c| {
+            let nf = old_to_new_fn.get(c.from_fn as usize).copied().flatten()?;
+            let nt = old_to_new_fn.get(c.to_fn as usize).copied().flatten()?;
+            Some(ce_storage::XrayCallEdge {
+                from_fn: nf,
+                to_fn: nt,
+                ..*c
+            })
+        })
+        .collect();
+
+    let fn_implements: Vec<_> = snap
+        .fn_implements
+        .iter()
+        .filter_map(|&(a, b)| {
+            let na = old_to_new_fn.get(a as usize).copied().flatten()?;
+            let nb = old_to_new_fn.get(b as usize).copied().flatten()?;
+            Some((na, nb))
+        })
+        .collect();
+
+    let mut old_to_new_table: Vec<Option<u32>> = vec![None; snap.tables.len()];
+    let mut tables = Vec::new();
+    let table_accesses: Vec<ce_storage::XrayTableAccess> = snap
+        .table_accesses
+        .iter()
+        .filter_map(|ta| {
+            let nf = old_to_new_fn.get(ta.fn_idx as usize).copied().flatten()?;
+            let old_ti = ta.table_idx as usize;
+            let table = snap.tables.get(old_ti)?;
+            let new_ti = match old_to_new_table[old_ti] {
+                Some(idx) => idx,
+                None => {
+                    let idx = tables.len() as u32;
+                    old_to_new_table[old_ti] = Some(idx);
+                    tables.push(table.clone());
+                    idx
+                }
+            };
+            Some(ce_storage::XrayTableAccess {
+                fn_idx: nf,
+                table_idx: new_ti,
+                ..*ta
+            })
+        })
+        .collect();
+
+    let db_query_fns = snap
+        .db_query_fns
+        .iter()
+        .filter_map(|&f| old_to_new_fn.get(f as usize).copied().flatten())
+        .collect();
+
+    let mut old_to_new_ext: Vec<Option<u32>> = vec![None; snap.external_services.len()];
+    let mut external_services = Vec::new();
+    let external_calls: Vec<(u32, u32)> = snap
+        .external_calls
+        .iter()
+        .filter_map(|&(f, ext)| {
+            let nf = old_to_new_fn.get(f as usize).copied().flatten()?;
+            let old_ei = ext as usize;
+            let svc = snap.external_services.get(old_ei)?;
+            let new_ei = match old_to_new_ext[old_ei] {
+                Some(idx) => idx,
+                None => {
+                    let idx = external_services.len() as u32;
+                    old_to_new_ext[old_ei] = Some(idx);
+                    external_services.push(svc.clone());
+                    idx
+                }
+            };
+            Some((nf, new_ei))
+        })
+        .collect();
+
+    let cache_fns = snap
+        .cache_fns
+        .iter()
+        .filter_map(|&f| old_to_new_fn.get(f as usize).copied().flatten())
+        .collect();
+
+    let total_nodes = files.len() + functions.len() + scopes.len() + tables.len() + external_services.len();
+    let total_edges = file_deps.len()
+        + fn_calls.len()
+        + fn_implements.len()
+        + table_accesses.len()
+        + external_calls.len();
+
+    XrayGraphSnapshot {
+        workspace_name: if snap.workspace_name.is_empty() {
+            project_filter.trim().to_owned()
+        } else {
+            format!("{} ({})", snap.workspace_name, project_filter.trim())
+        },
+        total_nodes,
+        total_edges,
+        files,
+        functions,
+        scopes,
+        tables,
+        external_services,
+        file_deps,
+        fn_calls,
+        fn_implements,
+        table_accesses,
+        db_query_fns,
+        external_calls,
+        cache_fns,
     }
 }
 
@@ -472,4 +660,120 @@ pub fn format_xray_markdown(rep: &XrayReport) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod project_filter_tests {
+    use super::*;
+    use ce_ontology::NodeKind;
+    use ce_storage::{XrayFileRow, XrayFnRow, XraySinkRow, XrayTableAccess};
+
+    #[test]
+    fn filter_xray_snapshot_remaps_tables_and_external_services_densely() {
+        let snap = XrayGraphSnapshot {
+            workspace_name: "ws".into(),
+            total_nodes: 99,
+            total_edges: 99,
+            files: vec![
+                XrayFileRow {
+                    nid: 1,
+                    path: "proj-a/a.ts".into(),
+                    project_name: "proj-a".into(),
+                    language: "typescript".into(),
+                    loc: 50,
+                    is_test: false,
+                    is_generated: false,
+                },
+                XrayFileRow {
+                    nid: 2,
+                    path: "proj-b/b.ts".into(),
+                    project_name: "proj-b".into(),
+                    language: "typescript".into(),
+                    loc: 50,
+                    is_test: false,
+                    is_generated: false,
+                },
+            ],
+            functions: vec![
+                XrayFnRow {
+                    nid: 10,
+                    name: "fnA".into(),
+                    file_idx: Some(0),
+                    start_line: 1,
+                    end_line: 10,
+                    loc: 10,
+                    param_count: 0,
+                    cyclomatic: 1,
+                    cognitive: 0,
+                    max_loop_depth: 0,
+                    has_empty_catch: false,
+                    is_test: false,
+                },
+                XrayFnRow {
+                    nid: 11,
+                    name: "fnB".into(),
+                    file_idx: Some(1),
+                    start_line: 1,
+                    end_line: 10,
+                    loc: 10,
+                    param_count: 0,
+                    cyclomatic: 1,
+                    cognitive: 0,
+                    max_loop_depth: 0,
+                    has_empty_catch: false,
+                    is_test: false,
+                },
+            ],
+            tables: vec![
+                XraySinkRow {
+                    nid: 20,
+                    name: "orders_a".into(),
+                    kind: NodeKind::Table,
+                },
+                XraySinkRow {
+                    nid: 21,
+                    name: "invoices_b".into(),
+                    kind: NodeKind::Table,
+                },
+            ],
+            external_services: vec![
+                XraySinkRow {
+                    nid: 30,
+                    name: "stripe".into(),
+                    kind: NodeKind::ExternalService,
+                },
+                XraySinkRow {
+                    nid: 31,
+                    name: "twilio".into(),
+                    kind: NodeKind::ExternalService,
+                },
+            ],
+            table_accesses: vec![
+                XrayTableAccess {
+                    fn_idx: 0,
+                    table_idx: 0,
+                    is_write: false,
+                },
+                XrayTableAccess {
+                    fn_idx: 1,
+                    table_idx: 1,
+                    is_write: true,
+                },
+            ],
+            external_calls: vec![(0, 0), (1, 1)],
+            ..Default::default()
+        };
+
+        let proj_b = filter_xray_snapshot_by_project(&snap, "proj-b");
+        assert_eq!(proj_b.files.len(), 1);
+        assert_eq!(proj_b.functions.len(), 1);
+        assert_eq!(proj_b.tables.len(), 1);
+        assert_eq!(proj_b.tables[0].name, "invoices_b");
+        assert_eq!(proj_b.table_accesses.len(), 1);
+        assert_eq!(proj_b.table_accesses[0].fn_idx, 0);
+        assert_eq!(proj_b.table_accesses[0].table_idx, 0);
+        assert_eq!(proj_b.external_services.len(), 1);
+        assert_eq!(proj_b.external_services[0].name, "twilio");
+        assert_eq!(proj_b.external_calls, vec![(0, 0)]);
+    }
 }

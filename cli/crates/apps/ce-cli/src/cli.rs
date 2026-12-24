@@ -288,6 +288,9 @@ pub enum XrayOutputFormat {
 pub struct XrayArgs {
     /// Optional workspace directory path
     pub path: Option<PathBuf>,
+    /// Optional project name filter to scope X-Ray analysis to a single project
+    #[arg(long = "project", help_heading = "Scope")]
+    pub project: Option<String>,
     /// Maximum findings per detector section
     #[arg(short = 'l', long, default_value_t = 10, help_heading = "Output Options")]
     pub limit: usize,
@@ -714,6 +717,9 @@ pub struct GateCheckArgs {
     /// Optional dimension filter (Boundaries | Rules | Contract | Resources)
     #[arg(long, help_heading = "Gate Filters")]
     pub dimension: Option<String>,
+    /// Filter violations to a specific workspace project (by project name or directory)
+    #[arg(long = "project", help_heading = "Violation Filters")]
+    pub project_filter: Option<String>,
     /// Filter violations by file path substring
     #[arg(long = "file", help_heading = "Violation Filters")]
     pub file_filter: Option<String>,

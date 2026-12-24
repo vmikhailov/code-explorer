@@ -109,7 +109,7 @@ pub fn cmd_detector(action: DetectorAction, dir: Option<&Path>) -> Result<ExitCo
         DetectorAction::Schema => {
             let schema = detector_json_schema();
             let out = serde_json::to_string_pretty(&schema).map_err(|e| e.to_string())?;
-            println!("{out}");
+            crate::human_fmt::write_stdout_safe(&out)?;
             Ok(ExitCode::SUCCESS)
         }
         DetectorAction::List => {
@@ -121,7 +121,7 @@ pub fn cmd_detector(action: DetectorAction, dir: Option<&Path>) -> Result<ExitCo
                 "warnings": issues,
             });
             let yaml = serde_yaml::to_string(&payload).map_err(|e| e.to_string())?;
-            print!("{yaml}");
+            crate::human_fmt::write_stdout_safe(&yaml)?;
             Ok(ExitCode::SUCCESS)
         }
         DetectorAction::Validate => {
@@ -512,9 +512,10 @@ pub fn cmd_export(
     if let Some(p) = project {
         args.insert("projectName".into(), json!(p));
     }
+    let paths = ce_server::resolve_workspace(db, dir)?;
     let disp = ce_server::CodeExplorerDispatcher::new(
-        dir.map(Path::to_path_buf),
-        db.map(Path::to_path_buf),
+        Some(paths.root),
+        Some(paths.db_path),
         std::sync::Arc::new(ParserRegistry::new()),
     );
     let res =
@@ -534,10 +535,7 @@ pub fn cmd_export(
             .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
         println!("Exported diagram to {}", path.display());
     } else {
-        print!("{combined}");
-        if !combined.ends_with('\n') {
-            println!();
-        }
+        crate::human_fmt::write_stdout_safe(&combined)?;
     }
     Ok(ExitCode::SUCCESS)
 }

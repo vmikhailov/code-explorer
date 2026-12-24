@@ -770,11 +770,14 @@ fn finalize_or_prune_external_service(
                 .graph
                 .owner_project(ext_idx)
                 .or_else(|| callers.iter().find_map(|&c| ctx.graph.owner_project(c)));
-            let has_concrete_segment = raw_target
+            let path_part = raw_target
+                .split_once("://")
+                .map_or(raw_target, |(_, after)| after);
+            let has_concrete_segment = path_part
                 .split('/')
                 .any(|seg| !seg.is_empty() && !is_param_segment(seg));
             let keep_spa_template = !bound_any_ep
-                && raw_target.contains('/')
+                && path_part.contains('/')
                 && !raw_target
                     .chars()
                     .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '`' | ';'))

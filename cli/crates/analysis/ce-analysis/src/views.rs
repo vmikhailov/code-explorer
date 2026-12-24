@@ -301,10 +301,10 @@ impl<'a> AnalysisService<'a> {
     }
 
     fn build_project_map_view(&self, scope: Option<&str>) -> Result<Value> {
-        let components = self.load_scoped_components(scope)?;
-        let (modules, type_names) = group_components_into_modules(&components);
+        let (components, type_nids) = self.load_scoped_components_with_nids(scope)?;
+        let (modules, _type_names) = group_components_into_modules(&components);
         let entry_points = self.load_scoped_entry_points(scope);
-        let edges = self.load_type_edges(&type_names);
+        let edges = self.load_type_edges(&type_nids);
         let dto = ProjectMapViewDto {
             view: ArchitectureViewKind::ProjectMap.as_str(),
             scope: scope.unwrap_or("all"),
@@ -355,9 +355,9 @@ impl<'a> AnalysisService<'a> {
 
     /// Exports a Mermaid flowchart for the project-map viewpoint (modules, entry points, edges).
     pub fn export_project_map_mermaid(&self, scope: Option<&str>) -> Result<String> {
-        let components = self.load_scoped_components(scope)?;
-        let (modules, type_names) = group_components_into_modules(&components);
-        let edges = self.load_type_edges(&type_names);
+        let (components, type_nids) = self.load_scoped_components_with_nids(scope)?;
+        let (modules, _type_names) = group_components_into_modules(&components);
+        let edges = self.load_type_edges(&type_nids);
         let mut sb = String::from("flowchart TD\n");
         let mut known = BTreeSet::new();
         for m in modules.iter().take(30) {
@@ -441,18 +441,27 @@ impl<'a> AnalysisService<'a> {
         Ok(sb)
     }
 
-    fn load_scoped_components(&self, scope: Option<&str>) -> Result<Vec<ComponentItemDto>> {
+    fn load_scoped_components_with_nids(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<(Vec<ComponentItemDto>, Vec<i64>)> {
         let cypher = build_component_cypher(scope);
         let res = self.store.execute_cypher(&cypher, &BTreeMap::new())?;
-        Ok(res
-            .rows
-            .iter()
-            .map(|r| ComponentItemDto {
+        let mut components = Vec::with_capacity(res.rows.len());
+        let mut type_nids = Vec::with_capacity(res.rows.len());
+        for r in &res.rows {
+            components.push(ComponentItemDto {
                 name: row_str(r, 0).to_owned(),
                 project: row_str(r, 1).to_owned(),
                 file_path: normalize_slashes(row_str(r, 2)).into_owned(),
-            })
-            .collect())
+            });
+            if let Some(nid) = r.get(3).and_then(Value::as_i64)
+                && nid > 0
+            {
+                type_nids.push(nid);
+            }
+        }
+        Ok((components, type_nids))
     }
 
     fn load_scoped_entry_points(&self, scope: Option<&str>) -> Vec<String> {
@@ -481,20 +490,17 @@ impl<'a> AnalysisService<'a> {
         out.into_iter().collect()
     }
 
-    fn load_type_edges(&self, allowed_types: &BTreeSet<String>) -> Vec<ProjectMapEdgeDto> {
-        let mut seen = BTreeSet::new();
-        let mut edges = Vec::new();
-        let q_rel = "MATCH (a:Type)-[r:IMPLEMENTS|INHERITS_FROM|USES_TYPE]->(b:Type) \
-                     RETURN a.name, b.name, type(r) LIMIT 400";
-        if let Ok(res) = self.store.execute_cypher(q_rel, &BTreeMap::new()) {
-            append_filtered_type_edges(&res.rows, None, allowed_types, &mut seen, &mut edges);
-        }
-        let q_calls = "MATCH (a:Type)-[:HAS_METHOD]->(:Function)-[:CALLS]->(:Function)<-[:HAS_METHOD]-(b:Type) \
-                       WHERE a.id <> b.id RETURN DISTINCT a.name, b.name LIMIT 400";
-        if let Ok(res) = self.store.execute_cypher(q_calls, &BTreeMap::new()) {
-            append_filtered_type_edges(&res.rows, Some("CALLS"), allowed_types, &mut seen, &mut edges);
-        }
-        edges
+    fn load_type_edges(&self, type_nids: &[i64]) -> Vec<ProjectMapEdgeDto> {
+        let Ok(rows) = self.store.query_scoped_type_edges(type_nids, 400) else {
+            return Vec::new();
+        };
+        rows.into_iter()
+            .map(|(from, to, relationship)| ProjectMapEdgeDto {
+                from,
+                to,
+                relationship,
+            })
+            .collect()
     }
 
     fn collect_class_map_data(
@@ -503,14 +509,18 @@ impl<'a> AnalysisService<'a> {
     ) -> Result<(Vec<ClassMapItemDto>, Vec<ProjectMapEdgeDto>)> {
         let cypher = build_class_cypher(scope);
         let res = self.store.execute_cypher(&cypher, &BTreeMap::new())?;
-        let mut type_names = BTreeSet::new();
+        let mut type_nids = Vec::with_capacity(res.rows.len());
         let mut raw_classes = Vec::with_capacity(res.rows.len());
         for row in &res.rows {
             let name = row_str(row, 0);
             if name.is_empty() {
                 continue;
             }
-            type_names.insert(name.to_owned());
+            if let Some(nid) = row.get(4).and_then(Value::as_i64)
+                && nid > 0
+            {
+                type_nids.push(nid);
+            }
             raw_classes.push((
                 name.to_owned(),
                 row_str(row, 1).to_owned(),
@@ -518,7 +528,7 @@ impl<'a> AnalysisService<'a> {
                 normalize_slashes(row_str(row, 3)).into_owned(),
             ));
         }
-        let edges = self.load_type_edges(&type_names);
+        let edges = self.load_type_edges(&type_nids);
         let mut impls_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut inherits_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for e in &edges {
@@ -1151,7 +1161,7 @@ fn build_component_cypher(scope: Option<&str>) -> String {
     let mut cypher = String::from("MATCH (t:Type) WHERE NOT coalesce(t.is_test, false) ");
     append_scope_filter(&mut cypher, scope);
     cypher.push_str(
-        "RETURN t.name AS name, coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file LIMIT 300",
+        "RETURN t.name AS name, coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file, t.nid AS nid LIMIT 300",
     );
     cypher
 }
@@ -1161,7 +1171,7 @@ fn build_class_cypher(scope: Option<&str>) -> String {
     append_scope_filter(&mut cypher, scope);
     cypher.push_str(
         "RETURN t.name AS name, coalesce(t.sub_kind, t.kind, '') AS sub_kind, \
-         coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file LIMIT 300",
+         coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file, t.nid AS nid LIMIT 300",
     );
     cypher
 }
@@ -1208,35 +1218,6 @@ fn group_components_into_modules(
         })
         .collect();
     (modules, all_types)
-}
-
-fn append_filtered_type_edges(
-    rows: &[Vec<Value>],
-    fixed_rel: Option<&str>,
-    allowed_types: &BTreeSet<String>,
-    seen: &mut BTreeSet<(String, String, String)>,
-    out: &mut Vec<ProjectMapEdgeDto>,
-) {
-    for row in rows {
-        let from = row_str(row, 0);
-        let to = row_str(row, 1);
-        let rel = fixed_rel.unwrap_or_else(|| row_str(row, 2));
-        if from.is_empty()
-            || to.is_empty()
-            || from == to
-            || !allowed_types.contains(from)
-            || !allowed_types.contains(to)
-        {
-            continue;
-        }
-        if seen.insert((from.to_owned(), to.to_owned(), rel.to_owned())) {
-            out.push(ProjectMapEdgeDto {
-                from: from.to_owned(),
-                to: to.to_owned(),
-                relationship: rel.to_owned(),
-            });
-        }
-    }
 }
 
 fn class_diagram_arrow(rel: &str) -> &'static str {

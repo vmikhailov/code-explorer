@@ -92,6 +92,8 @@ const NODE_PATH_FALLBACKS: &[(&str, &str)] = &[
 
 const NODE_TEXT_FALLBACKS: &[(&str, &str)] = &[("text", "value"), ("value", "text")];
 
+const NODE_LINE_FALLBACKS: &[(&str, &str)] = &[("line", "start_line")];
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_token_value(
     token: &str,
@@ -252,6 +254,7 @@ fn resolve_node_prop_token(node: &GraphNodeRef<'_>, prop_key: &str) -> Option<St
     let fallback_key = NODE_PATH_FALLBACKS
         .iter()
         .chain(NODE_TEXT_FALLBACKS)
+        .chain(NODE_LINE_FALLBACKS)
         .find(|&&(k, _)| prop_key.eq_ignore_ascii_case(k))
         .map(|&(_, v)| v)?;
     let v = get_map_value_ci(node.properties, fallback_key)?;

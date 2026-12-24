@@ -10,6 +10,47 @@ use std::fmt::Write as _;
 
 use crate::cli::OutputFormat;
 
+/// Writes `text` to stdout (ensuring a trailing newline) without panicking on `BrokenPipe`.
+pub fn write_stdout_safe(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(err) = out.write_all(text.as_bytes()) {
+        if err.kind() == std::io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(err.to_string());
+    }
+    if !text.ends_with('\n')
+        && let Err(err) = out.write_all(b"\n")
+        && err.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+/// Writes exact bytes to stdout without appending a newline and without panicking on `BrokenPipe`.
+pub fn write_stdout_raw(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(err) = out.write_all(text.as_bytes())
+        && err.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+/// Best-effort stdout line writer for terminal reports that silently ignores `BrokenPipe`.
+pub fn write_stdout_line_best_effort(text: &str) {
+    let _ = write_stdout_safe(text);
+}
+
+/// Best-effort raw stdout writer for terminal reports that silently ignores `BrokenPipe`.
+pub fn write_stdout_raw_best_effort(text: &str) {
+    let _ = write_stdout_raw(text);
+}
+
 /// Formats and prints any serializable value according to `format`.
 ///
 /// - `Text`: renders a clean, human-readable terminal view.
@@ -28,11 +69,7 @@ pub fn print_output<T: Serialize>(
             render_human_for_command(&v, hint)
         }
     };
-    print!("{out}");
-    if !out.ends_with('\n') {
-        println!();
-    }
-    Ok(())
+    write_stdout_safe(&out)
 }
 
 /// Converts a raw YAML/text payload returned by an MCP tool into `Text`, `Yaml`, or `Json`.
@@ -433,17 +470,20 @@ fn render_deps(val: &Value) -> String {
             .iter()
             .map(|e| {
                 let from = e
-                    .get("from")
+                    .get("project")
+                    .or_else(|| e.get("from"))
                     .or_else(|| e.get("source"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let to = e
-                    .get("to")
+                    .get("dependency")
+                    .or_else(|| e.get("to"))
                     .or_else(|| e.get("target"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let kind = e
-                    .get("kind")
+                    .get("dependency_type")
+                    .or_else(|| e.get("kind"))
                     .or_else(|| e.get("relationship"))
                     .and_then(Value::as_str)
                     .unwrap_or("DEPENDS_ON");

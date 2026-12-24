@@ -297,3 +297,62 @@ fn parse_violations_strips_overload_suffixes_on_compact_fn_ty_and_ws_ty_urns() {
     assert_eq!(violations[2].file.as_deref(), Some("src/Calc.cs"));
     assert_eq!(violations[2].symbol.as_deref(), Some("Calc"));
 }
+
+#[test]
+fn parse_violations_interpolates_scope_line_fallback_and_zero_default_depth() {
+    let scope_rows = vec![vec![
+        json!({
+            "id": "fn:src/app.ts:loadAll",
+            "kind": "Function",
+            "properties": { "name": "loadAll", "file_path": "src/app.ts", "start_line": 10 }
+        }),
+        json!({
+            "id": "sc:src/app.ts:14",
+            "kind": "Scope",
+            "properties": { "start_line": 14, "end_line": 22, "loop_depth": 1, "await_count": 2 }
+        }),
+    ]];
+    let v_scope = parse_violations(
+        "SIG-SCOPE-001",
+        &["fn".to_owned(), "s".to_owned()],
+        &scope_rows,
+        Some("Function '{fn.name}' executes {s.await_count} sequential await(s) inside a loop at line {s.line}"),
+        Some("loop@{s.line} (depth={s.loop_depth}, awaits={s.await_count})"),
+    );
+    assert_eq!(v_scope.len(), 1);
+    let scope_msg = v_scope[0].message.as_deref().unwrap_or("");
+    assert!(
+        scope_msg.contains("at line 14"),
+        "expected s.line -> start_line fallback, got: {scope_msg}"
+    );
+    assert_eq!(
+        v_scope[0].target.as_deref(),
+        Some("loop@14 (depth=1, awaits=2)")
+    );
+
+    let loop_rows = vec![vec![
+        json!({
+            "id": "fn:src/app.ts:outer",
+            "kind": "Function",
+            "properties": { "name": "outer", "file_path": "src/app.ts", "start_line": 1 }
+        }),
+        json!({
+            "id": "fn:src/app.ts:inner",
+            "kind": "Function",
+            "properties": { "name": "inner", "file_path": "src/app.ts", "start_line": 20 }
+        }),
+    ]];
+    let v_loop = parse_violations(
+        "SIG-M-R-004",
+        &["caller".to_owned(), "callee".to_owned()],
+        &loop_rows,
+        Some("Call '{caller.name}' -> '{callee.name}' (transitive_loop_depth = {callee.transitive_loop_depth|0})"),
+        None,
+    );
+    assert_eq!(v_loop.len(), 1);
+    let loop_msg = v_loop[0].message.as_deref().unwrap_or("");
+    assert!(
+        loop_msg.contains("transitive_loop_depth = 0"),
+        "expected default 0 fallback, got: {loop_msg}"
+    );
+}

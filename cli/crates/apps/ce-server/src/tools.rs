@@ -561,7 +561,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "projectName": {
                         "type": ["string", "null"],
                         "default": null,
-                        "description": "Target project name required when anomalies is specified."
+                        "description": "Optional project name to scope gate evaluation (or required when anomalies is specified)."
                     },
                     "workspacePath": {
                         "type": ["string", "null"],

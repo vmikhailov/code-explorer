@@ -611,7 +611,13 @@ impl CodeExplorerDispatcher {
         let gate_id = str_arg(args, "gateId");
         let include_tolerated = bool_arg(args, "includeTolerated", false);
         let limit = usize_arg(args, "limit", 50, 1, 500);
+        let offset = usize_arg(args, "offset", 0, 0, 100_000);
+        let project_filter = str_arg(args, "projectFilter")
+            .or_else(|| str_arg(args, "projectName"))
+            .or_else(|| str_arg(args, "project"));
         let file_filter = str_arg(args, "fileFilter");
+        let symbol_filter = str_arg(args, "symbolFilter");
+        let target_filter = str_arg(args, "targetFilter");
 
         if let Some(anomalies_mode) = str_arg(args, "anomalies") {
             let (_, store) = require_store!(self, args);
@@ -668,6 +674,16 @@ impl CodeExplorerDispatcher {
         }
 
         let (paths, store) = require_store!(self, args);
+        let project_scope = project_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| ce_gates::ProjectViolationScope::resolve(&store, p));
+        let violation_filter = ce_gates::ViolationScopeFilter {
+            project: project_scope.as_ref(),
+            file: file_filter,
+            symbol: symbol_filter,
+            target: target_filter,
+        };
 
         if let Some(id) = gate_id {
             let engine = GateExecutionEngine::new(&store, &paths.root);
@@ -676,15 +692,16 @@ impl CodeExplorerDispatcher {
                 Ok(None) => return CallToolResult::error(format!("Gate '{id}' not found.")),
                 Err(e) => return CallToolResult::error(e.to_string()),
             };
-            let res = engine.check_gate(&gate);
-            let summary = format_single_gate_result(&res, include_tolerated, limit, file_filter);
+            let mut res = engine.check_gate(&gate);
+            ce_gates::filter_gate_result(&mut res, &violation_filter);
+            let summary = format_single_gate_result(&res, include_tolerated, offset, limit);
             return format_yaml(&summary);
         }
 
         match GateExecutionEngine::check_all_filtered(&store, &paths.root, &filter) {
-            Ok(report) => {
-                let mut summary =
-                    format_gate_report(&report, include_tolerated, limit, file_filter);
+            Ok(raw_report) => {
+                let report = ce_gates::filter_gate_report(raw_report, &violation_filter);
+                let mut summary = format_gate_report(&report, include_tolerated, offset, limit);
                 if let Some(gb) = str_arg(args, "groupBy") {
                     let grouped =
                         ce_gates::group_report_violations(&report, gb, include_tolerated);
@@ -1146,10 +1163,15 @@ impl CodeExplorerDispatcher {
         let (paths, store) = require_store!(self, args);
         let limit = usize_arg(args, "limit", 10, 1, 50);
         let emit_gates = bool_arg(args, "emitGates", false);
+        let project_filter = str_arg(args, "projectFilter")
+            .or_else(|| str_arg(args, "projectName"))
+            .or_else(|| str_arg(args, "project"))
+            .map(ToOwned::to_owned);
 
         let svc = AnalysisService::new(&store);
         let opts = ce_analysis::xray::XrayOptions {
             limit_per_section: limit,
+            project_filter,
         };
         let report = match svc.run_xray(&opts) {
             Ok(r) => r,
@@ -1337,18 +1359,13 @@ fn format_yaml<T: Serialize>(value: &T) -> CallToolResult {
 fn format_single_gate_result(
     res: &GateCheckResult,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
-    file_filter: Option<&str>,
 ) -> Value {
-    let matches_file = |file: &str| match file_filter {
-        Some(f) => file.to_ascii_lowercase().contains(&f.to_ascii_lowercase()),
-        None => true,
-    };
-
     let new_v: Vec<Value> = res
         .new_violations
         .iter()
-        .filter(|v| matches_file(&v.location()))
+        .skip(offset)
         .take(limit)
         .map(|v| {
             json!({
@@ -1380,7 +1397,7 @@ fn format_single_gate_result(
         let tol_v: Vec<Value> = res
             .tolerated_violations
             .iter()
-            .filter(|v| matches_file(&v.location()))
+            .skip(offset)
             .take(limit)
             .map(|v| {
                 json!({
@@ -1398,13 +1415,13 @@ fn format_single_gate_result(
 fn format_gate_report(
     report: &GateCheckReport,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
-    file_filter: Option<&str>,
 ) -> Value {
     let gates: Vec<Value> = report
         .results
         .iter()
-        .map(|r| format_single_gate_result(r, include_tolerated, limit, file_filter))
+        .map(|r| format_single_gate_result(r, include_tolerated, offset, limit))
         .collect();
     json!({
         "is_success": report.is_success,

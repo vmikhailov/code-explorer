@@ -379,4 +379,114 @@ fn help_groups_cover_all_visible_subcommands_and_option_headings() {
             "`ce gate check --help` missing heading `{heading}`:\n{gate_check_help}"
         );
     }
+    assert!(
+        gate_check_help.contains("--project"),
+        "`ce gate check --help` missing --project:\n{gate_check_help}"
+    );
+}
+
+#[test]
+fn deps_renderer_reads_project_dependency_and_type_fields() {
+    let payload = serde_json::json!({
+        "total_edges": 1,
+        "truncated": false,
+        "edges": [
+            {
+                "project": "plat-lui-portal",
+                "dependency": "plat-lui-core",
+                "dependency_type": "Project"
+            }
+        ]
+    });
+    let rendered = crate::human_fmt::render_human_for_command(&payload, Some("deps"));
+    assert!(rendered.contains("plat-lui-portal"), "missing source column:\n{rendered}");
+    assert!(rendered.contains("plat-lui-core"), "missing target column:\n{rendered}");
+    assert!(rendered.contains("Project"), "missing kind column:\n{rendered}");
+}
+
+#[test]
+fn cli_accepts_project_flag_on_gate_check_and_xray() {
+    let g = Cli::try_parse_from(["ce", "gate", "check", "--project", "plat-lui-portal"])
+        .expect("parse gate check --project");
+    match g.command.unwrap() {
+        Command::Gate { action: Some(act) } => match *act {
+            GateCommand::Check(args) => {
+                assert_eq!(args.project_filter.as_deref(), Some("plat-lui-portal"))
+            }
+            other => panic!("unexpected gate subcommand: {other:?}"),
+        },
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let x = Cli::try_parse_from(["ce", "xray", "--project", "plat-lui-portal"])
+        .expect("parse xray --project");
+    match x.command.unwrap() {
+        Command::Xray(args) => assert_eq!(args.project.as_deref(), Some("plat-lui-portal")),
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
+fn gate_violation_filter_recomputes_gate_status_and_report_counts() {
+    let gate = ce_gates::SemanticGate {
+        id: "SIG-TEST-001".to_owned(),
+        category: ce_gates::GateCategory::Architectural,
+        platform: "agnostic".to_owned(),
+        scope: ce_gates::InvariantScope::Method,
+        dimension: ce_gates::InvariantDimension::Rules,
+        name: "Test Gate".to_owned(),
+        severity: ce_gates::GateSeverity::Error,
+        description: None,
+        remediation: None,
+        message: None,
+        target: None,
+        thresholds: None,
+        query: "MATCH (n) RETURN n".to_owned(),
+        ratchet: ce_gates::GateRatchetSettings::default(),
+        parameters: std::collections::BTreeMap::new(),
+        source: "Test".to_owned(),
+    };
+    let v_other = ce_gates::GateViolation {
+        gate_id: gate.id.clone(),
+        file: Some("other-proj/src/a.ts".to_owned()),
+        line: 1,
+        column: 1,
+        symbol: Some("foo".to_owned()),
+        target: None,
+        message: Some("msg".to_owned()),
+        node_id: None,
+        target_node_id: None,
+        fingerprint: "fp1".to_owned(),
+    };
+    let res = ce_gates::GateCheckResult {
+        gate,
+        status: ce_gates::GateCheckStatus::FailedNew,
+        violations: vec![v_other.clone()],
+        new_violations: vec![v_other],
+        tolerated_violations: Vec::new(),
+        baseline_count: 0,
+        duration_ms: 5,
+        error_message: None,
+    };
+    let filter = ce_gates::ViolationScopeFilter {
+        file: Some("plat-lui-portal/"),
+        ..Default::default()
+    };
+    let mut scoped = res.clone();
+    ce_gates::filter_gate_result(&mut scoped, &filter);
+    assert_eq!(scoped.status, ce_gates::GateCheckStatus::Passed);
+    assert!(scoped.new_violations.is_empty());
+    let report = ce_gates::GateCheckReport::from_results(
+        vec![scoped],
+        std::time::Duration::from_millis(5),
+    );
+    assert!(report.is_success);
+    assert_eq!(report.failed_count, 0);
+    assert_eq!(report.new_violations_count, 0);
+
+    // Pagination offset beyond violation count must NOT alter gate status or violation counts.
+    let paged = crate::summarize_gate_result(&res, false, 50, 10, false);
+    assert_eq!(paged["status"], "FAIL");
+    assert_eq!(paged["new_violations_count"], 1);
+    assert_eq!(paged["new_violations"].as_array().map(Vec::len), Some(0));
 }

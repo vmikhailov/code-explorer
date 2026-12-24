@@ -175,14 +175,16 @@ pub fn detect_structural_clones_and_missing_checks(
         }
     }
 
-    // 1. Exact Structural Clone buckets: `(wl_hash, scope_count, param_count, cyclomatic, cognitive)`
+    // 1. Exact Structural Clone buckets: `(lang, wl_hash, scope_count, param_count, cyclomatic, cognitive)`
     //    for non-trivial functions (`loc >= 22`, `cognitive >= 10`, `scopes >= 4`).
-    type ExactKey = (u64, usize, u16, u16, u16);
-    // 2. Peer-check cohorts: `(wl_hash, scope_count, param_count)` (`cognitive >= 5`, `scopes >= 3`).
-    type CohortKey = (u64, usize, u16);
+    //    Partitioned by canonical language so TS, JS mocks, and C#/Java/Python are never cross-compared.
+    type ExactKey<'a> = (&'a str, u64, usize, u16, u16, u16);
+    // 2. Peer-check cohorts: `(lang, project_scope, wl_hash, scope_count, param_count)` (`cognitive >= 5`, `scopes >= 3`).
+    //    Partitioned by language + project/coarse stratum so peer checks only compare genuine peers.
+    type CohortKey<'a> = (&'a str, &'a str, u64, usize, u16);
 
-    let mut exact_buckets: FxHashMap<ExactKey, Vec<u32>> = FxHashMap::default();
-    let mut cohort_buckets: FxHashMap<CohortKey, Vec<u32>> = FxHashMap::default();
+    let mut exact_buckets: FxHashMap<ExactKey<'_>, Vec<u32>> = FxHashMap::default();
+    let mut cohort_buckets: FxHashMap<CohortKey<'_>, Vec<u32>> = FxHashMap::default();
 
     for (&fn_idx, sc_list) in &scopes_of_fn {
         let sc_cnt = sc_list.len();
@@ -197,22 +199,39 @@ pub fn detect_structural_clones_and_missing_checks(
         if wl == 0 {
             continue;
         }
+        let Some(fi) = fn_row.file_idx else {
+            continue;
+        };
+        let file = &snap.files[fi as usize];
+        let lang = file_language_key(file);
+        let proj_scope = if !file.project_name.is_empty() {
+            file.project_name.as_str()
+        } else {
+            strata.coarse_of_file[fi as usize].as_str()
+        };
 
         cohort_buckets
-            .entry((wl, sc_cnt, fn_row.param_count))
+            .entry((lang, proj_scope, wl, sc_cnt, fn_row.param_count))
             .or_default()
             .push(fn_idx);
 
         if sc_cnt >= 4 && fn_row.cognitive >= 10 && fn_row.loc >= 22 {
             exact_buckets
-                .entry((wl, sc_cnt, fn_row.param_count, fn_row.cyclomatic, fn_row.cognitive))
+                .entry((
+                    lang,
+                    wl,
+                    sc_cnt,
+                    fn_row.param_count,
+                    fn_row.cyclomatic,
+                    fn_row.cognitive,
+                ))
                 .or_default()
                 .push(fn_idx);
         }
     }
 
     let mut clone_groups = Vec::new();
-    for ((wl, sc_cnt, params, cyc, cog), mut members) in exact_buckets {
+    for ((_lang, wl, sc_cnt, params, cyc, cog), mut members) in exact_buckets {
         if members.len() < 2 {
             continue;
         }
@@ -390,4 +409,14 @@ pub fn detect_structural_clones_and_missing_checks(
     missing_checks.truncate(limit);
 
     (clone_groups, missing_checks)
+}
+
+fn file_language_key(file: &ce_storage::XrayFileRow) -> &str {
+    if !file.language.is_empty() {
+        return file.language.as_str();
+    }
+    file.path
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or("")
 }

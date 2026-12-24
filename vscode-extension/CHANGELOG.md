@@ -5,6 +5,31 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.7] - 2026-12-24
+
+### Added
+- **Cross-Command `--project` Scoping (`ce-gates`, `ce-cli`, `ce-server`, `ce-analysis`)**:
+  - Added `--project <name>` to `ce gate check`, `ce gate details`, and `ce xray`, as well as MCP `check_semantic_gates` (`projectName` / `projectFilter`) and `run_architecture_xray` (`projectFilter`).
+  - Introduced `ce_gates::ProjectViolationScope` and `ce_gates::ViolationScopeFilter` (`filter_gate_result` / `filter_gate_report`) so project/file/symbol/target filters accurately recompute per-gate statuses and aggregate `failed` / `new_violations` counts, while keeping `--offset` / `--limit` pagination strictly at display/serialization time.
+  - Projected `XrayGraphSnapshot` (`filter_xray_snapshot_by_project`) cleanly onto the selected project, densely remapping `tables`, `external_services`, `table_accesses`, `external_calls`, and projected node/edge totals.
+
+### Fixed
+- **CLI Output, Discovery & Piping (`ce-cli`)**:
+  - Fixed `ce dependencies --project <name>` rendering empty `SOURCE` and `TARGET` columns by reading canonical `project`, `dependency`, and `dependency_type` fields in `human_fmt.rs`.
+  - Fixed `ce export` failing with an MCP standby error when invoked without `-d .` by auto-resolving `.ce/graph.db` via `resolve_workspace`.
+  - Fixed `ce taxonomy` displaying an empty `CONNECTIONS` column by loading full typed relationship signatures from `GraphStore::get_taxonomy()`.
+  - Eliminated `BrokenPipe` panics when piping `ce` output (e.g., `| head` or `| Select-Object -First N`) by routing all CLI stdout writers through typed `io::ErrorKind::BrokenPipe` handling.
+- **Diagram Scoping, Performance & Cluster Naming (`ce-analysis`, `ce-storage`)**:
+  - Scoped `Databases` and `ExternalServices` in `ce map --view c3` and `ce export -t architecture --project <name>` strictly to entities referenced by the filtered project, and suppressed unresolved `{...}` external placeholders.
+  - Replaced the unscoped 4-hop full-workspace join in `ce map --view project-map` with an indexed two-step query (`GraphStore::query_scoped_type_edges`), cutting `project-map` latency from >30s hangs to tens of milliseconds.
+  - Upgraded `ce export -t bounded-contexts` cluster naming (`synthesize_cluster_label`) to workspace-wide TF-IDF with ubiquitous prefix suppression (`>= 45%` document frequency) so sibling clusters receive distinct, meaningful labels instead of colliding on shared prefixes.
+- **SIG Placeholders & Detector Precision (`ce-gates`, `ce-indexing`, `ce-semantics`, `ce-analysis`)**:
+  - Fixed unresolved `{s.line}` and `{callee.transitive_loop_depth}` placeholders in `SIG-SCOPE-001` and `SIG-M-R-004` via `start_line` template fallback and default formatting (`{callee.transitive_loop_depth|0}`).
+  - Eliminated `SIG-12F-003` (Hardcoded Secrets) false positives on `null` / `false` literals, `process.env.*` / `os.environ` / `import.meta.env.*` expressions, and unquoted member expressions at extraction and propagation time (`extract.rs`, `arg_propagation.rs`, polyglot `[env_access_prefixes]` lexicon).
+  - Fixed `ExternalService` false positives like `http://{input}` from `startsWith('http://')` by stripping `scheme://` before checking concrete path segments in `late_binding.rs`.
+  - Distinguished client-side browser storage (`BrowserStorage` via `[browser_storage_packages]` such as Dexie/IndexedDB/localForage when no server DB driver is present) from server `Database` nodes in `databases.rs`.
+  - Partitioned `ce xray` structural clone and missing-peer-check cohorts by `(language, project_scope)` using persisted `File.language` so functions from unrelated languages and projects are never cross-compared.
+
 ## [2.5.6] - 2026-12-22
 
 ### Fixed

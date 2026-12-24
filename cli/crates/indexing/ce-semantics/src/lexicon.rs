@@ -353,6 +353,8 @@ pub(crate) struct BridgeRoleLexicon {
     pub entrypoint_roles: &'static [PatternRule],
     pub placeholder_project_names: FxHashSet<&'static str>,
     pub generic_project_folders: FxHashSet<&'static str>,
+    pub browser_storage_packages: FxHashSet<&'static str>,
+    pub env_access_prefixes: &'static [&'static str],
 }
 
 impl BridgeRoleLexicon {
@@ -363,6 +365,8 @@ impl BridgeRoleLexicon {
             entrypoint_roles: pattern_rules(s, "entrypoint_roles"),
             placeholder_project_names: words_set(s, "placeholder_project_names"),
             generic_project_folders: words_set(s, "generic_project_folders"),
+            browser_storage_packages: words_set(s, "browser_storage_packages"),
+            env_access_prefixes: words_list(s, "env_access_prefixes"),
         }
     }
 }

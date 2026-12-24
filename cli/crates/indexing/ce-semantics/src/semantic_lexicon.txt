@@ -827,6 +827,12 @@ Makefile GNUmakefile CMakeLists.txt gulpfile.js Gruntfile.js Rakefile Justfile j
 [non_value_ident_keywords]
 undefined null none nil true false
 
+[browser_storage_packages]
+dexie idb idb-keyval localforage pouchdb rxdb sql.js wa-sqlite
+
+[env_access_prefixes]
+process.env. import.meta.env. env. os.environ os.getenv environment.getenvironmentvariable std::env::var system.getenv
+
 [http_client_callees]
 fetch request requestwithretry send execute gethttpclient create
 

@@ -11,6 +11,7 @@ fn mk_file(nid: i64, path: &str, loc: u32) -> XrayFileRow {
         nid,
         path: path.to_owned(),
         project_name: "app".to_owned(),
+        language: String::new(),
         loc,
         is_test: false,
         is_generated: false,

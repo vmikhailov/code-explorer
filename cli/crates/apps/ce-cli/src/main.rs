@@ -67,7 +67,7 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(msg) => {
-            eprintln!("error: {msg}");
+            let _ = writeln!(io::stderr(), "error: {msg}");
             ExitCode::FAILURE
         }
     }
@@ -75,14 +75,14 @@ fn main() -> ExitCode {
 
 fn print_subcommand_help(name: Option<&str>) -> Result<ExitCode, String> {
     let mut cmd = Cli::build_command();
-    if let Some(sub_name) = name
+    let rendered = if let Some(sub_name) = name
         && let Some(sub) = cmd.find_subcommand_mut(sub_name)
     {
-        sub.print_help().map_err(|e| e.to_string())?;
+        sub.render_help().to_string()
     } else {
-        cmd.print_help().map_err(|e| e.to_string())?;
-    }
-    println!();
+        cmd.render_help().to_string()
+    };
+    human_fmt::write_stdout_safe(&rendered)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -110,14 +110,14 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
                 let res = ce_server::handlers_extended::list_saved_queries(&paths);
                 for ce_server::ContentBlock::Text { text } in res.content {
-                    println!("{text}");
+                    human_fmt::write_stdout_safe(&text)?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             if let Some(show_name) = show.as_deref() {
                 let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
                 let src = ce_server::handlers_extended::load_saved_query(&paths, show_name)?;
-                println!("{src}");
+                human_fmt::write_stdout_safe(&src)?;
                 return Ok(ExitCode::SUCCESS);
             }
             let q = if let Some(saved) = name.as_deref() {
@@ -153,10 +153,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 let res = ce_server::ToolDispatcher::call_tool(&disp, "get_taxonomy", &Value::Object(args));
                 for ce_server::ContentBlock::Text { text } in res.content {
                     let rendered = human_fmt::format_mcp_payload(&text, "taxonomy", format);
-                    print!("{rendered}");
-                    if !rendered.ends_with('\n') {
-                        println!();
-                    }
+                    human_fmt::write_stdout_safe(&rendered)?;
                 }
                 Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
             } else {
@@ -659,6 +656,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Xray(x_args) => {
             let cli::XrayArgs {
                 path,
+                project,
                 limit,
                 format,
                 emit_gates,
@@ -669,6 +667,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 path.as_deref(),
                 dir.as_deref(),
                 db.as_deref(),
+                project.as_deref(),
                 limit,
                 format,
                 emit_gates,
@@ -752,7 +751,7 @@ fn print_evidence_output<T: Serialize>(
             print_formatted(value, OutputFormat::Yaml)?;
         }
         _ => {
-            print!("{}", text_fn());
+            human_fmt::write_stdout_raw(&text_fn())?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -802,18 +801,23 @@ fn cmd_query(
     };
     match format {
         QueryOutputFormat::Text => {
-            print!("{}", human_fmt::render_query_table(&res.columns, row_slice));
+            human_fmt::write_stdout_raw(&human_fmt::render_query_table(&res.columns, row_slice))?;
         }
         QueryOutputFormat::Csv | QueryOutputFormat::Tsv => {
             let sep = if format == QueryOutputFormat::Csv { ',' } else { '\t' };
-            println!("{}", res.columns.join(&sep.to_string()));
+            let sep_str = sep.to_string();
+            let mut buf = String::new();
+            buf.push_str(&res.columns.join(&sep_str));
+            buf.push('\n');
             for row in row_slice {
                 let cells: Vec<String> = row
                     .iter()
                     .map(|v| match v {
                         Value::Null => String::new(),
                         Value::String(s) => {
-                            if format == QueryOutputFormat::Csv && (s.contains(',') || s.contains('"') || s.contains('\n')) {
+                            if format == QueryOutputFormat::Csv
+                                && (s.contains(',') || s.contains('"') || s.contains('\n'))
+                            {
                                 format!("\"{}\"", s.replace('"', "\"\""))
                             } else {
                                 s.clone()
@@ -822,8 +826,10 @@ fn cmd_query(
                         other => other.to_string(),
                     })
                     .collect();
-                println!("{}", cells.join(&sep.to_string()));
+                buf.push_str(&cells.join(&sep_str));
+                buf.push('\n');
             }
+            human_fmt::write_stdout_raw(&buf)?;
         }
         QueryOutputFormat::Yaml | QueryOutputFormat::Json => {
             let rows: Vec<Map<String, Value>> = row_slice
@@ -853,7 +859,7 @@ fn cmd_taxonomy(
     format: OutputFormat,
 ) -> Result<ExitCode, String> {
     let (_, store) = open_store(db, dir)?;
-    let tax = store.get_taxonomy_summary().map_err(|e| e.to_string())?;
+    let tax = store.get_taxonomy().map_err(|e| e.to_string())?;
     let payload = ce_server::taxonomy_meta::build_taxonomy_payload(&tax);
     human_fmt::print_output(&payload, format, Some("taxonomy"))?;
     Ok(ExitCode::SUCCESS)
@@ -892,10 +898,7 @@ fn cmd_map(
             );
             let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
             for ce_server::ContentBlock::Text { text } in res.content {
-                print!("{text}");
-                if !text.ends_with('\n') {
-                    println!();
-                }
+                human_fmt::write_stdout_safe(&text)?;
             }
             Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
@@ -913,10 +916,7 @@ fn cmd_map(
                 } else {
                     let out = format_report(&report, to_analysis_format(out_fmt))
                         .map_err(|e| e.to_string())?;
-                    print!("{out}");
-                    if !out.ends_with('\n') {
-                        println!();
-                    }
+                    human_fmt::write_stdout_safe(&out)?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -935,10 +935,7 @@ fn cmd_map(
             let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
             for ce_server::ContentBlock::Text { text } in res.content {
                 let rendered = human_fmt::format_mcp_payload(&text, "map", out_fmt);
-                print!("{rendered}");
-                if !rendered.ends_with('\n') {
-                    println!();
-                }
+                human_fmt::write_stdout_safe(&rendered)?;
             }
             Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
@@ -979,10 +976,7 @@ fn cmd_deps(
         human_fmt::print_output(&report, OutputFormat::Text, Some("deps"))?;
     } else {
         let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
-        print!("{out}");
-        if !out.ends_with('\n') {
-            println!();
-        }
+        human_fmt::write_stdout_safe(&out)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1007,10 +1001,7 @@ fn cmd_find(
         human_fmt::print_output(&report, OutputFormat::Text, Some("find"))?;
     } else {
         let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
-        print!("{out}");
-        if !out.ends_with('\n') {
-            println!();
-        }
+        human_fmt::write_stdout_safe(&out)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1031,6 +1022,7 @@ fn run_gate_check_args(g_args: cli::GateCheckArgs, details_mode: bool) -> Result
         include_tolerated,
         limit,
         offset,
+        project_filter,
         file_filter,
         symbol_filter,
         target_filter,
@@ -1055,6 +1047,7 @@ fn run_gate_check_args(g_args: cli::GateCheckArgs, details_mode: bool) -> Result
         include_tolerated,
         limit,
         offset,
+        project_filter.as_deref(),
         file_filter.as_deref(),
         symbol_filter.as_deref(),
         target_filter.as_deref(),
@@ -1083,6 +1076,7 @@ fn cmd_gate_check(
     include_tolerated: bool,
     limit: usize,
     offset: usize,
+    project_filter: Option<&str>,
     file_filter: Option<&str>,
     symbol_filter: Option<&str>,
     target_filter: Option<&str>,
@@ -1120,39 +1114,15 @@ fn cmd_gate_check(
     }
     let (paths, store) = open_store(db, effective_ws)?;
     let gate_root = effective_ws.unwrap_or(&paths.root);
-
-    let matches_violation = |v: &ce_gates::GateViolation| -> bool {
-        if let Some(ff) = file_filter
-            && !v
-                .file
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .contains(&ff.to_ascii_lowercase())
-        {
-            return false;
-        }
-        if let Some(sf) = symbol_filter
-            && !v
-                .symbol
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .contains(&sf.to_ascii_lowercase())
-        {
-            return false;
-        }
-        if let Some(tf) = target_filter
-            && !v
-                .target
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .contains(&tf.to_ascii_lowercase())
-        {
-            return false;
-        }
-        true
+    let project_scope = project_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| ce_gates::ProjectViolationScope::resolve(&store, p));
+    let violation_filter = ce_gates::ViolationScopeFilter {
+        project: project_scope.as_ref(),
+        file: file_filter,
+        symbol: symbol_filter,
+        target: target_filter,
     };
 
     if let Some(id) = gate_id {
@@ -1163,27 +1133,19 @@ fn cmd_gate_check(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Gate '{id}' not found."))?;
         let mut res = engine.check_gate(&gate);
-        if file_filter.is_some() || symbol_filter.is_some() || target_filter.is_some() || offset > 0 {
-            res.new_violations = res
-                .new_violations
-                .into_iter()
-                .filter(&matches_violation)
-                .skip(offset)
-                .collect();
-            res.tolerated_violations = res
-                .tolerated_violations
-                .into_iter()
-                .filter(&matches_violation)
-                .skip(offset)
-                .collect();
-        }
+        ce_gates::filter_gate_result(&mut res, &violation_filter);
         let duration = std::time::Duration::from_millis(res.duration_ms);
         let single_report = ce_gates::GateCheckReport::from_results(vec![res], duration);
         let res_ref = &single_report.results[0];
         match format {
             GateOutputFormat::Table => {
                 if details_mode {
-                    commands_extended::print_single_gate_details(res_ref, include_tolerated, limit);
+                    commands_extended::print_single_gate_details(
+                        res_ref,
+                        include_tolerated,
+                        offset,
+                        limit,
+                    );
                 } else {
                     commands_extended::print_single_gate_summary(res_ref);
                 }
@@ -1198,11 +1160,13 @@ fn cmd_gate_check(
                 commands_extended::print_gate_report_sarif(&single_report)?;
             }
             GateOutputFormat::Json => {
-                let payload = summarize_gate_result(res_ref, include_tolerated, limit, details_mode);
+                let payload =
+                    summarize_gate_result(res_ref, include_tolerated, offset, limit, details_mode);
                 print_formatted(&payload, OutputFormat::Json)?;
             }
             GateOutputFormat::Yaml => {
-                let payload = summarize_gate_result(res_ref, include_tolerated, limit, details_mode);
+                let payload =
+                    summarize_gate_result(res_ref, include_tolerated, offset, limit, details_mode);
                 print_formatted(&payload, OutputFormat::Yaml)?;
             }
         }
@@ -1212,10 +1176,11 @@ fn cmd_gate_check(
                 gb,
                 include_tolerated || strict,
             );
-            println!("\nGrouped violations by '{gb}':");
+            let mut buf = format!("\nGrouped violations by '{gb}':\n");
             for (k, cnt) in &grouped {
-                println!("  {cnt:>5}  {k}");
+                buf.push_str(&format!("  {cnt:>5}  {k}\n"));
             }
+            human_fmt::write_stdout_raw(&buf)?;
         }
         let failed_policy = !single_report.is_success
             || (strict
@@ -1236,27 +1201,19 @@ fn cmd_gate_check(
         category: category.map(GateCategory::from_lenient),
         platform: platform.map(ToOwned::to_owned),
     };
-    let mut report = GateExecutionEngine::check_all_filtered(&store, gate_root, &filter)
+    let raw_report = GateExecutionEngine::check_all_filtered(&store, gate_root, &filter)
         .map_err(|e| e.to_string())?;
-    if file_filter.is_some() || symbol_filter.is_some() || target_filter.is_some() || offset > 0 {
-        for r in &mut report.results {
-            r.new_violations = std::mem::take(&mut r.new_violations)
-                .into_iter()
-                .filter(&matches_violation)
-                .skip(offset)
-                .collect();
-            r.tolerated_violations = std::mem::take(&mut r.tolerated_violations)
-                .into_iter()
-                .filter(&matches_violation)
-                .skip(offset)
-                .collect();
-        }
-    }
+    let report = ce_gates::filter_gate_report(raw_report, &violation_filter);
 
     match format {
         GateOutputFormat::Table => {
             if details_mode {
-                commands_extended::print_gate_report_details(&report, include_tolerated, limit);
+                commands_extended::print_gate_report_details(
+                    &report,
+                    include_tolerated,
+                    offset,
+                    limit,
+                );
             } else {
                 commands_extended::print_gate_report_table(&report);
             }
@@ -1268,7 +1225,7 @@ fn cmd_gate_check(
             let gates: Vec<Value> = report
                 .results
                 .iter()
-                .map(|r| summarize_gate_result(r, include_tolerated, limit, details_mode))
+                .map(|r| summarize_gate_result(r, include_tolerated, offset, limit, details_mode))
                 .collect();
             let payload = json!({
                 "is_success": report.is_success,
@@ -1293,10 +1250,11 @@ fn cmd_gate_check(
     if let Some(gb) = group_by {
         let grouped =
             ce_gates::group_report_violations(&report, gb, include_tolerated || strict);
-        println!("\nGrouped violations by '{gb}':");
+        let mut buf = format!("\nGrouped violations by '{gb}':\n");
         for (k, cnt) in &grouped {
-            println!("  {cnt:>5}  {k}");
+            buf.push_str(&format!("  {cnt:>5}  {k}\n"));
         }
+        human_fmt::write_stdout_raw(&buf)?;
     }
 
     let failed_policy = !report.is_success
@@ -1314,6 +1272,7 @@ fn cmd_gate_check(
 fn summarize_gate_result(
     res: &ce_gates::GateCheckResult,
     include_tolerated: bool,
+    offset: usize,
     limit: usize,
     details_mode: bool,
 ) -> Value {
@@ -1341,6 +1300,7 @@ fn summarize_gate_result(
         obj["new_violations"] = Value::Array(
             res.new_violations
                 .iter()
+                .skip(offset)
                 .take(limit)
                 .map(|v| {
                     json!({
@@ -1357,6 +1317,7 @@ fn summarize_gate_result(
         obj["tolerated_violations"] = Value::Array(
             res.tolerated_violations
                 .iter()
+                .skip(offset)
                 .take(limit)
                 .map(|v| {
                     json!({

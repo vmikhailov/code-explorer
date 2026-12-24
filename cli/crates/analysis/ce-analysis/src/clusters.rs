@@ -260,9 +260,17 @@ impl<'a> AnalysisService<'a> {
                 .cmp(&a.len())
                 .then_with(|| units[a[0]].name.cmp(&units[b[0]].name))
         });
+        let workspace_df = build_workspace_token_df(&units);
+        let mut used_labels: FxHashSet<String> = FxHashSet::default();
         for mut members in raw_clusters {
             members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
-            let label = synthesize_cluster_label(&members, &units);
+            let label = synthesize_cluster_label(
+                &members,
+                &units,
+                &workspace_df,
+                &used_labels,
+            );
+            used_labels.insert(label.to_ascii_lowercase());
             let cid = ensure_unique_slug(&label, &mut used_ids);
             for &m in &members {
                 unit_to_cluster.insert(m, cid.clone());
@@ -852,27 +860,94 @@ fn build_cluster_dto(
     }
 }
 
-fn synthesize_cluster_label(member_indices: &[usize], units: &[ClusterUnitDto]) -> String {
-    let mut token_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for &idx in member_indices {
-        let mut seen_in_unit: BTreeSet<String> = BTreeSet::new();
-        for part in units[idx]
-            .name
-            .split(['-', '_', '.', '/'])
-            .chain(units[idx].path.split('/'))
+fn unit_label_tokens(u: &ClusterUnitDto) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    for part in u
+        .name
+        .split(['-', '_', '.', '/'])
+        .chain(u.path.split('/'))
+    {
+        let clean = part.trim().to_ascii_lowercase();
+        if clean.len() >= 3
+            && !clean.chars().all(|c| c.is_ascii_digit())
+            && !is_generic_cluster_token(&clean)
         {
-            let clean = part.trim().to_ascii_lowercase();
-            if clean.len() >= 3 && !is_generic_cluster_token(&clean) && seen_in_unit.insert(clean.clone())
-            {
-                *token_counts.entry(clean).or_insert(0) += 1;
-            }
+            seen.insert(clean);
         }
     }
-    token_counts
+    seen
+}
+
+fn build_workspace_token_df(units: &[ClusterUnitDto]) -> FxHashMap<String, usize> {
+    let mut df: FxHashMap<String, usize> = FxHashMap::default();
+    for u in units {
+        for tok in unit_label_tokens(u) {
+            *df.entry(tok).or_insert(0) += 1;
+        }
+    }
+    df
+}
+
+fn synthesize_cluster_label(
+    member_indices: &[usize],
+    units: &[ClusterUnitDto],
+    workspace_df: &FxHashMap<String, usize>,
+    used_labels: &FxHashSet<String>,
+) -> String {
+    let total_units = units.len().max(1) as f64;
+    let member_count = member_indices.len().max(1);
+    let mut token_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for &idx in member_indices {
+        for tok in unit_label_tokens(&units[idx]) {
+            *token_counts.entry(tok).or_insert(0) += 1;
+        }
+    }
+
+    // Score tokens by TF-IDF, suppressing workspace-ubiquitous prefixes (appearing in >= 45%
+    // of all units when the workspace has >= 4 units) so clusters never collapse to `plat`, `plat`, `plat`.
+    let mut scored: Vec<(String, f64, usize)> = token_counts
         .into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-        .map(|(tok, _)| tok)
-        .unwrap_or_else(|| units[member_indices[0]].name.clone())
+        .filter_map(|(tok, tf)| {
+            let df = workspace_df.get(&tok).copied().unwrap_or(tf).max(1);
+            let is_ubiquitous = units.len() >= 4 && (df as f64 / total_units) >= 0.45 && df > member_count;
+            if is_ubiquitous {
+                return None;
+            }
+            let idf = (1.0 + total_units / (df as f64)).ln();
+            let score = (tf as f64) * idf;
+            Some((tok, score, tf))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    if let Some((first, first_score, _)) = scored.first() {
+        // Combine top-2 distinctive tokens when the second token is meaningful or needed for uniqueness.
+        if let Some((second, second_score, _)) = scored.get(1)
+            && (*second_score >= *first_score * 0.6 || used_labels.contains(first.as_str()))
+        {
+            let combined = format!("{first}-{second}");
+            if !used_labels.contains(&combined) {
+                return combined;
+            }
+        }
+        if !used_labels.contains(first.as_str()) {
+            return first.clone();
+        }
+        for (other, _, _) in scored.iter().skip(1) {
+            let cand = format!("{first}-{other}");
+            if !used_labels.contains(&cand) {
+                return cand;
+            }
+        }
+        return first.clone();
+    }
+
+    units[member_indices[0]].name.clone()
 }
 
 const GENERIC_DIR_TOKENS: &[&str] = &[
@@ -1077,4 +1152,51 @@ fn round2(v: f64) -> f64 {
 fn round3(v: f64) -> f64 {
     let r = (v * 1000.0).round() / 1000.0;
     if r == 0.0 { 0.0 } else { r }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    fn unit(name: &str) -> ClusterUnitDto {
+        ClusterUnitDto {
+            id: format!("proj:{name}"),
+            name: name.to_owned(),
+            path: format!("packages/{name}"),
+            language: "typescript".to_owned(),
+            is_library: false,
+        }
+    }
+
+    #[test]
+    fn tfidf_cluster_labels_suppress_ubiquitous_workspace_prefix() {
+        let units = vec![
+            unit("plat-lui-portal-shell"),
+            unit("plat-lui-portal-nav"),
+            unit("plat-lui-portal-auth"),
+            unit("plat-lui-dashboard-grid"),
+            unit("plat-lui-dashboard-cards"),
+            unit("plat-lui-dashboard-widgets"),
+            unit("plat-lui-billing-invoice"),
+            unit("plat-lui-billing-ledger"),
+            unit("plat-lui-billing-payouts"),
+        ];
+        let df = build_workspace_token_df(&units);
+        let mut used = FxHashSet::default();
+        let l1 = synthesize_cluster_label(&[0, 1, 2], &units, &df, &used);
+        used.insert(l1.to_ascii_lowercase());
+        let l2 = synthesize_cluster_label(&[3, 4, 5], &units, &df, &used);
+        used.insert(l2.to_ascii_lowercase());
+        let l3 = synthesize_cluster_label(&[6, 7, 8], &units, &df, &used);
+
+        assert_ne!(l1, "plat");
+        assert_ne!(l2, "plat");
+        assert_ne!(l3, "plat");
+        assert!(l1.contains("portal"), "expected portal in '{l1}'");
+        assert!(l2.contains("dashboard"), "expected dashboard in '{l2}'");
+        assert!(l3.contains("billing"), "expected billing in '{l3}'");
+        assert_ne!(l1, l2);
+        assert_ne!(l2, l3);
+        assert_ne!(l1, l3);
+    }
 }

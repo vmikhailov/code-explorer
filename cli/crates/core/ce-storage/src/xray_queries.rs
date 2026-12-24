@@ -17,6 +17,7 @@ pub struct XrayFileRow {
     pub nid: i64,
     pub path: String,
     pub project_name: String,
+    pub language: String,
     pub loc: u32,
     pub is_test: bool,
     pub is_generated: bool,
@@ -149,6 +150,7 @@ impl GraphStore {
             let sql = format!(
                 "SELECT nid, COALESCE(path, file_path, ''), \
                         COALESCE(json_extract(properties, '$.project_name'), ''), \
+                        COALESCE(json_extract(properties, '$.language'), ''), \
                         COALESCE(json_extract(properties, '$.loc'), 0), \
                         COALESCE(json_extract(properties, '$.is_test'), 0), \
                         COALESCE(json_extract(properties, '$.is_generated'), 0) \
@@ -165,9 +167,10 @@ impl GraphStore {
                     continue;
                 }
                 let project_name: String = row.get(2)?;
-                let loc = row.get::<_, i64>(3).unwrap_or(0).max(0) as u32;
-                let is_test = row.get::<_, i64>(4).unwrap_or(0) != 0;
-                let is_generated = row.get::<_, i64>(5).unwrap_or(0) != 0;
+                let language: String = row.get(3)?;
+                let loc = row.get::<_, i64>(4).unwrap_or(0).max(0) as u32;
+                let is_test = row.get::<_, i64>(5).unwrap_or(0) != 0;
+                let is_generated = row.get::<_, i64>(6).unwrap_or(0) != 0;
                 let idx = snap.files.len() as u32;
                 file_nid_to_idx.insert(nid, idx);
                 file_path_to_idx.insert(path.clone(), idx);
@@ -175,6 +178,7 @@ impl GraphStore {
                     nid,
                     path,
                     project_name,
+                    language,
                     loc,
                     is_test,
                     is_generated,

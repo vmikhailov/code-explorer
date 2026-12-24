@@ -2631,6 +2631,54 @@ pub fn is_infra_service_ecosystem(ecosystem: &str) -> bool {
     )
 }
 
+/// Returns `true` when `package` is a client-side browser storage library (IndexedDB / WebSQL)
+/// rather than a server-side relational or NoSQL database driver.
+pub fn is_browser_storage_package(package: &str) -> bool {
+    crate::lexicon::bridge_role()
+        .browser_storage_packages
+        .contains(package.trim().to_ascii_lowercase().as_str())
+}
+
+/// Extracts an environment variable key from a polyglot env-access expression
+/// (e.g. `process.env.API_KEY || null`, `os.getenv("SECRET")`, `Environment.GetEnvironmentVariable("KEY")`).
+pub fn extract_env_access_key(expr: &str) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for &prefix in crate::lexicon::bridge_role().env_access_prefixes {
+        let Some(pos) = lower.find(prefix) else {
+            continue;
+        };
+        let before_ok = pos == 0
+            || (!lower.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                && lower.as_bytes()[pos - 1] != b'_');
+        if !before_ok {
+            continue;
+        }
+        let after = trimmed[pos + prefix.len()..].trim_start();
+        let after = after
+            .strip_prefix('(')
+            .or_else(|| after.strip_prefix('['))
+            .unwrap_or(after)
+            .trim_start();
+        let after = after
+            .strip_prefix('"')
+            .or_else(|| after.strip_prefix('\''))
+            .unwrap_or(after);
+        let key = after
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !key.is_empty() {
+            return Some(key.to_owned());
+        }
+    }
+    None
+}
+
 /// Returns `true` for ecosystems where a package/crate without an executable entrypoint
 /// must be classified strictly as `Library` rather than inferred as a runnable workload.
 pub fn requires_exec_entrypoint_for_workload(ecosystem: &str) -> bool {

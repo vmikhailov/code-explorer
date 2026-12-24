@@ -303,7 +303,9 @@ impl GraphPass for DatabasesPass {
                 }
                 continue;
             }
-            if !projects_with_table_activity.contains(&pidx) {
+            if !projects_with_table_activity.contains(&pidx)
+                || is_browser_storage_only_project(ctx.graph, pidx)
+            {
                 continue;
             }
             let proj_name = ctx.graph.node(pidx).name.clone();
@@ -935,6 +937,25 @@ fn collect_dependency_concrete_dbs(
     }
     result.sort_by_key(|n| n.0);
     result
+}
+
+fn is_browser_storage_only_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
+    let mut has_browser_storage = false;
+    let mut has_server_db_pkg = false;
+    for e in graph.out_edges(pidx) {
+        if e.kind != RelationshipKind::DependsOn || !graph.is_alive(e.to) {
+            continue;
+        }
+        if graph.node(e.to).kind() == NodeKind::Package {
+            let raw_pkg = graph.node(e.to).name.trim();
+            if ce_semantics::typed_bridge::is_browser_storage_package(raw_pkg) {
+                has_browser_storage = true;
+            } else if ce_semantics::typed_bridge::infer_db_engine_from_package(raw_pkg).is_some() {
+                has_server_db_pkg = true;
+            }
+        }
+    }
+    has_browser_storage && !has_server_db_pkg
 }
 
 fn is_infra_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {

@@ -47,10 +47,12 @@ fn render_gate_yaml(spec: &DiscoveredGateSpec) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_xray(
     path: Option<&Path>,
     dir: Option<&Path>,
     db: Option<&Path>,
+    project: Option<&str>,
     limit: usize,
     format: XrayOutputFormat,
     emit_gates: bool,
@@ -63,6 +65,7 @@ pub fn cmd_xray(
     let svc = AnalysisService::new(&store);
     let opts = XrayOptions {
         limit_per_section: limit.max(1),
+        project_filter: project.map(ToOwned::to_owned),
     };
     let report = svc
         .run_xray(&opts)
@@ -91,17 +94,17 @@ pub fn cmd_xray(
 
     match format {
         XrayOutputFormat::Text | XrayOutputFormat::Markdown => {
-            print!("{}", format_xray_markdown(&report));
+            crate::human_fmt::write_stdout_safe(&format_xray_markdown(&report))?;
         }
         XrayOutputFormat::Json => {
             let s = serde_json::to_string_pretty(&report)
                 .map_err(|e| format!("JSON serialization error: {e}"))?;
-            println!("{s}");
+            crate::human_fmt::write_stdout_safe(&s)?;
         }
         XrayOutputFormat::Yaml => {
             let s = serde_yaml::to_string(&report)
                 .map_err(|e| format!("YAML serialization error: {e}"))?;
-            print!("{s}");
+            crate::human_fmt::write_stdout_safe(&s)?;
         }
     }
 
