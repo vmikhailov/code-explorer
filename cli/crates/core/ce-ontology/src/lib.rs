@@ -21,7 +21,7 @@ pub use call_literal_role::CallLiteralRole;
 pub use data_sensitivity::DataSensitivity;
 pub use domain_enums::{
     BrokerKind, CacheEngineKind, CacheOperationKind, CqrsMessageRole, DatabaseCategoryKind,
-    DatabaseEngineKind,
+    DatabaseEngineKind, ProjectRole,
 };
 pub use edge_data::{
     CallEdgeProps, ConfidenceEdgeProps, DataAccessEdgeProps, DependencyEdgeProps, EdgeData,

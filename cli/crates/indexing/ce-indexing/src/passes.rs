@@ -10,6 +10,7 @@ pub mod constants;
 pub mod cqrs;
 pub mod databases;
 pub mod derived_edges;
+pub mod infra_isolation;
 pub mod jobs_policies;
 pub mod late_binding;
 pub mod orm_sensitivity;
@@ -219,7 +220,7 @@ struct PassDescriptor<'p> {
     weight: f32,
 }
 
-const TOTAL_POST_PARSE_PASSES: usize = 16;
+const TOTAL_POST_PARSE_PASSES: usize = 17;
 
 /// Executes Layer 3 cross-file resolution passes (Stages 5.1 → 5.4: route prefixes,
 /// constants, global symbol resolution, and inter-procedural call-argument propagation).
@@ -288,7 +289,7 @@ pub fn run_l4_architecture_passes(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) -> usize {
-    let pipeline: [PassDescriptor<'_>; 12] = [
+    let pipeline: [PassDescriptor<'_>; 13] = [
         PassDescriptor { pass: &backward_provenance::BackwardProvenancePass, weight: 0.4 },
         PassDescriptor { pass: &late_binding::LateBindingPass, weight: 0.4 },
         PassDescriptor { pass: &cqrs::CqrsPass, weight: 0.8 },
@@ -299,6 +300,7 @@ pub fn run_l4_architecture_passes(
         PassDescriptor { pass: &databases::DatabasesPass, weight: 0.8 },
         PassDescriptor { pass: &complexity::ComplexityPass, weight: 0.4 },
         PassDescriptor { pass: &attribution::AttributionPass, weight: 0.4 },
+        PassDescriptor { pass: &infra_isolation::InfraIsolationPass, weight: 0.3 },
         PassDescriptor { pass: &derived_edges::DerivedEdgesPass, weight: 5.0 },
         PassDescriptor { pass: &clusters::ClusterPass, weight: 0.5 },
     ];

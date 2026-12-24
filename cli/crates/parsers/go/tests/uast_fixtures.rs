@@ -5,7 +5,7 @@ use ce_parser_go::GoPlatform;
 use ce_parser_go::files::go;
 use ce_parser_go::projects::gomod;
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry, ProjectParser};
-use ce_uast::{NodePayload, ProjectRefKind, ProjectRoleHint};
+use ce_uast::{NodePayload, ParameterPassingMode, ProjectRefKind, ProjectRoleHint};
 
 #[test]
 fn go_emits_typed_uast_nodes() {
@@ -57,7 +57,16 @@ func (s *OrderService) Handle(ctx context.Context, w http.ResponseWriter) error 
                     ..
                 } if name.as_trimmed(src) == "Handle" => {
                     assert_eq!(receiver_type.as_trimmed(src), "OrderService");
-                    assert_eq!(arena.children_of(*parameters).len(), 2);
+                    let params = arena.children_of(*parameters);
+                    assert_eq!(params.len(), 3);
+                    assert!(matches!(
+                        arena.get(params[0]).map(|n| &n.payload),
+                        Some(NodePayload::ParameterDeclaration {
+                            name: pn,
+                            passing_mode: ParameterPassingMode::Receiver,
+                            ..
+                        }) if pn.as_trimmed(src) == "s"
+                    ));
                     has_receiver_method = true;
                 }
                 NodePayload::BlockStatement { has_comment, .. } if *has_comment => {

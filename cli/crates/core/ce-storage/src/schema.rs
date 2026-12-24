@@ -6,9 +6,9 @@ use crate::error::{Result, StorageError};
 pub const CURRENT_SCHEMA_VERSION: i32 = ce_ontology::GRAPH_DB_SCHEMA_VERSION;
 
 #[cfg(target_pointer_width = "64")]
-const MMAP_SIZE: i64 = 2_147_483_648;
+pub(crate) const MMAP_SIZE: i64 = 2_147_483_648;
 #[cfg(not(target_pointer_width = "64"))]
-const MMAP_SIZE: i64 = 268_435_456;
+pub(crate) const MMAP_SIZE: i64 = 268_435_456;
 
 /// Default SQLite hard heap limit (2 GiB) to prevent runaway queries or giant temp B-trees
 /// from exhausting host OS virtual memory. Overridable via `CE_SQLITE_MAX_HEAP_MB` (`0` disables).

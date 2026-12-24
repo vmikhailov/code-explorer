@@ -484,26 +484,31 @@ fn sourceless_nested_manifest_is_not_a_project() {
 }
 
 #[test]
-fn docs_site_with_mintlify_is_classified_as_library_not_service() {
+fn docs_site_with_mintlify_is_classified_as_docs_not_service() {
     let ws = build_twenty_monorepo("mintlify_docs");
     let store = ws.scan();
-    let roles: BTreeMap<String, String> = query_pairs(
+    let project_roles: BTreeMap<String, String> = query_pairs(
+        &store,
+        "MATCH (p:Project) RETURN p.name, coalesce(p.primary_role, p.role)",
+    )
+    .into_iter()
+    .collect();
+
+    assert_eq!(
+        project_roles.get("acme-docs").map(String::as_str),
+        Some("Docs"),
+        "Mintlify docs site must classify as Docs; got {project_roles:?}"
+    );
+
+    let child_roles: BTreeMap<String, String> = query_pairs(
         &store,
         "MATCH (n) WHERE labels(n)[0] IN ['Service','App','Worker','CliTool','Library','SharedLibrary','TestSuite'] RETURN n.name, labels(n)[0]",
     )
     .into_iter()
     .collect();
-
     assert!(
-        roles.contains_key("acme-docs"),
-        "expected acme-docs project role; got {roles:?}"
-    );
-    assert!(
-        matches!(
-            roles.get("acme-docs").map(String::as_str),
-            Some("Library" | "SharedLibrary")
-        ),
-        "Mintlify docs site must be Library/SharedLibrary, not Service; got {roles:?}"
+        !child_roles.contains_key("acme-docs"),
+        "Docs project must not emit runtime/library ProjectRole child nodes; got {child_roles:?}"
     );
 }
 

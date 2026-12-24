@@ -11,7 +11,7 @@ pub mod projects;
 use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
 
 /// Canonical list of all file parser IDs owned by the COBOL platform crate.
-pub const FILE_PARSER_IDS: &[ParserId] = &[files::cobol::ID];
+pub const FILE_PARSER_IDS: &[ParserId] = &[files::cobol::ID, files::jcl::ID];
 
 /// COBOL platform plugin registering the COBOL file parser (`cobol`) and
 /// COBOL project/copybook manifest parser (`cobol.project`).
@@ -25,6 +25,7 @@ impl PlatformPlugin for CobolPlatform {
 
     fn register(&self, registry: &mut ParserRegistry) {
         registry.register_file_parser(files::cobol::CobolParser);
+        registry.register_file_parser(files::jcl::JclParser);
         registry.register_project_parser(projects::cobol_proj::CobolProjectParser);
     }
 }

@@ -33,9 +33,10 @@ impl GraphPass for ArgPropagationPass {
         let t0 = std::time::Instant::now();
 
         // `(fn_idx, position) -> param_name`.
-        let mut param_names: FxHashMap<(NodeIdx, u16), String> = FxHashMap::default();
+        let mut param_names: FxHashMap<(NodeIdx, u16), &str> =
+            FxHashMap::with_capacity_and_hasher(ctx.scratch.fn_params.len(), Default::default());
         for fp in &ctx.scratch.fn_params {
-            param_names.insert((fp.function, fp.position), fp.name.clone());
+            param_names.insert((fp.function, fp.position), fp.name.as_str());
         }
 
         // `(caller, callee_short_name) -> Vec<callee_idx>` from resolved `Calls` edges,
@@ -45,7 +46,8 @@ impl GraphPass for ArgPropagationPass {
         // (which hydrate `DerivedEdgesPass`'s transitive `IMPLEMENTS` edges) match full scans
         // identically without transitive fan-out explosions on large OOP hierarchies.
         let mut type_inherits: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-        let mut type_implements_set: FxHashSet<(NodeIdx, NodeIdx)> = FxHashSet::default();
+        let mut type_implements_by_type: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> =
+            FxHashMap::default();
         for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
             for e in ctx.graph.out_edges(tidx) {
                 if ctx.graph.node(e.to).kind() == NodeKind::Type && e.to != tidx {
@@ -54,84 +56,91 @@ impl GraphPass for ArgPropagationPass {
                             type_inherits.entry(tidx).or_default().push(e.to);
                         }
                         RelationshipKind::Implements => {
-                            type_implements_set.insert((tidx, e.to));
+                            type_implements_by_type.entry(tidx).or_default().insert(e.to);
                         }
                         _ => {}
                     }
                 }
             }
         }
-        let is_inherited_implements = |tidx: NodeIdx, iface: NodeIdx| -> bool {
-            let Some(immediate) = type_inherits.get(&tidx) else {
-                return false;
-            };
-            let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
-            let mut queue: Vec<(NodeIdx, u8)> = Vec::new();
-            visited.insert(tidx);
-            for &b in immediate {
-                if visited.insert(b) {
-                    queue.push((b, 1));
+        // Memoized per-type transitive inheritance check: at most one BFS per `Type` node
+        // that actually has both `InheritsFrom` parents and `Implements` edges.
+        let mut bfs_visited: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut bfs_queue: Vec<(NodeIdx, u8)> = Vec::new();
+        let mut inherited_ifaces: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut type_impls: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+            inherited_ifaces.clear();
+            let has_implements = type_implements_by_type.contains_key(&tidx);
+            if has_implements && let Some(immediate) = type_inherits.get(&tidx) {
+                bfs_visited.clear();
+                bfs_queue.clear();
+                bfs_visited.insert(tidx);
+                for &b in immediate {
+                    if bfs_visited.insert(b) {
+                        bfs_queue.push((b, 1));
+                    }
                 }
-            }
-            let mut cursor = 0usize;
-            while cursor < queue.len() {
-                let (cur, depth) = queue[cursor];
-                cursor += 1;
-                if type_implements_set.contains(&(cur, iface)) {
-                    return true;
-                }
-                if depth < 8
-                    && let Some(parents) = type_inherits.get(&cur)
-                {
-                    for &p in parents {
-                        if visited.insert(p) {
-                            queue.push((p, depth + 1));
+                let mut cursor = 0usize;
+                while cursor < bfs_queue.len() {
+                    let (cur, depth) = bfs_queue[cursor];
+                    cursor += 1;
+                    if let Some(cur_ifaces) = type_implements_by_type.get(&cur) {
+                        inherited_ifaces.extend(cur_ifaces.iter().copied());
+                    }
+                    if depth < 8
+                        && let Some(parents) = type_inherits.get(&cur)
+                    {
+                        for &p in parents {
+                            if bfs_visited.insert(p) {
+                                bfs_queue.push((p, depth + 1));
+                            }
                         }
                     }
                 }
             }
-            false
-        };
-        let mut type_impls: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-        for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
             for e in ctx.graph.out_edges(tidx) {
                 if ctx.graph.node(e.to).kind() == NodeKind::Type
                     && e.to != tidx
                     && (e.kind == RelationshipKind::InheritsFrom
                         || (e.kind == RelationshipKind::Implements
-                            && !is_inherited_implements(tidx, e.to)))
+                            && !inherited_ifaces.contains(&e.to)))
                 {
                     type_impls.entry(e.to).or_default().push(tidx);
                 }
             }
         }
-        let mut type_methods: FxHashMap<(NodeIdx, String), Vec<NodeIdx>> = FxHashMap::default();
+        let mut type_methods: FxHashMap<NodeIdx, FxHashMap<&str, Vec<NodeIdx>>> =
+            FxHashMap::default();
         for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
             for e in ctx.graph.out_edges(tidx) {
                 if e.kind == RelationshipKind::HasMethod
                     && ctx.graph.node(e.to).kind() == NodeKind::Function
                 {
                     type_methods
-                        .entry((tidx, ctx.graph.node(e.to).name.clone()))
+                        .entry(tidx)
+                        .or_default()
+                        .entry(ctx.graph.node(e.to).name.as_str())
                         .or_default()
                         .push(e.to);
                 }
             }
         }
         let mut iface_to_impl_fns: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-        let mut impl_to_iface_fns: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for (&iface_ty, impl_tys) in &type_impls {
             for e in ctx.graph.out_edges(iface_ty) {
                 if e.kind == RelationshipKind::HasMethod
                     && ctx.graph.node(e.to).kind() == NodeKind::Function
                 {
-                    let mname = ctx.graph.node(e.to).name.clone();
+                    let mname = ctx.graph.node(e.to).name.as_str();
                     for &impl_ty in impl_tys {
-                        if let Some(impl_fns) = type_methods.get(&(impl_ty, mname.clone())) {
-                            for &impl_fn in impl_fns {
-                                iface_to_impl_fns.entry(e.to).or_default().push(impl_fn);
-                                impl_to_iface_fns.entry(impl_fn).or_default().push(e.to);
-                            }
+                        if let Some(impl_fns) =
+                            type_methods.get(&impl_ty).and_then(|m| m.get(mname))
+                        {
+                            iface_to_impl_fns
+                                .entry(e.to)
+                                .or_default()
+                                .extend(impl_fns.iter().copied());
                         }
                     }
                 }
@@ -140,26 +149,44 @@ impl GraphPass for ArgPropagationPass {
 
         let mut call_targets: FxHashMap<NodeIdx, FxHashMap<String, Vec<NodeIdx>>> =
             FxHashMap::default();
+        let mut seen_targets_buf: FxHashSet<NodeIdx> = FxHashSet::default();
         for caller in ctx.graph.alive_nodes() {
             for e in ctx.graph.out_edges(caller) {
                 if e.kind == RelationshipKind::Calls {
-                    let cname = ctx.graph.node(e.to).name.clone();
-                    let list = call_targets
-                        .entry(caller)
-                        .or_default()
-                        .entry(cname)
-                        .or_default();
+                    let cname = ctx.graph.node(e.to).name.as_str();
+                    let caller_map = call_targets.entry(caller).or_default();
+                    let list = match caller_map.get_mut(cname) {
+                        Some(l) => l,
+                        None => caller_map.entry(cname.to_owned()).or_default(),
+                    };
                     list.push(e.to);
                     if let Some(impls) = iface_to_impl_fns.get(&e.to) {
-                        for &imp in impls {
-                            if !list.contains(&imp) {
-                                list.push(imp);
+                        if list.len() + impls.len() <= 16 {
+                            for &imp in impls {
+                                if !list.contains(&imp) {
+                                    list.push(imp);
+                                }
+                            }
+                        } else {
+                            seen_targets_buf.clear();
+                            seen_targets_buf.extend(list.iter().copied());
+                            for &imp in impls {
+                                if seen_targets_buf.insert(imp) {
+                                    list.push(imp);
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        let mut test_caller_cache: FxHashMap<NodeIdx, bool> = FxHashMap::default();
+        let mut check_is_test_caller = |graph: &WorkGraph, idx: NodeIdx| -> bool {
+            *test_caller_cache
+                .entry(idx)
+                .or_insert_with(|| is_test_caller(graph, idx))
+        };
 
         progress.report(0.08, || "Propagating inter-procedural call arguments...".to_owned());
 
@@ -168,25 +195,38 @@ impl GraphPass for ArgPropagationPass {
         let mut const_rounds = 0usize;
         // `(callee_fn, param_name) -> unique constant value across call sites`.
         if !ctx.scratch.fn_params.is_empty() && !ctx.scratch.call_slices.is_empty() {
-            let mut param_values: FxHashMap<(NodeIdx, String), Option<String>> =
+            let mut param_values: FxHashMap<(NodeIdx, &str), Option<String>> =
                 FxHashMap::default();
             let total_slices = ctx.scratch.call_slices.len();
+            let mut active_resolved: Vec<usize> = Vec::with_capacity(total_slices / 2);
+            let mut unresolved_indices: Vec<usize> = Vec::with_capacity(total_slices / 2);
+            for (idx, cs) in ctx.scratch.call_slices.iter().enumerate() {
+                if cs.resolved_value.is_some() {
+                    active_resolved.push(idx);
+                } else {
+                    unresolved_indices.push(idx);
+                }
+            }
+            let mut next_resolved: Vec<usize> = Vec::new();
+            let mut next_unresolved: Vec<usize> = Vec::with_capacity(unresolved_indices.len());
 
             for round in 0..MAX_PROPAGATION_ROUNDS {
                 const_rounds += 1;
                 let mut changed = false;
                 let round_base = 0.08 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.22;
                 let round_span = 0.22 / MAX_PROPAGATION_ROUNDS as f32;
+                let active_len = active_resolved.len().max(1);
 
-                for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-                    if total_slices > 0 && (round > 0 || i > 0) && (i & 0xFF) == 0 {
-                        let frac = round_base + (i as f32 / total_slices as f32) * round_span;
+                for (step, &i) in active_resolved.iter().enumerate() {
+                    if total_slices > 0 && (round > 0 || step > 0) && (step & 0xFF) == 0 {
+                        let frac = round_base + (step as f32 / active_len as f32) * round_span;
                         let pct = crate::passes::local_pct(
                             round * total_slices + i,
                             MAX_PROPAGATION_ROUNDS * total_slices,
                         );
                         progress.tick(frac, "Propagating call arguments", Some(pct));
                     }
+                    let cs = &ctx.scratch.call_slices[i];
                     let Some(ref val) = cs.resolved_value else {
                         continue;
                     };
@@ -196,18 +236,17 @@ impl GraphPass for ArgPropagationPass {
                     else {
                         continue;
                     };
+                    let caller_is_test = check_is_test_caller(ctx.graph, cs.caller);
                     for &callee in callees {
                         // Never propagate synthetic test-fixture arguments from test callers
                         // into production callee parameters.
-                        if is_test_caller(ctx.graph, cs.caller)
-                            && !is_test_caller(ctx.graph, callee)
-                        {
+                        if caller_is_test && !check_is_test_caller(ctx.graph, callee) {
                             continue;
                         }
-                        let Some(pname) = param_names.get(&(callee, cs.arg_index)) else {
+                        let Some(&pname) = param_names.get(&(callee, cs.arg_index)) else {
                             continue;
                         };
-                        let key = (callee, pname.clone());
+                        let key = (callee, pname);
                         match param_values.get_mut(&key) {
                             None => {
                                 param_values.insert(key, Some(val.clone()));
@@ -221,19 +260,24 @@ impl GraphPass for ArgPropagationPass {
                     }
                 }
 
-                for cs in &mut ctx.scratch.call_slices {
-                    if cs.resolved_value.is_some() {
-                        continue;
-                    }
+                next_resolved.clear();
+                next_unresolved.clear();
+                for &idx in &unresolved_indices {
+                    let cs = &mut ctx.scratch.call_slices[idx];
                     let raw = cs.raw_expr.trim();
-                    if let Some(Some(val)) = param_values.get(&(cs.caller, raw.to_owned())) {
+                    if let Some(Some(val)) = param_values.get(&(cs.caller, raw)) {
                         cs.resolved_value = Some(val.clone());
                         stats.refs_resolved += 1;
                         changed = true;
+                        next_resolved.push(idx);
+                    } else {
+                        next_unresolved.push(idx);
                     }
                 }
+                std::mem::swap(&mut active_resolved, &mut next_resolved);
+                std::mem::swap(&mut unresolved_indices, &mut next_unresolved);
 
-                if !changed {
+                if !changed || active_resolved.is_empty() {
                     break;
                 }
             }
@@ -243,33 +287,37 @@ impl GraphPass for ArgPropagationPass {
         let const_prop_resolved = stats.refs_resolved;
         let t2 = std::time::Instant::now();
         // Lookup tables for constants, local member initializers, and existing `Table` nodes.
-        let mut const_by_file: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut const_by_file: FxHashMap<NodeIdx, FxHashMap<&str, &str>> = FxHashMap::default();
         for (&fidx, entries) in &ctx.scratch.const_tables {
+            let fmap = const_by_file.entry(fidx).or_default();
             for e in entries {
-                const_by_file.insert((fidx, e.name.clone()), e.value.clone());
+                fmap.insert(e.name.as_str(), e.value.as_str());
             }
         }
-        let mut member_init_by_file: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut member_init_by_file: FxHashMap<NodeIdx, FxHashMap<String, String>> =
+            FxHashMap::default();
         for midx in ctx.graph.nodes_of_kind(NodeKind::Member) {
             if let NodeData::Member(mp) = ctx.graph.data(midx)
                 && let Some(ref init) = mp.initializer_preview
                 && let Some(fidx) = ctx.graph.owner_file(midx)
             {
                 let mname = &ctx.graph.node(midx).name;
-                member_init_by_file.insert((fidx, mname.clone()), init.clone());
+                let fmap = member_init_by_file.entry(fidx).or_default();
+                fmap.insert(mname.clone(), init.clone());
                 if let Some((_, short)) = mname.rsplit_once('.') {
-                    member_init_by_file
-                        .entry((fidx, short.to_owned()))
+                    fmap.entry(short.to_owned())
                         .or_insert_with(|| init.clone());
                 }
             }
         }
-        let mut var_init_by_scope: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut var_init_by_scope: FxHashMap<NodeIdx, FxHashMap<&str, &str>> = FxHashMap::default();
         for vb in &ctx.scratch.var_bindings {
             if !vb.var_name.is_empty() && !vb.type_name.is_empty() {
                 var_init_by_scope
-                    .entry((vb.scope, vb.var_name.clone()))
-                    .or_insert_with(|| vb.type_name.clone());
+                    .entry(vb.scope)
+                    .or_default()
+                    .entry(vb.var_name.as_str())
+                    .or_insert(vb.type_name.as_str());
             }
         }
         let mut tables_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
@@ -333,84 +381,137 @@ impl GraphPass for ArgPropagationPass {
         let t_aux_ms = t2.elapsed().as_millis();
         let t3 = std::time::Instant::now();
         let mut nat_rounds = 0usize;
-        // Backward interprocedural ParameterNature propagation from sinks & call slices.
+        // Precompute backward-propagation links once before fixpoint rounds:
+        // - Direct sink natures are applied immediately in a single pass.
+        // - Only call slices whose `raw_expr` references >= 1 caller parameter AND whose
+        //   resolved callees expose at least one matching parameter enter `bw_links`.
+        // - Interface/impl parameter pairs are flattened once into `iface_param_links`.
+        struct BwSliceLink {
+            callee_params: Vec<NodeIdx>,
+            caller_params: Vec<NodeIdx>,
+        }
+        let mut bw_links: Vec<BwSliceLink> = Vec::new();
+        let mut lang_profile_cache: FxHashMap<&str, &crate::semantics::LanguageSemanticProfile> =
+            FxHashMap::default();
         let total_slices_bw = ctx.scratch.call_slices.len();
+        for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
+            if total_slices_bw > 0 && i > 0 && (i & 0x3FF) == 0 {
+                let frac = 0.32 + (i as f32 / total_slices_bw as f32) * 0.08;
+                let pct = crate::passes::local_pct(i, total_slices_bw);
+                progress.tick(frac, "Inferring parameter natures", Some(pct));
+            }
+            let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
+                continue;
+            };
+            let mut matched_caller_params: Vec<NodeIdx> = Vec::new();
+            for_each_ident_token(&cs.raw_expr, |tok| {
+                if let Some(&pidx) = caller_params.get(tok)
+                    && !matched_caller_params.contains(&pidx)
+                {
+                    matched_caller_params.push(pidx);
+                }
+            });
+            if matched_caller_params.is_empty() {
+                continue;
+            }
+            let lang = fn_language(ctx.graph, cs.caller);
+            let profile = *lang_profile_cache
+                .entry(lang)
+                .or_insert_with(|| ctx.semantics.profile_for_language(lang));
+            if let Some(nature) = resolve_call_sink_nature(profile, &cs.callee_name, cs.arg_index) {
+                for pidx in matched_caller_params {
+                    param_natures.entry(pidx).or_insert(nature);
+                }
+                continue;
+            }
+            let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
+            if let Some(callees) = call_targets
+                .get(&cs.caller)
+                .and_then(|m| m.get(cs.callee_name.as_str()))
+            {
+                let mut callee_params: Vec<NodeIdx> = Vec::new();
+                for &c in callees {
+                    let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
+                    if let Some(&p) = fn_param_by_pos.get(&(c, target_pos)) {
+                        callee_params.push(p);
+                    }
+                }
+                if !callee_params.is_empty() {
+                    bw_links.push(BwSliceLink {
+                        callee_params,
+                        caller_params: matched_caller_params,
+                    });
+                }
+            }
+        }
+
+        let mut iface_fn_ids: Vec<NodeIdx> = iface_to_impl_fns.keys().copied().collect();
+        iface_fn_ids.sort_unstable_by_key(|n| n.0);
+        let mut iface_param_links: Vec<(NodeIdx, Vec<NodeIdx>)> = Vec::new();
+        for iface_fn in iface_fn_ids {
+            let Some(impl_fns) = iface_to_impl_fns.get(&iface_fn) else {
+                continue;
+            };
+            for pos in 0..8u16 {
+                let Some(&iface_p) = fn_param_by_pos.get(&(iface_fn, pos)) else {
+                    continue;
+                };
+                let impl_ps: Vec<NodeIdx> = impl_fns
+                    .iter()
+                    .filter_map(|&imf| fn_param_by_pos.get(&(imf, pos)).copied())
+                    .collect();
+                if !impl_ps.is_empty() {
+                    iface_param_links.push((iface_p, impl_ps));
+                }
+            }
+        }
+
         for round in 0..MAX_PROPAGATION_ROUNDS {
             nat_rounds += 1;
             let mut changed = false;
-            let round_base = 0.32 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.24;
-            let round_span = 0.24 / MAX_PROPAGATION_ROUNDS as f32;
-            for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-                if total_slices_bw > 0 && (round > 0 || i > 0) && (i & 0xFF) == 0 {
-                    let frac = round_base + (i as f32 / total_slices_bw as f32) * round_span;
-                    let pct = crate::passes::local_pct(
-                        round * total_slices_bw + i,
-                        MAX_PROPAGATION_ROUNDS * total_slices_bw,
-                    );
-                    progress.tick(frac, "Inferring parameter natures", Some(pct));
+            let round_base = 0.40 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.16;
+            progress.tick(
+                round_base,
+                "Inferring parameter natures",
+                Some(crate::passes::local_pct(round, MAX_PROPAGATION_ROUNDS)),
+            );
+            for link in &bw_links {
+                if link
+                    .caller_params
+                    .iter()
+                    .all(|pidx| param_natures.contains_key(pidx))
+                {
+                    continue;
                 }
-                let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
-                    continue;
-                };
-                let lang = fn_language(ctx.graph, cs.caller);
-                let direct = resolve_call_sink_nature(
-                    ctx.semantics.profile_for_language(lang),
-                    &cs.callee_name,
-                    cs.arg_index,
-                );
-                let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
-                let via_callee = call_targets
-                    .get(&cs.caller)
-                    .and_then(|m| m.get(cs.callee_name.as_str()))
-                    .and_then(|cals| {
-                        cals.iter().find_map(|&c| {
-                            let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
-                            fn_param_by_pos
-                                .get(&(c, target_pos))
-                                .and_then(|p| param_natures.get(p).copied())
-                        })
-                    });
-                let Some(nature) = direct.or(via_callee) else {
-                    continue;
-                };
-                for tok in ident_tokens(&cs.raw_expr) {
-                    if let Some(&pidx) = caller_params.get(tok)
-                        && !param_natures.contains_key(&pidx)
-                    {
-                        param_natures.insert(pidx, nature);
-                        changed = true;
+                if let Some(nature) = link
+                    .callee_params
+                    .iter()
+                    .find_map(|p| param_natures.get(p).copied())
+                {
+                    for &pidx in &link.caller_params {
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            param_natures.entry(pidx)
+                        {
+                            e.insert(nature);
+                            changed = true;
+                        }
                     }
                 }
             }
-            let mut iface_fn_ids: Vec<NodeIdx> = iface_to_impl_fns.keys().copied().collect();
-            iface_fn_ids.sort_by_key(|n| n.0);
-            for iface_fn in iface_fn_ids {
-                let Some(impl_fns) = iface_to_impl_fns.get(&iface_fn) else {
-                    continue;
-                };
-                for pos in 0..8u16 {
-                    let Some(&iface_p) = fn_param_by_pos.get(&(iface_fn, pos)) else {
-                        continue;
-                    };
-                    let impl_nat = impl_fns.iter().find_map(|&imf| {
-                        fn_param_by_pos
-                            .get(&(imf, pos))
-                            .and_then(|p| param_natures.get(p).copied())
-                    });
-                    if let Some(n) = impl_nat
-                        && !param_natures.contains_key(&iface_p)
-                    {
-                        param_natures.insert(iface_p, n);
-                        changed = true;
-                    }
-                    if let Some(&n) = param_natures.get(&iface_p) {
-                        for &imf in impl_fns {
-                            if let Some(&imp_p) = fn_param_by_pos.get(&(imf, pos))
-                                && !param_natures.contains_key(&imp_p)
-                            {
-                                param_natures.insert(imp_p, n);
-                                changed = true;
-                            }
+            for (iface_p, impl_ps) in &iface_param_links {
+                if !param_natures.contains_key(iface_p)
+                    && let Some(n) = impl_ps.iter().find_map(|p| param_natures.get(p).copied())
+                {
+                    param_natures.insert(*iface_p, n);
+                    changed = true;
+                }
+                if let Some(&n) = param_natures.get(iface_p) {
+                    for &imp_p in impl_ps {
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            param_natures.entry(imp_p)
+                        {
+                            e.insert(n);
+                            changed = true;
                         }
                     }
                 }
@@ -419,6 +520,7 @@ impl GraphPass for ArgPropagationPass {
                 break;
             }
         }
+        drop(lang_profile_cache);
         let mut param_ids: Vec<NodeIdx> = param_natures.keys().copied().collect();
         param_ids.sort_by_key(|n| n.0);
         for pidx in param_ids {
@@ -438,10 +540,7 @@ impl GraphPass for ArgPropagationPass {
             ),
         );
         let t4 = std::time::Instant::now();
-        type SliceInfoVal<'a> = (&'a str, Option<&'a str>);
-        let mut slice_info: FxHashMap<(NodeIdx, u16, u32, String), SliceInfoVal<'_>> =
-            FxHashMap::default();
-        let mut slice_info_fallback: FxHashMap<(NodeIdx, u16, u32), SliceInfoVal<'_>> =
+        let mut slice_info: FxHashMap<(NodeIdx, u16, u32), Vec<(&str, &str, Option<&str>)>> =
             FxHashMap::default();
         let has_http_sinks = ctx.graph.nodes_of_kind(NodeKind::Endpoint).next().is_some()
             || ctx
@@ -459,11 +558,13 @@ impl GraphPass for ArgPropagationPass {
                 progress.tick(frac, "Indexing call slices", Some(pct));
             }
             slice_info
-                .entry((cs.caller, cs.arg_index, cs.line, cs.raw_expr.trim().to_owned()))
-                .or_insert((cs.callee_name.as_str(), cs.resolved_value.as_deref()));
-            slice_info_fallback
                 .entry((cs.caller, cs.arg_index, cs.line))
-                .or_insert((cs.callee_name.as_str(), cs.resolved_value.as_deref()));
+                .or_default()
+                .push((
+                    cs.raw_expr.trim(),
+                    cs.callee_name.as_str(),
+                    cs.resolved_value.as_deref(),
+                ));
             if has_http_sinks && cs.line != 0 && !cs.raw_expr.is_empty() {
                 slices_by_fn_line
                     .entry((cs.caller, cs.line))
@@ -471,13 +572,22 @@ impl GraphPass for ArgPropagationPass {
                     .push((cs.arg_index, cs.raw_expr.as_str()));
             }
         }
+        let lookup_slice_info = |caller: NodeIdx, pos: u16, line: u32, trimmed: &str| {
+            slice_info.get(&(caller, pos, line)).and_then(|cands| {
+                cands
+                    .iter()
+                    .find(|(raw, _, _)| *raw == trimmed)
+                    .or_else(|| cands.first())
+                    .map(|&(_, callee, rv)| (callee, rv))
+            })
+        };
         let mut flows: Vec<(NodeIdx, NodeIdx)> = Vec::new();
         let mut targeted: Vec<(NodeIdx, NodeIdx)> = Vec::new();
         let mut new_table_links: Vec<(String, NodeIdx)> = Vec::new();
         let mut composite_suffixes: Vec<(NodeIdx, u16, u32, String, Option<String>)> = Vec::new();
         let mut sink_args_to_materialize: Vec<(NodeIdx, NodeIdx, u16, u32, String)> = Vec::new();
-        let mut existing_arg_keys: rustc_hash::FxHashSet<(NodeIdx, u16, u32, String)> =
-            rustc_hash::FxHashSet::default();
+        let mut existing_arg_keys: FxHashMap<(NodeIdx, u16, u32), FxHashSet<String>> =
+            FxHashMap::default();
         let mut next_slot_by_line_pos: FxHashMap<(NodeIdx, u32, u16), u32> = FxHashMap::default();
         let fn_list = ctx.graph.collect_kind(NodeKind::Function);
         let total_fns = fn_list.len();
@@ -488,8 +598,9 @@ impl GraphPass for ArgPropagationPass {
                 progress.tick(frac, "Grounding function argument sinks", Some(pct));
             }
             let owner_file = ctx.graph.owner_file(fn_idx);
-            let fn_lang = fn_language(ctx.graph, fn_idx).to_owned();
-            let fn_profile = ctx.semantics.profile_for_language(&fn_lang);
+            let fn_profile = ctx
+                .semantics
+                .profile_for_language(fn_language(ctx.graph, fn_idx));
             // Collect function's direct semantic sinks for canonical `(Sink)-[:TARGETED_BY]->(CallArgument)` grounding.
             let mut fn_tables: Vec<(NodeIdx, String)> = Vec::new();
             let mut fn_endpoints: Vec<(NodeIdx, String, u32)> = Vec::new();
@@ -500,12 +611,10 @@ impl GraphPass for ArgPropagationPass {
                 match e.kind {
                     RelationshipKind::PassesArgument => {
                         if let NodeData::CallArgument(cap) = ctx.graph.data(e.to) {
-                            existing_arg_keys.insert((
-                                fn_idx,
-                                cap.position,
-                                cap.line,
-                                cap.expression.trim().to_owned(),
-                            ));
+                            existing_arg_keys
+                                .entry((fn_idx, cap.position, cap.line))
+                                .or_default()
+                                .insert(cap.expression.trim().to_owned());
                             *next_slot_by_line_pos
                                 .entry((fn_idx, cap.line, cap.position))
                                 .or_insert(0) += 1;
@@ -603,20 +712,17 @@ impl GraphPass for ArgPropagationPass {
                     .trim();
                 let mut linked_param_ids: Vec<NodeIdx> = Vec::new();
                 if let Some(caller_params) = fn_param_by_name.get(&fn_idx) {
-                    for tok in ident_tokens(expr) {
+                    for_each_ident_token(expr, |tok| {
                         if let Some(&pidx) = caller_params.get(tok)
                             && !linked_param_ids.contains(&pidx)
                         {
                             linked_param_ids.push(pidx);
                             flows.push((pidx, arg_idx_node));
                         }
-                    }
+                    });
                 }
                 let src_param_opt = linked_param_ids.first().copied();
-                let slice_entry = slice_info
-                    .get(&(fn_idx, pos, line, raw_expr.trim().to_owned()))
-                    .or_else(|| slice_info_fallback.get(&(fn_idx, pos, line)))
-                    .copied();
+                let slice_entry = lookup_slice_info(fn_idx, pos, line, raw_expr.trim());
                 let callee_str = slice_entry
                     .map(|(c, _)| c)
                     .or(callee_prop.as_deref())
@@ -665,11 +771,13 @@ impl GraphPass for ArgPropagationPass {
                     .or_else(|| {
                         owner_file.and_then(|f| {
                             const_by_file
-                                .get(&(f, expr.to_owned()))
-                                .cloned()
+                                .get(&f)
+                                .and_then(|m| m.get(expr))
+                                .map(|s| (*s).to_owned())
                                 .or_else(|| {
                                     member_init_by_file
-                                        .get(&(f, expr.to_owned()))
+                                        .get(&f)
+                                        .and_then(|m| m.get(expr))
                                         .and_then(|m| unquote_simple(m))
                                 })
                         })
@@ -695,13 +803,30 @@ impl GraphPass for ArgPropagationPass {
                     }
                     expr_role = Some("CompositeBase".to_owned());
                     let base_init = var_init_by_scope
-                        .get(&(fn_idx, base_part.clone()))
-                        .or_else(|| owner_file.and_then(|f| var_init_by_scope.get(&(f, base_part.clone()))))
-                        .or_else(|| owner_file.and_then(|f| const_by_file.get(&(f, base_part.clone()))))
+                        .get(&fn_idx)
+                        .and_then(|m| m.get(base_part.as_str()).copied())
                         .or_else(|| {
-                            owner_file.and_then(|f| member_init_by_file.get(&(f, base_part.clone())))
+                            owner_file.and_then(|f| {
+                                var_init_by_scope
+                                    .get(&f)
+                                    .and_then(|m| m.get(base_part.as_str()).copied())
+                            })
                         })
-                        .map(String::as_str)
+                        .or_else(|| {
+                            owner_file.and_then(|f| {
+                                const_by_file
+                                    .get(&f)
+                                    .and_then(|m| m.get(base_part.as_str()).copied())
+                            })
+                        })
+                        .or_else(|| {
+                            owner_file.and_then(|f| {
+                                member_init_by_file
+                                    .get(&f)
+                                    .and_then(|m| m.get(base_part.as_str()))
+                                    .map(String::as_str)
+                            })
+                        })
                         .unwrap_or(base_part.as_str());
                     if let Some(env_k) = extract_env_key(base_init) {
                         prov = Some("ConfigOrEnv".to_owned());
@@ -727,7 +852,7 @@ impl GraphPass for ArgPropagationPass {
                         origin_sym = Some(ctx.graph.node(sp).name.clone());
                     } else if let Some(env_k) = extract_env_key(expr).or_else(|| {
                         owner_file
-                            .and_then(|f| member_init_by_file.get(&(f, expr.to_owned())))
+                            .and_then(|f| member_init_by_file.get(&f).and_then(|m| m.get(expr)))
                             .and_then(|init| extract_env_key(init))
                     }) {
                         prov = Some("ConfigOrEnv".to_owned());
@@ -859,12 +984,11 @@ impl GraphPass for ArgPropagationPass {
                         && let Some(cands) = slices_by_fn_line.get(&(fn_idx, ep_line))
                     {
                         for &(pos, raw_expr) in cands {
-                            if !existing_arg_keys.contains(&(
-                                fn_idx,
-                                pos,
-                                ep_line,
-                                raw_expr.trim().to_owned(),
-                            )) {
+                            let tr = raw_expr.trim();
+                            if !existing_arg_keys
+                                .get(&(fn_idx, pos, ep_line))
+                                .is_some_and(|s| s.contains(tr))
+                            {
                                 sink_args_to_materialize.push((
                                     ep_idx,
                                     fn_idx,
@@ -881,12 +1005,11 @@ impl GraphPass for ArgPropagationPass {
                         && let Some(cands) = slices_by_fn_line.get(&(fn_idx, ext_line))
                     {
                         for &(pos, raw_expr) in cands {
-                            if !existing_arg_keys.contains(&(
-                                fn_idx,
-                                pos,
-                                ext_line,
-                                raw_expr.trim().to_owned(),
-                            )) {
+                            let tr = raw_expr.trim();
+                            if !existing_arg_keys
+                                .get(&(fn_idx, pos, ext_line))
+                                .is_some_and(|s| s.contains(tr))
+                            {
                                 sink_args_to_materialize.push((
                                     ext_idx,
                                     fn_idx,
@@ -906,6 +1029,8 @@ impl GraphPass for ArgPropagationPass {
         // Materialize semantic sink CallArguments from `call_slices` skipped by L3 (e.g. SqlQuery/UrlOrRoute
         // options objects, composite URLs, and SQL wrapper arguments) — never logger or assertion noise.
         let mut full_callee_buf = String::new();
+        let mut mat_profile_cache: FxHashMap<String, &crate::semantics::LanguageSemanticProfile> =
+            FxHashMap::default();
         for cs in &ctx.scratch.call_slices {
             if cs.line == 0
                 || cs.raw_expr.is_empty()
@@ -915,12 +1040,19 @@ impl GraphPass for ArgPropagationPass {
                 )
                 || is_assertion_callee(&cs.callee_name)
                 || !ctx.graph.is_alive(cs.caller)
-                || is_test_caller(ctx.graph, cs.caller)
+                || check_is_test_caller(ctx.graph, cs.caller)
             {
                 continue;
             }
             let lang = fn_language(ctx.graph, cs.caller);
-            let prof = ctx.semantics.profile_for_language(lang);
+            let prof = match mat_profile_cache.get(lang) {
+                Some(&p) => p,
+                None => {
+                    let p = ctx.semantics.profile_for_language(lang);
+                    mat_profile_cache.insert(lang.to_owned(), p);
+                    p
+                }
+            };
             let full_callee_str: &str = match cs.receiver.as_deref() {
                 Some(r) if !r.is_empty() => {
                     full_callee_buf.clear();
@@ -934,65 +1066,43 @@ impl GraphPass for ArgPropagationPass {
             let sink_nat = resolve_call_sink_nature(prof, full_callee_str, cs.arg_index)
                 .or_else(|| resolve_call_sink_nature(prof, &cs.callee_name, cs.arg_index));
             if sink_nat.is_none()
-                && is_logging_slice(cs.receiver.as_deref(), &cs.callee_name, &cs.raw_expr)
+                && is_logging_slice_with_full(
+                    full_callee_str,
+                    cs.receiver.as_deref(),
+                    &cs.callee_name,
+                    &cs.raw_expr,
+                )
             {
                 continue;
             }
             let expr = cs.raw_expr.trim();
-            let short_c = cs.callee_name.rsplit('.').next().unwrap_or(&cs.callee_name);
-            let callee_cands = call_targets
-                .get(&cs.caller)
-                .and_then(|m| m.get(cs.callee_name.as_str()).or_else(|| m.get(short_c)));
-            let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
-            let callee_param_nat = callee_cands.and_then(|cals| {
-                cals.iter().find_map(|&c| {
-                    let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
-                    fn_param_by_pos
-                        .get(&(c, target_pos))
-                        .and_then(|p| param_natures.get(p).copied())
-                })
-            });
-            let callee_param_is_table = callee_cands.is_some_and(|cals| {
-                cals.iter().any(|&c| {
-                    let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
-                    fn_param_by_pos.get(&(c, target_pos)).is_some_and(|&p| {
-                        ce_semantics::lexicon::is_table_parameter_name(&ctx.graph.node(p).name)
-                    })
-                })
-            });
-
             let owner_file = ctx.graph.owner_file(cs.caller);
-            let obj_match =
-                select_semantic_object_prop(expr, &cs.callee_name, owner_file, &const_by_file);
+            let obj_match = if expr.starts_with('{') && expr.ends_with('}') {
+                select_semantic_object_prop(expr, &cs.callee_name, owner_file, &const_by_file)
+            } else {
+                None
+            };
             let (obj_prop_key, obj_inner_val, obj_nat) = match obj_match {
                 Some((k, v, n)) => (Some(k), v, n),
                 None => (None, None, None),
             };
-            let mut resolved_val = cs
-                .resolved_value
-                .clone()
-                .or(obj_inner_val)
-                .or_else(|| unquote_simple(expr))
-                .or_else(|| {
-                    owner_file.and_then(|f| {
-                        const_by_file
-                            .get(&(f, expr.to_owned()))
-                            .cloned()
-                            .or_else(|| {
-                                member_init_by_file
-                                    .get(&(f, expr.to_owned()))
-                                    .and_then(|m| unquote_simple(m))
-                            })
+            let short_c = cs.callee_name.rsplit('.').next().unwrap_or(&cs.callee_name);
+            let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
+            let callee_cands = call_targets
+                .get(&cs.caller)
+                .and_then(|m| m.get(cs.callee_name.as_str()).or_else(|| m.get(short_c)));
+            let callee_param_nat = if obj_nat.is_none() && sink_nat.is_none() {
+                callee_cands.and_then(|cals| {
+                    cals.iter().find_map(|&c| {
+                        let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
+                        fn_param_by_pos
+                            .get(&(c, target_pos))
+                            .and_then(|p| param_natures.get(p).copied())
                     })
-                });
-            let val_kind = resolved_val
-                .as_deref()
-                .and_then(classify_value_kind)
-                .map(str::to_owned);
-            let composite_url_hint = obj_prop_key.is_none()
-                && split_composite_concat(expr)
-                    .and_then(|(_, s)| unquote_simple(&s))
-                    .is_some_and(|s| s.starts_with('/'));
+                })
+            } else {
+                None
+            };
             let has_semantic_role = matches!(
                 cs.role,
                 ce_ontology::CallLiteralRole::Config
@@ -1001,6 +1111,42 @@ impl GraphPass for ArgPropagationPass {
                     | ce_ontology::CallLiteralRole::Exception
                     | ce_ontology::CallLiteralRole::Reflection
             );
+            let needs_val_for_nat = obj_nat.is_none()
+                && sink_nat.is_none()
+                && callee_param_nat.is_none()
+                && has_semantic_role;
+            let mut resolved_val: Option<String> = None;
+            let mut val_kind: Option<String> = None;
+            if needs_val_for_nat {
+                resolved_val = cs
+                    .resolved_value
+                    .clone()
+                    .or(obj_inner_val.clone())
+                    .or_else(|| unquote_simple(expr))
+                    .or_else(|| {
+                        owner_file.and_then(|f| {
+                            const_by_file
+                                .get(&f)
+                                .and_then(|m| m.get(expr))
+                                .map(|s| (*s).to_owned())
+                                .or_else(|| {
+                                    member_init_by_file
+                                        .get(&f)
+                                        .and_then(|m| m.get(expr))
+                                        .and_then(|m| unquote_simple(m))
+                                })
+                        })
+                    });
+                val_kind = resolved_val
+                    .as_deref()
+                    .and_then(classify_value_kind)
+                    .map(str::to_owned);
+            }
+            let composite_url_hint = obj_prop_key.is_none()
+                && expr.contains('+')
+                && split_composite_concat(expr)
+                    .and_then(|(_, s)| unquote_simple(&s))
+                    .is_some_and(|s| s.starts_with('/'));
             let final_nat = obj_nat
                 .or(sink_nat)
                 .or(callee_param_nat)
@@ -1013,9 +1159,47 @@ impl GraphPass for ArgPropagationPass {
             if final_nat.is_none() {
                 continue;
             }
-            if !existing_arg_keys.insert((cs.caller, cs.arg_index, cs.line, expr.to_owned())) {
+            if !existing_arg_keys
+                .entry((cs.caller, cs.arg_index, cs.line))
+                .or_default()
+                .insert(expr.to_owned())
+            {
                 continue;
             }
+            if !needs_val_for_nat {
+                resolved_val = cs
+                    .resolved_value
+                    .clone()
+                    .or(obj_inner_val)
+                    .or_else(|| unquote_simple(expr))
+                    .or_else(|| {
+                        owner_file.and_then(|f| {
+                            const_by_file
+                                .get(&f)
+                                .and_then(|m| m.get(expr))
+                                .map(|s| (*s).to_owned())
+                                .or_else(|| {
+                                    member_init_by_file
+                                        .get(&f)
+                                        .and_then(|m| m.get(expr))
+                                        .and_then(|m| unquote_simple(m))
+                                })
+                        })
+                    });
+                val_kind = resolved_val
+                    .as_deref()
+                    .and_then(classify_value_kind)
+                    .map(str::to_owned);
+            }
+            let callee_param_is_table = final_nat == Some(ParameterNature::SqlQuery)
+                && callee_cands.is_some_and(|cals| {
+                    cals.iter().any(|&c| {
+                        let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
+                        fn_param_by_pos.get(&(c, target_pos)).is_some_and(|&p| {
+                            ce_semantics::lexicon::is_table_parameter_name(&ctx.graph.node(p).name)
+                        })
+                    })
+                });
             let full_callee = full_callee_str.to_owned();
 
             let mut prop_key = obj_prop_key;
@@ -1028,13 +1212,30 @@ impl GraphPass for ArgPropagationPass {
             {
                 expr_role = Some("CompositeBase".to_owned());
                 let base_init = var_init_by_scope
-                    .get(&(cs.caller, base_part.clone()))
-                    .or_else(|| owner_file.and_then(|f| var_init_by_scope.get(&(f, base_part.clone()))))
-                    .or_else(|| owner_file.and_then(|f| const_by_file.get(&(f, base_part.clone()))))
+                    .get(&cs.caller)
+                    .and_then(|m| m.get(base_part.as_str()).copied())
                     .or_else(|| {
-                        owner_file.and_then(|f| member_init_by_file.get(&(f, base_part.clone())))
+                        owner_file.and_then(|f| {
+                            var_init_by_scope
+                                .get(&f)
+                                .and_then(|m| m.get(base_part.as_str()).copied())
+                        })
                     })
-                    .map(String::as_str)
+                    .or_else(|| {
+                        owner_file.and_then(|f| {
+                            const_by_file
+                                .get(&f)
+                                .and_then(|m| m.get(base_part.as_str()).copied())
+                        })
+                    })
+                    .or_else(|| {
+                        owner_file.and_then(|f| {
+                            member_init_by_file
+                                .get(&f)
+                                .and_then(|m| m.get(base_part.as_str()))
+                                .map(String::as_str)
+                        })
+                    })
                     .unwrap_or(base_part.as_str());
                 if let Some(env_k) = extract_env_key(base_init) {
                     prov = Some("ConfigOrEnv".to_owned());
@@ -1056,7 +1257,7 @@ impl GraphPass for ArgPropagationPass {
             if prov.is_none() {
                 if let Some(env_k) = extract_env_key(expr).or_else(|| {
                     owner_file
-                        .and_then(|f| member_init_by_file.get(&(f, expr.to_owned())))
+                        .and_then(|f| member_init_by_file.get(&f).and_then(|m| m.get(expr)))
                         .and_then(|init| extract_env_key(init))
                 }) {
                     prov = Some("ConfigOrEnv".to_owned());
@@ -1173,8 +1374,12 @@ impl GraphPass for ArgPropagationPass {
             }
         }
         for (sink_idx, fn_idx, pos, line, raw_expr) in sink_args_to_materialize {
-            let trimmed_expr = raw_expr.trim().to_owned();
-            if !existing_arg_keys.insert((fn_idx, pos, line, trimmed_expr.clone())) {
+            let trimmed_expr = raw_expr.trim();
+            if !existing_arg_keys
+                .entry((fn_idx, pos, line))
+                .or_default()
+                .insert(trimmed_expr.to_owned())
+            {
                 continue;
             }
             let rel_path = ctx
@@ -1196,10 +1401,7 @@ impl GraphPass for ArgPropagationPass {
             let col_slot = (pos as u32).saturating_add((*slot_entry).saturating_mul(1000));
             *slot_entry = slot_entry.saturating_add(1);
             let arg_id = ids::call_argument_id(&rel_path, line, col_slot, pos);
-            let slice_entry = slice_info
-                .get(&(fn_idx, pos, line, trimmed_expr))
-                .or_else(|| slice_info_fallback.get(&(fn_idx, pos, line)))
-                .copied();
+            let slice_entry = lookup_slice_info(fn_idx, pos, line, trimmed_expr);
             let callee_opt = slice_entry.map(|(c, _)| c.to_owned());
             let resolved_val = slice_entry
                 .and_then(|(_, rv)| rv.map(str::to_owned))
@@ -1437,19 +1639,44 @@ fn param_nature_from_label(label: &str) -> Option<ParameterNature> {
     ce_semantics::ir::parse_parameter_nature(label)
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    haystack.as_bytes().len() >= needle_lower.len()
+        && haystack
+            .as_bytes()
+            .windows(needle_lower.len())
+            .any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+#[inline]
+fn starts_with_ascii_ci(haystack: &str, prefix_lower: &[u8]) -> bool {
+    haystack.len() >= prefix_lower.len()
+        && haystack.as_bytes()[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
+}
+
+fn is_logging_slice_with_full(
+    full_callee: &str,
+    receiver: Option<&str>,
+    callee: &str,
+    raw_expr: &str,
+) -> bool {
+    if ce_semantics::ast_common::classify_call_literal_role_generic(full_callee, raw_expr, false)
+        == ce_ontology::CallLiteralRole::Logging
+    {
+        return true;
+    }
+    let recv = receiver.unwrap_or("");
+    contains_ascii_ci(recv, b"log")
+        && (starts_with_ascii_ci(callee, b"log") || callee.eq_ignore_ascii_case("exception"))
+}
+
+#[cfg(test)]
 fn is_logging_slice(receiver: Option<&str>, callee: &str, raw_expr: &str) -> bool {
     let full = match receiver {
         Some(r) if !r.is_empty() => format!("{r}.{callee}"),
         _ => callee.to_owned(),
     };
-    if ce_semantics::ast_common::classify_call_literal_role_generic(&full, raw_expr, false)
-        == ce_ontology::CallLiteralRole::Logging
-    {
-        return true;
-    }
-    let recv_low = receiver.unwrap_or("").to_ascii_lowercase();
-    let cal_low = callee.to_ascii_lowercase();
-    recv_low.contains("log") && (cal_low.starts_with("log") || cal_low == "exception")
+    is_logging_slice_with_full(&full, receiver, callee, raw_expr)
 }
 
 fn fn_language(graph: &WorkGraph, fn_idx: NodeIdx) -> &str {
@@ -1461,13 +1688,12 @@ fn fn_language(graph: &WorkGraph, fn_idx: NodeIdx) -> &str {
 
 fn is_assertion_callee(callee: &str) -> bool {
     let short = callee.rsplit('.').next().unwrap_or(callee).trim();
-    let low = short.to_ascii_lowercase();
-    low.starts_with("assert")
-        || low.starts_with("expect")
-        || low.starts_with("verify")
-        || low == "should"
-        || low == "shouldbe"
-        || low == "shouldequal"
+    starts_with_ascii_ci(short, b"assert")
+        || starts_with_ascii_ci(short, b"expect")
+        || starts_with_ascii_ci(short, b"verify")
+        || short.eq_ignore_ascii_case("should")
+        || short.eq_ignore_ascii_case("shouldbe")
+        || short.eq_ignore_ascii_case("shouldequal")
 }
 
 fn resolve_call_sink_nature(
@@ -1479,16 +1705,29 @@ fn resolve_call_sink_nature(
     if short.is_empty() {
         return None;
     }
-    let short_low = short.to_ascii_lowercase();
     if ce_semantics::ast_common::is_unqualified_ambiguous_http_call(callee) {
         return None;
     }
-    let nat_label = ce_semantics::ast_common::classify_call_literal_nature(callee, arg_pos as usize, "");
+    let nat_label =
+        ce_semantics::ast_common::classify_call_literal_nature(callee, arg_pos as usize, "");
     if let Some(n) = param_nature_from_label(nat_label) {
         return Some(n);
     }
-    if arg_pos == 0 && is_file_log_sink(&callee.to_ascii_lowercase()) {
-        return Some(ParameterNature::FilePath);
+    if arg_pos == 0 {
+        let mut stack_buf = [0u8; 128];
+        let is_log = if callee.is_ascii() && callee.len() <= stack_buf.len() {
+            let bytes = callee.as_bytes();
+            for (dst, &b) in stack_buf[..bytes.len()].iter_mut().zip(bytes) {
+                *dst = b.to_ascii_lowercase();
+            }
+            std::str::from_utf8(&stack_buf[..bytes.len()])
+                .is_ok_and(is_file_log_sink)
+        } else {
+            is_file_log_sink(&callee.to_ascii_lowercase())
+        };
+        if is_log {
+            return Some(ParameterNature::FilePath);
+        }
     }
     if arg_pos == 0
         && profile.http_client_methods.iter().any(|m| {
@@ -1506,7 +1745,7 @@ fn resolve_call_sink_nature(
         && profile
             .sql_sink_methods
             .iter()
-            .any(|m| m.eq_ignore_ascii_case(callee) || m.eq_ignore_ascii_case(&short_low))
+            .any(|m| m.eq_ignore_ascii_case(callee) || m.eq_ignore_ascii_case(short))
     {
         return Some(ParameterNature::SqlQuery);
     }
@@ -1514,7 +1753,7 @@ fn resolve_call_sink_nature(
         && profile
             .http_client_methods
             .iter()
-            .any(|m| m.eq_ignore_ascii_case(&short_low))
+            .any(|m| m.eq_ignore_ascii_case(short))
     {
         return Some(ParameterNature::UrlOrRoute);
     }
@@ -1624,8 +1863,7 @@ fn strip_leading_sql_comments(raw: &str) -> &str {
     s
 }
 
-fn ident_tokens(expr: &str) -> Vec<&str> {
-    let mut out = Vec::new();
+fn for_each_ident_token<'a>(expr: &'a str, mut f: impl FnMut(&'a str)) {
     let bytes = expr.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -1635,12 +1873,11 @@ fn ident_tokens(expr: &str) -> Vec<&str> {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            out.push(&expr[start..i]);
+            f(&expr[start..i]);
         } else {
             i += 1;
         }
     }
-    out
 }
 
 fn unquote_simple(raw: &str) -> Option<String> {
@@ -1744,7 +1981,7 @@ fn select_semantic_object_prop(
     expr: &str,
     callee: &str,
     owner_file: Option<NodeIdx>,
-    const_by_file: &FxHashMap<(NodeIdx, String), String>,
+    const_by_file: &FxHashMap<NodeIdx, FxHashMap<&str, &str>>,
 ) -> Option<(String, Option<String>, Option<ParameterNature>)> {
     let props = extract_object_props(expr);
     if props.is_empty() {
@@ -1752,8 +1989,14 @@ fn select_semantic_object_prop(
     }
     let mut fallback: Option<(String, Option<String>, Option<ParameterNature>)> = None;
     for (k, v) in props {
-        let inner_val = unquote_simple(&v)
-            .or_else(|| owner_file.and_then(|f| const_by_file.get(&(f, v.clone())).cloned()));
+        let inner_val = unquote_simple(&v).or_else(|| {
+            owner_file.and_then(|f| {
+                const_by_file
+                    .get(&f)
+                    .and_then(|m| m.get(v.as_str()))
+                    .map(|s| (*s).to_owned())
+            })
+        });
         let nat = resolve_object_prop_nature(callee, &k, inner_val.as_deref());
         if nat.is_some() {
             return Some((k, inner_val, nat));

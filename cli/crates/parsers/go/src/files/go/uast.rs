@@ -778,6 +778,9 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
         };
 
         let mut param_ids = Vec::new();
+        if is_method && let Some(recv) = node.child_by_field_name("receiver") {
+            lower_parameter_list(arena, recv, source, true, &mut param_ids);
+        }
         if let Some(pl) = node.child_by_field_name("parameters") {
             lower_parameter_list(arena, pl, source, false, &mut param_ids);
         }
@@ -895,7 +898,49 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
                         }
                     } else if c.kind_id() == k.range_clause {
                         if let Some(right) = c.child_by_field_name("right") {
-                            extra.push(convert_node(arena, right, source));
+                            let right_id = convert_node(arena, right, source);
+                            let mut left_idents = Vec::new();
+                            if let Some(left) = c.child_by_field_name("left") {
+                                if left.kind_id() == k.expression_list {
+                                    let mut lc = left.walk();
+                                    if lc.goto_first_child() {
+                                        loop {
+                                            let ln = lc.node();
+                                            if ln.kind_id() == k.identifier {
+                                                left_idents.push(ln);
+                                            }
+                                            if !lc.goto_next_sibling() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else if left.kind_id() == k.identifier {
+                                    left_idents.push(left);
+                                }
+                            }
+                            if left_idents.len() == 2
+                                && node_text_trimmed(left_idents[1], source) != "_"
+                            {
+                                let idx_expr = arena.alloc(
+                                    ts_node_span(right),
+                                    NodePayload::IndexExpression {
+                                        object: Some(right_id),
+                                        index: None,
+                                    },
+                                );
+                                extra.push(arena.alloc(
+                                    ts_node_span(c),
+                                    NodePayload::VariableDeclaration {
+                                        name: ts_node_slice(left_idents[1]),
+                                        modifiers: SyntaxModifiers::NONE,
+                                        is_global: false,
+                                        type_ref: None,
+                                        initializer: Some(idx_expr),
+                                    },
+                                ));
+                            } else {
+                                extra.push(right_id);
+                            }
                         }
                     } else if condition.is_none() {
                         condition = Some(convert_node(arena, c, source));

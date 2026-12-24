@@ -703,12 +703,26 @@ contract TreasuryVault is Ownable {
     assert!(
         spf.nodes
             .iter()
-            .any(|n| n.kind == NodeKind::Endpoint && n.name == "RPC /TreasuryVault/deposit")
+            .any(|n| n.kind == NodeKind::Function && n.name == "deposit")
     );
     assert!(
         spf.nodes
             .iter()
-            .any(|n| n.kind == NodeKind::Topic && n.name == "TreasuryVault.Deposited")
+            .any(|n| n.kind == NodeKind::Member && n.name == "Deposited")
+    );
+    assert!(
+        !spf.nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Endpoint),
+        "Solidity contract methods must NOT emit phantom Endpoint nodes; got {:?}",
+        spf.nodes
+    );
+    assert!(
+        !spf.nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Topic),
+        "Solidity contract events must NOT emit phantom broker Topic nodes; got {:?}",
+        spf.nodes
     );
 
     // Move

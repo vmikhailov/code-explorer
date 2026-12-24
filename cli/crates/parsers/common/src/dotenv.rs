@@ -40,17 +40,19 @@ impl FileParser for DotEnvParser {
         true
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
-        let low = rel_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(rel_path)
-            .to_ascii_lowercase();
-        low == ".env"
-            || low.starts_with(".env.")
-            || low.ends_with(".env")
-            || low.ends_with(".env.example")
-            || low.ends_with(".env.sample")
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        let fb = fname.as_bytes();
+        fname.eq_ignore_ascii_case(".env")
+            || (fb.len() > 5 && fb[..5].eq_ignore_ascii_case(b".env."))
+            || (fb.len() >= 4 && fb[fb.len() - 4..].eq_ignore_ascii_case(b".env"))
+            || (fb.len() >= 12 && fb[fb.len() - 12..].eq_ignore_ascii_case(b".env.example"))
+            || (fb.len() >= 11 && fb[fb.len() - 11..].eq_ignore_ascii_case(b".env.sample"))
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {

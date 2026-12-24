@@ -24,7 +24,7 @@ fn infra_platform_registers_all_file_parser_ids() {
     assert!(FILE_PARSER_IDS.contains(&helm_tpl::ID));
     assert!(FILE_PARSER_IDS.contains(&jsonnet::ID));
     assert!(FILE_PARSER_IDS.contains(&systemd::ID));
-    assert_eq!(FILE_PARSER_IDS.len(), 16);
+    assert_eq!(FILE_PARSER_IDS.len(), 17);
 }
 
 #[test]

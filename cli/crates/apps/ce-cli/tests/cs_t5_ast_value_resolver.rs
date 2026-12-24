@@ -229,7 +229,7 @@ import "net/http"
 
 const (
     Prefix = "https://store"
-    OrdersUrl = Prefix + ".example.com/orders"
+    OrdersUrl = Prefix + ".acme-svc.io/orders"
 )
 
 func Notify() {
@@ -241,8 +241,8 @@ func Notify() {
     let store = ws.scan();
     let exts = query_strings(&store, "MATCH (e:ExternalService) RETURN e.target");
     assert!(
-        exts.iter().any(|e| e == "https://store.example.com/orders"),
-        "expected resolved Go constant URL https://store.example.com/orders, got: {exts:?}"
+        exts.iter().any(|e| e == "https://store.acme-svc.io/orders"),
+        "expected resolved Go constant URL https://store.acme-svc.io/orders, got: {exts:?}"
     );
 }
 

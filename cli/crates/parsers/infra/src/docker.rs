@@ -44,13 +44,14 @@ impl FileParser for DockerParser {
         ]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
-        let fname = rel_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(rel_path)
-            .to_ascii_lowercase();
-        is_dockerfile_name(&fname) || is_compose_filename(&fname)
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        is_dockerfile_name_ci(fname) || is_compose_filename_ci(fname)
     }
 
     #[inline]
@@ -76,13 +77,31 @@ fn is_compose_filename(lower_name: &str) -> bool {
         && (lower_name.ends_with(".yml") || lower_name.ends_with(".yaml"))
 }
 
-fn is_dockerfile_name(lower_name: &str) -> bool {
-    lower_name == "dockerfile"
-        || lower_name.starts_with("dockerfile.")
-        || lower_name.ends_with(".dockerfile")
-        || lower_name == "containerfile"
-        || lower_name.starts_with("containerfile.")
-        || lower_name.ends_with(".containerfile")
+#[inline]
+fn starts_with_ci(s: &str, prefix_lower: &[u8]) -> bool {
+    s.len() >= prefix_lower.len() && s.as_bytes()[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
+}
+
+#[inline]
+fn ends_with_ci(s: &str, suffix_lower: &[u8]) -> bool {
+    s.len() >= suffix_lower.len()
+        && s.as_bytes()[s.len() - suffix_lower.len()..].eq_ignore_ascii_case(suffix_lower)
+}
+
+#[inline]
+fn is_compose_filename_ci(fname: &str) -> bool {
+    (starts_with_ci(fname, b"docker-compose") || starts_with_ci(fname, b"compose"))
+        && (ends_with_ci(fname, b".yml") || ends_with_ci(fname, b".yaml"))
+}
+
+#[inline]
+fn is_dockerfile_name_ci(fname: &str) -> bool {
+    fname.eq_ignore_ascii_case("dockerfile")
+        || starts_with_ci(fname, b"dockerfile.")
+        || ends_with_ci(fname, b".dockerfile")
+        || fname.eq_ignore_ascii_case("containerfile")
+        || starts_with_ci(fname, b"containerfile.")
+        || ends_with_ci(fname, b".containerfile")
 }
 
 /// Joins backslash-continued lines in a Dockerfile into `(start_line_1based, logical_line)`.

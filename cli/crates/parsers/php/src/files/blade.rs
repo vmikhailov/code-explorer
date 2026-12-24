@@ -20,6 +20,16 @@ impl FileParser for BladeParser {
         &[]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["php"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         rel_path.to_ascii_lowercase().ends_with(".blade.php")
     }

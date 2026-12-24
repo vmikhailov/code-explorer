@@ -351,132 +351,17 @@ impl<'a> Extractor<'a> {
                 specifiers,
                 ..
             } => {
-                let target = self
-                    .arena
-                    .slice_trimmed(*imp, self.source)
-                    .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
-                let mod_stem = target
-                    .trim_start_matches('.')
-                    .rsplit(['.', '/'])
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                let al_top = self.arena.slice_trimmed(*alias, self.source);
-                if !target.is_empty() {
-                    self.out.semantics.imports.push(target.to_owned());
-                    self.out.unresolved_refs.push(LocalUnresolvedRef {
-                        source: FILE_LOCAL,
-                        target_name: target.to_owned(),
-                        receiver: (!al_top.is_empty()).then(|| al_top.to_owned()),
-                        kind: RelationshipKind::DependsOn,
-                        line: Some(span.start_line.saturating_add(1)),
-                        col: Some(span.start_col.saturating_add(1)),
-                        call_props: None,
-                    });
-                }
-                if !al_top.is_empty() {
-                    self.imported_symbols.insert(al_top.to_owned());
-                    if !target.is_empty() {
-                        self.out.semantics.imported_symbol_sources.push((
-                            al_top.to_owned(),
-                            al_top.to_owned(),
-                            target.to_owned(),
-                        ));
-                    }
-                    if !mod_stem.is_empty() {
-                        self.out
-                            .semantics
-                            .import_alias_modules
-                            .push((al_top.to_owned(), mod_stem.to_owned()));
-                    }
-                }
-                if *is_reexport {
-                    for &spec in self.arena.children_of(*specifiers) {
-                        self.visit_top(spec, parent, enclosing_type, enclosing_is_test, depth + 1);
-                    }
-                } else {
-                    let spec_children = self.arena.children_of(*specifiers);
-                    if spec_children.is_empty()
-                        && al_top.is_empty()
-                        && !target.is_empty()
-                        && let Some((mod_prefix, tail)) =
-                            target.rsplit_once("::").or_else(|| target.rsplit_once('.'))
-                    {
-                        let mp = mod_prefix.trim();
-                        let tl = tail.trim();
-                        if !mp.is_empty()
-                            && !tl.is_empty()
-                            && tl != "*"
-                            && tl
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                            && tl.as_bytes()[0].is_ascii_uppercase()
-                        {
-                            self.out.semantics.imported_symbol_sources.push((
-                                tl.to_owned(),
-                                tl.to_owned(),
-                                mp.to_owned(),
-                            ));
-                        }
-                    }
-                    for &spec in spec_children {
-                        let raw_spec = self.expr_text(spec);
-                        let clean = raw_spec
-                            .trim()
-                            .trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'));
-                        for item in clean.split(',') {
-                            let part = item.trim();
-                            let part = part.strip_prefix("type ").map(str::trim).unwrap_or(part);
-                            if part.is_empty() {
-                                continue;
-                            }
-                            if let Some((orig, al)) =
-                                part.split_once(" as ").or_else(|| part.split_once(':'))
-                            {
-                                let o = orig.trim();
-                                let o = o.strip_prefix("type ").map(str::trim).unwrap_or(o);
-                                let a = al.trim();
-                                if !o.is_empty() && !a.is_empty() {
-                                    self.import_aliases.insert(a.to_owned(), o.to_owned());
-                                    self.imported_symbols.insert(a.to_owned());
-                                    if !target.is_empty() {
-                                        self.out.semantics.imported_symbol_sources.push((
-                                            a.to_owned(),
-                                            o.to_owned(),
-                                            target.to_owned(),
-                                        ));
-                                    }
-                                    if !mod_stem.is_empty() {
-                                        self.out
-                                            .semantics
-                                            .import_alias_modules
-                                            .push((a.to_owned(), mod_stem.to_owned()));
-                                    }
-                                }
-                            } else if part
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-                            {
-                                self.imported_symbols.insert(part.to_owned());
-                                if !target.is_empty() {
-                                    self.out.semantics.imported_symbol_sources.push((
-                                        part.to_owned(),
-                                        part.to_owned(),
-                                        target.to_owned(),
-                                    ));
-                                }
-                                if !mod_stem.is_empty()
-                                    && matches!(part, "router" | "routes")
-                                {
-                                    self.out
-                                        .semantics
-                                        .import_alias_modules
-                                        .push((part.to_owned(), mod_stem.to_owned()));
-                                }
-                            }
-                        }
-                    }
-                }
+                self.extract_import_declaration(
+                    span,
+                    *imp,
+                    *alias,
+                    *is_reexport,
+                    *specifiers,
+                    parent,
+                    enclosing_type,
+                    enclosing_is_test,
+                    depth,
+                );
             }
             NodePayload::TypeDeclaration {
                 kind,
@@ -783,6 +668,30 @@ impl<'a> Extractor<'a> {
         }
         self.record_decorators(annotations, type_local, parent, name, true, is_test, depth);
 
+        // For Go defined slice/array types (`type errorMsgs []*Error`, `type methodTrees []methodTree`),
+        // record the element type under synthetic key `"[]"` so indexing / `range` resolves elements.
+        if self.language == "go" && kind == TypeSyntaxKind::TypeAlias {
+            let raw_decl = span.slice().as_trimmed(self.source);
+            if let Some(after_name) = raw_decl.strip_prefix(name).map(|s| s.trim_start()) {
+                let after_eq = after_name.strip_prefix('=').unwrap_or(after_name).trim_start();
+                if let Some(elem_raw) = after_eq.strip_prefix("[]").or_else(|| {
+                    after_eq
+                        .strip_prefix('[')
+                        .and_then(|s| s.split_once(']').map(|(_, rest)| rest))
+                }) {
+                    let elem_ty = elem_raw.trim();
+                    let short = strip_generics(elem_ty);
+                    if is_non_primitive_type(short) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: type_local,
+                            var_name: "[]".to_owned(),
+                            type_name: binding_type_name(elem_ty, "go"),
+                        });
+                    }
+                }
+            }
+        }
+
         let profile = self.semantics.semantic_profile();
         let mut base_names = Vec::new();
         let mut is_db_context = false;
@@ -805,6 +714,13 @@ impl<'a> Extractor<'a> {
                         is_db_context = true;
                     }
                     base_names.push(raw_base.clone());
+                    if self.language == "go" && !is_iface && is_non_primitive_type(short) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: type_local,
+                            var_name: short.to_owned(),
+                            type_name: binding_type_name(&raw_base, self.language),
+                        });
+                    }
                     let is_non_concrete_decl = matches!(
                         kind,
                         TypeSyntaxKind::Interface
@@ -1028,6 +944,18 @@ impl<'a> Extractor<'a> {
         self.record_decorators(annotations, fn_local, parent, name, false, is_test, depth);
 
         if let Some(rt) = ret_str {
+            if self.language == "go" && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
+                for (rname, rtype) in extract_go_named_returns(&rt) {
+                    let short = strip_generics(&rtype);
+                    if is_non_primitive_type(short) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: fn_local,
+                            var_name: rname,
+                            type_name: binding_type_name(&rtype, "go"),
+                        });
+                    }
+                }
+            }
             let short = strip_generics(&rt);
             if is_non_primitive_type(short) {
                 self.out.unresolved_refs.push(LocalUnresolvedRef {
@@ -1042,18 +970,48 @@ impl<'a> Extractor<'a> {
             }
         }
 
-        let eff_receiver = if !recv_text.is_empty() {
-            Some(recv_text.to_owned())
+        let csharp_ext_receiver: Option<String> = if self.language == "csharp"
+            && modifiers.contains(SyntaxModifiers::STATIC)
+            && let Some(&first_pid) = param_ids.first()
+            && let Some(pn) = self.arena.get(first_pid)
+            && pn.span.slice().as_trimmed(self.source).starts_with("this ")
+            && let NodePayload::ParameterDeclaration {
+                type_ref: Some(tr), ..
+            } = &pn.payload
+        {
+            let dt = self.type_ref_text(*tr);
+            let short = strip_generics(&dt);
+            (!short.is_empty()).then(|| short.to_owned())
+        } else {
+            None
+        };
+        let is_kotlin_ext = self.language == "kotlin" && !recv_text.is_empty();
+        let is_extension = csharp_ext_receiver.is_some() || is_kotlin_ext;
+        let eff_receiver = if let Some(cs_recv) = csharp_ext_receiver {
+            Some(cs_recv)
+        } else if !recv_text.is_empty() {
+            let clean_recv = strip_generics(recv_text).trim_end_matches('?').trim();
+            (!clean_recv.is_empty()).then(|| clean_recv.to_owned())
         } else if parent == FILE_LOCAL {
             enclosing_type.filter(|s| !s.is_empty()).map(str::to_owned)
         } else {
             None
         };
-        if local_loop > 0 || eff_receiver.is_some() {
+        if is_kotlin_ext && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
+            let short = strip_generics(recv_text).trim_end_matches('?').trim();
+            if is_non_primitive_type(short) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: fn_local,
+                    var_name: "this".to_owned(),
+                    type_name: short.to_owned(),
+                });
+            }
+        }
+        if local_loop > 0 || eff_receiver.is_some() || is_extension {
             self.out.fn_hints.push((
                 fn_local,
                 FunctionScratchHints {
-                    is_extension: false,
+                    is_extension,
                     receiver_type: eff_receiver,
                     trait_name: None,
                     local_max_loop_depth: local_loop,
@@ -1118,12 +1076,13 @@ impl<'a> Extractor<'a> {
                 }
                 if let Some(ref dt) = ptype {
                     let short = strip_generics(dt);
+                    let bound_ty = binding_type_name(dt, self.language);
                     if is_non_primitive_type(short) {
                         if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
                             self.out.var_bindings.push(LocalVarBinding {
                                 scope: fn_local,
                                 var_name: pname.to_owned(),
-                                type_name: short.to_owned(),
+                                type_name: bound_ty,
                             });
                         }
                         self.out.unresolved_refs.push(LocalUnresolvedRef {
@@ -1416,11 +1375,12 @@ impl<'a> Extractor<'a> {
                 line: start_line,
             });
             let short = strip_generics(&raw_dt);
+            let bound_ty = binding_type_name(&raw_dt, self.language);
             if is_non_primitive_type(short) {
                 self.out.var_bindings.push(LocalVarBinding {
                     scope: parent,
                     var_name: name.to_owned(),
-                    type_name: short.to_owned(),
+                    type_name: bound_ty,
                 });
                 self.out.unresolved_refs.push(LocalUnresolvedRef {
                     source: m_local,
@@ -1483,7 +1443,7 @@ impl<'a> Extractor<'a> {
                 self.out.var_bindings.push(LocalVarBinding {
                     scope: enclosing,
                     var_name: name.to_owned(),
-                    type_name: short.to_owned(),
+                    type_name: binding_type_name(&dt, self.language),
                 });
             }
         }
@@ -1494,12 +1454,53 @@ impl<'a> Extractor<'a> {
                     var_name: name.to_owned(),
                     type_name: ctor_ty,
                 });
+            } else if let Some(lambda_ret_ty) = self.inferred_lambda_return_type(init_id) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: enclosing,
+                    var_name: format!("{name}()"),
+                    type_name: lambda_ret_ty,
+                });
             } else if let Some(container_ty) = self.inferred_builtin_container_type(init_id) {
                 self.out.var_bindings.push(LocalVarBinding {
                     scope: enclosing,
                     var_name: name.to_owned(),
                     type_name: container_ty.to_owned(),
                 });
+            } else if let Some(NodePayload::TypeCastExpression {
+                target_type: Some(tr),
+                ..
+            }) = self.arena.get(init_id).map(|n| &n.payload)
+            {
+                let dt = self.type_ref_text(*tr);
+                let short = strip_generics(&dt);
+                if is_non_primitive_type(short) {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: enclosing,
+                        var_name: name.to_owned(),
+                        type_name: binding_type_name(&dt, self.language),
+                    });
+                }
+            } else if let Some(call_marker) = self.concise_call_expr_marker(init_id) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: enclosing,
+                    var_name: name.to_owned(),
+                    type_name: call_marker,
+                });
+            } else if let Some(NodePayload::IndexExpression { object: Some(obj), .. }) =
+                self.arena.get(init_id).map(|n| &n.payload)
+            {
+                let obj_txt = self.expr_text(*obj);
+                if !obj_txt.is_empty()
+                    && obj_txt.len() <= 200
+                    && !obj_txt.contains('(')
+                    && !obj_txt.contains("=>")
+                {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: enclosing,
+                        var_name: name.to_owned(),
+                        type_name: format!("{obj_txt}[]"),
+                    });
+                }
             } else if matches!(
                 self.arena.get(init_id).map(|n| &n.payload),
                 Some(
@@ -1690,6 +1691,25 @@ impl<'a> Extractor<'a> {
         };
         let span = node.span;
         match &node.payload {
+            NodePayload::ImportDeclaration {
+                source: imp,
+                alias,
+                is_reexport,
+                specifiers,
+                ..
+            } => {
+                self.extract_import_declaration(
+                    span,
+                    *imp,
+                    *alias,
+                    *is_reexport,
+                    *specifiers,
+                    FILE_LOCAL,
+                    None,
+                    enclosing_is_test,
+                    depth,
+                );
+            }
             NodePayload::TypeDeclaration {
                 kind,
                 name,
@@ -1768,6 +1788,37 @@ impl<'a> Extractor<'a> {
                         depth + 1,
                     );
                 } else {
+                    if self
+                        .effective_policy(enclosing_is_test)
+                        .contains(ExtractionPolicy::VAR_BINDINGS)
+                    {
+                        for &pid in self.arena.children_of(*parameters) {
+                            if let Some(pn) = self.arena.get(pid)
+                                && let NodePayload::ParameterDeclaration {
+                                    name: pname_s,
+                                    type_ref: Some(tr),
+                                    ..
+                                } = &pn.payload
+                            {
+                                let pname = self.arena.slice_trimmed(*pname_s, self.source);
+                                if !pname.is_empty() && pname != "_" {
+                                    let dt = self.type_ref_text(*tr);
+                                    let short = strip_generics(&dt);
+                                    if is_non_primitive_type(short)
+                                        && !self.out.var_bindings.iter().rev().any(|vb| {
+                                            vb.scope == enclosing && vb.var_name == pname
+                                        })
+                                    {
+                                        self.out.var_bindings.push(LocalVarBinding {
+                                            scope: enclosing,
+                                            var_name: pname.to_owned(),
+                                            type_name: binding_type_name(&dt, self.language),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let mut kids = Vec::new();
                     self.arena.visit_direct_children(nid, |c| kids.push(c));
                     for c in kids {
@@ -4274,7 +4325,15 @@ impl<'a> Extractor<'a> {
     }
 
     fn inferred_constructor_type(&self, nid: NodeId) -> Option<String> {
-        let node = self.arena.get(nid)?;
+        let mut node = self.arena.get(nid)?;
+        if let NodePayload::UnaryExpression {
+            operator,
+            operand: Some(inner),
+        } = &node.payload
+            && self.arena.slice_trimmed(*operator, self.source) == "&"
+        {
+            node = self.arena.get(*inner)?;
+        }
         if let NodePayload::CallExpression {
             kind: CallSyntaxKind::Constructor,
             method,
@@ -4290,10 +4349,332 @@ impl<'a> Extractor<'a> {
             };
             let short = strip_generics(&raw);
             if is_non_primitive_type(short) {
-                return Some(short.to_owned());
+                return Some(binding_type_name(&raw, self.language));
+            }
+        }
+        if self.language == "go"
+            && matches!(
+                node.payload,
+                NodePayload::CollectionExpression {
+                    kind: CollectionSyntaxKind::Object,
+                    ..
+                }
+            )
+        {
+            let raw = node.span.slice().as_trimmed(self.source);
+            if let Some((head, _)) = raw.split_once('{') {
+                let ty = head.trim();
+                if !ty.is_empty()
+                    && ty.len() <= 120
+                    && !ty.contains(char::is_whitespace)
+                    && !ty.contains('(')
+                    && !ty.starts_with("struct")
+                    && !ty.starts_with("map[")
+                {
+                    let short = strip_generics(ty);
+                    if is_non_primitive_type(short) {
+                        return Some(binding_type_name(ty, self.language));
+                    }
+                }
             }
         }
         None
+    }
+
+    fn inferred_lambda_return_type(&self, nid: NodeId) -> Option<String> {
+        let node = self.arena.get(nid)?;
+        let lambda_id = match &node.payload {
+            NodePayload::LambdaExpression { .. } => nid,
+            NodePayload::CallExpression { arguments, .. } => {
+                let args = self.arena.children_of(*arguments);
+                if args.len() != 1 {
+                    return None;
+                }
+                let arg_expr = match self.arena.get(args[0]).map(|a| &a.payload) {
+                    Some(NodePayload::Argument {
+                        expression: Some(e),
+                        ..
+                    }) => *e,
+                    _ => args[0],
+                };
+                if matches!(
+                    self.arena.get(arg_expr).map(|n| &n.payload),
+                    Some(NodePayload::LambdaExpression { .. })
+                ) {
+                    arg_expr
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let lnode = self.arena.get(lambda_id)?;
+        let NodePayload::LambdaExpression {
+            body: Some(body_id),
+            ..
+        } = &lnode.payload
+        else {
+            return None;
+        };
+        let bnode = self.arena.get(*body_id)?;
+        let start = lnode.span.start_byte as usize;
+        let body_start = bnode.span.start_byte as usize;
+        if start >= body_start || body_start > self.source.len() {
+            return None;
+        }
+        let header = self.source.get(start..body_start)?.trim();
+        let close_paren = header.rfind(')')?;
+        let tail = header[close_paren + 1..]
+            .trim()
+            .trim_start_matches("->")
+            .trim_start_matches(':')
+            .trim_end_matches("=>")
+            .trim();
+        if tail.is_empty() || tail.len() > 120 || tail.contains('{') || tail.contains('\n') {
+            return None;
+        }
+        let first = if let Some(inner) = tail.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            inner.split(',').next().unwrap_or("").trim()
+        } else {
+            tail
+        };
+        let ty_token = first.split_whitespace().last().unwrap_or(first).trim();
+        let short = strip_generics(ty_token);
+        if is_non_primitive_type(short) {
+            Some(binding_type_name(ty_token, self.language))
+        } else {
+            None
+        }
+    }
+
+    fn concise_call_expr_marker(&self, nid: NodeId) -> Option<String> {
+        let node = self.arena.get(nid)?;
+        let NodePayload::CallExpression {
+            kind,
+            callee,
+            receiver,
+            method,
+            ..
+        } = &node.payload
+        else {
+            return None;
+        };
+        if *kind == CallSyntaxKind::Constructor {
+            return None;
+        }
+        let recv = self.arena.slice_trimmed(*receiver, self.source);
+        let meth = self.arena.slice_trimmed(*method, self.source);
+        if recv.is_empty() && matches!(meth, "require" | "import") {
+            return None;
+        }
+        let head = if !recv.is_empty() && !meth.is_empty() {
+            format!("{recv}.{meth}()")
+        } else if !meth.is_empty() {
+            format!("{meth}()")
+        } else if let Some(cid) = callee {
+            let txt = self.expr_text(*cid);
+            if txt.is_empty() {
+                return None;
+            }
+            format!("{txt}()")
+        } else {
+            return None;
+        };
+        (head.len() <= 160 && !head.contains('\n')).then_some(head)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_import_declaration(
+        &mut self,
+        span: ce_uast::TextSpan,
+        imp: ce_uast::SourceSlice,
+        alias: ce_uast::SourceSlice,
+        is_reexport: bool,
+        specifiers: NodeRange,
+        parent: LocalNodeIdx,
+        enclosing_type: Option<&str>,
+        enclosing_is_test: bool,
+        depth: usize,
+    ) {
+        let target = self
+            .arena
+            .slice_trimmed(imp, self.source)
+            .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        // Normalize Python dot-relative imports (`.ctx` -> `./ctx`, `.sansio.app` -> `./sansio/app`,
+        // `..helpers` -> `../helpers`) so relative file resolution matches them deterministically.
+        let py_rel_prefix: Option<String> = if self.language == "python" && target.starts_with('.') {
+            let dots = target.bytes().take_while(|&b| b == b'.').count();
+            let rest = &target[dots..];
+            let base = if dots <= 1 {
+                ".".to_owned()
+            } else {
+                vec![".."; dots - 1].join("/")
+            };
+            if rest.is_empty() {
+                Some(base)
+            } else {
+                Some(format!("{base}/{}", rest.replace('.', "/")))
+            }
+        } else {
+            None
+        };
+        let py_pure_dots = self.language == "python"
+            && !target.is_empty()
+            && target.bytes().all(|b| b == b'.');
+        let resolved_target = py_rel_prefix.as_deref().unwrap_or(target);
+        let mod_stem = target
+            .trim_start_matches('.')
+            .rsplit(['.', '/'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let al_top = self.arena.slice_trimmed(alias, self.source);
+        if !target.is_empty() {
+            self.out.semantics.imports.push(target.to_owned());
+            self.out.unresolved_refs.push(LocalUnresolvedRef {
+                source: FILE_LOCAL,
+                target_name: resolved_target.to_owned(),
+                receiver: (!al_top.is_empty()).then(|| al_top.to_owned()),
+                kind: RelationshipKind::DependsOn,
+                line: Some(span.start_line.saturating_add(1)),
+                col: Some(span.start_col.saturating_add(1)),
+                call_props: None,
+            });
+        }
+        if !al_top.is_empty() {
+            self.imported_symbols.insert(al_top.to_owned());
+            if !target.is_empty() {
+                self.out.semantics.imported_symbol_sources.push((
+                    al_top.to_owned(),
+                    al_top.to_owned(),
+                    target.to_owned(),
+                ));
+            }
+            if !mod_stem.is_empty() {
+                self.out
+                    .semantics
+                    .import_alias_modules
+                    .push((al_top.to_owned(), mod_stem.to_owned()));
+            }
+        }
+        if is_reexport {
+            for &spec in self.arena.children_of(specifiers) {
+                self.visit_top(spec, parent, enclosing_type, enclosing_is_test, depth + 1);
+            }
+        } else {
+            let spec_children = self.arena.children_of(specifiers);
+            if spec_children.is_empty()
+                && al_top.is_empty()
+                && !target.is_empty()
+                && let Some((mod_prefix, tail)) =
+                    target.rsplit_once("::").or_else(|| target.rsplit_once('.'))
+            {
+                let mp = mod_prefix.trim();
+                let tl = tail.trim();
+                if !mp.is_empty()
+                    && !tl.is_empty()
+                    && tl != "*"
+                    && tl
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && tl.as_bytes()[0].is_ascii_uppercase()
+                {
+                    self.out.semantics.imported_symbol_sources.push((
+                        tl.to_owned(),
+                        tl.to_owned(),
+                        mp.to_owned(),
+                    ));
+                }
+            }
+            for &spec in spec_children {
+                let raw_spec = self.expr_text(spec);
+                let clean = raw_spec
+                    .trim()
+                    .trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'));
+                for item in clean.split(',') {
+                    let part = item.trim();
+                    let part = part.strip_prefix("type ").map(str::trim).unwrap_or(part);
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if let Some((orig, al)) =
+                        part.split_once(" as ").or_else(|| part.split_once(':'))
+                    {
+                        let o = orig.trim();
+                        let o = o.strip_prefix("type ").map(str::trim).unwrap_or(o);
+                        let a = al.trim();
+                        if !o.is_empty() && !a.is_empty() {
+                            self.import_aliases.insert(a.to_owned(), o.to_owned());
+                            self.imported_symbols.insert(a.to_owned());
+                            if !target.is_empty() {
+                                self.out.semantics.imported_symbol_sources.push((
+                                    a.to_owned(),
+                                    o.to_owned(),
+                                    target.to_owned(),
+                                ));
+                            }
+                            if !mod_stem.is_empty() {
+                                self.out
+                                    .semantics
+                                    .import_alias_modules
+                                    .push((a.to_owned(), mod_stem.to_owned()));
+                            } else if py_pure_dots
+                                && let Some(ref base) = py_rel_prefix
+                            {
+                                self.out.unresolved_refs.push(LocalUnresolvedRef {
+                                    source: FILE_LOCAL,
+                                    target_name: format!("{base}/{o}"),
+                                    receiver: Some(a.to_owned()),
+                                    kind: RelationshipKind::DependsOn,
+                                    line: Some(span.start_line.saturating_add(1)),
+                                    col: Some(span.start_col.saturating_add(1)),
+                                    call_props: None,
+                                });
+                                self.out
+                                    .semantics
+                                    .import_alias_modules
+                                    .push((a.to_owned(), o.to_owned()));
+                            }
+                        }
+                    } else if part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                    {
+                        self.imported_symbols.insert(part.to_owned());
+                        if !target.is_empty() {
+                            self.out.semantics.imported_symbol_sources.push((
+                                part.to_owned(),
+                                part.to_owned(),
+                                target.to_owned(),
+                            ));
+                        }
+                        if py_pure_dots
+                            && let Some(ref base) = py_rel_prefix
+                        {
+                            self.out.unresolved_refs.push(LocalUnresolvedRef {
+                                source: FILE_LOCAL,
+                                target_name: format!("{base}/{part}"),
+                                receiver: Some(part.to_owned()),
+                                kind: RelationshipKind::DependsOn,
+                                line: Some(span.start_line.saturating_add(1)),
+                                col: Some(span.start_col.saturating_add(1)),
+                                call_props: None,
+                            });
+                            self.out
+                                .semantics
+                                .import_alias_modules
+                                .push((part.to_owned(), part.to_owned()));
+                        }
+                        if !mod_stem.is_empty() && matches!(part, "router" | "routes") {
+                            self.out
+                                .semantics
+                                .import_alias_modules
+                                .push((part.to_owned(), mod_stem.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn count_string_literals(&self, nid: NodeId, depth: usize) -> u32 {
@@ -4511,10 +4892,129 @@ fn unquote_literal(raw: &str) -> String {
     raw.to_owned()
 }
 
+fn strip_type_prefixes(mut s: &str) -> &str {
+    loop {
+        let prev = s;
+        s = s.trim();
+        if let Some(rest) = s.strip_prefix("...") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("[]") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("<-chan ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("chan<- ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("chan ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("mut ") {
+            s = rest;
+        } else {
+            s = s.trim_start_matches(['*', '&']);
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s.trim()
+}
+
 fn strip_generics(raw: &str) -> &str {
-    let before = raw.split(['<', '(']).next().unwrap_or(raw).trim();
-    let trimmed = before.trim_end_matches(['?', '[', ']', '&', '*']).trim();
-    trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim()
+    let stripped = strip_type_prefixes(raw);
+    let before = stripped.split(['<', '(']).next().unwrap_or(stripped).trim();
+    let before_bracket = match before.find('[') {
+        Some(idx) if idx > 0 => before[..idx].trim(),
+        _ => before,
+    };
+    let trimmed = before_bracket.trim_end_matches(['?', '[', ']', '&', '*']).trim();
+    let leaf = trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim();
+    strip_type_prefixes(leaf)
+}
+
+fn extract_go_named_returns(raw_ret: &str) -> Vec<(String, String)> {
+    let trimmed = raw_ret.trim();
+    let Some(inner) = trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                parts.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+
+    let mut out = Vec::new();
+    let mut carried_ty: Option<&str> = None;
+    for part in parts.into_iter().rev() {
+        if part.is_empty() {
+            continue;
+        }
+        let is_compound_unnamed = part.starts_with("func(")
+            || part.starts_with("chan ")
+            || part.starts_with("<-chan ")
+            || part.starts_with("chan<- ")
+            || part.starts_with("struct{")
+            || part.starts_with("interface{");
+        if is_compound_unnamed {
+            carried_ty = None;
+            continue;
+        }
+        if let Some((first, rest)) = part.split_once(char::is_whitespace) {
+            let vname = first.trim();
+            let vty = rest.trim();
+            if !vname.is_empty()
+                && vname != "_"
+                && !vty.is_empty()
+                && vname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && vname.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            {
+                carried_ty = Some(vty);
+                out.push((vname.to_owned(), vty.to_owned()));
+            } else {
+                carried_ty = None;
+            }
+        } else if let Some(ty) = carried_ty
+            && part != "_"
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && part.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        {
+            out.push((part.to_owned(), ty.to_owned()));
+        } else {
+            carried_ty = None;
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn binding_type_name(raw: &str, language: &str) -> String {
+    if language == "go" {
+        let stripped = strip_type_prefixes(raw);
+        let before = stripped.split(['<', '(']).next().unwrap_or(stripped).trim();
+        let before_bracket = match before.find('[') {
+            Some(idx) if idx > 0 => before[..idx].trim(),
+            _ => before,
+        };
+        let cleaned = before_bracket.trim_end_matches(['?', '[', ']', '&', '*']).trim();
+        if let Some((pkg, ty)) = cleaned.split_once('.')
+            && !pkg.is_empty()
+            && !ty.is_empty()
+            && !ty.contains('.')
+            && pkg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return format!("{pkg}.{ty}");
+        }
+    }
+    strip_generics(raw).to_owned()
 }
 
 fn collect_bracket_type_args(raw: &str, out: &mut Vec<String>) {
@@ -5376,5 +5876,36 @@ mod tests {
         assert!(!is_relevant_config_kv_value("5432"));
         assert!(!is_relevant_config_kv_value("line1\nline2"));
         assert!(is_relevant_config_kv_value("postgres://localhost:5432/orders_db"));
+    }
+
+    #[test]
+    fn go_type_stripping_qualified_bindings_and_named_returns() {
+        assert_eq!(strip_generics("*Context"), "Context");
+        assert_eq!(strip_generics("[]*Error"), "Error");
+        assert_eq!(strip_generics("...Option"), "Option");
+        assert_eq!(strip_generics("*Engine[T]"), "Engine");
+        assert_eq!(strip_generics("&mut OrderService"), "OrderService");
+
+        assert_eq!(binding_type_name("*Context", "go"), "Context");
+        assert_eq!(binding_type_name("http.ResponseWriter", "go"), "http.ResponseWriter");
+        assert_eq!(binding_type_name("*pkg.Engine", "go"), "pkg.Engine");
+        assert_eq!(binding_type_name("http.ResponseWriter", "csharp"), "ResponseWriter");
+
+        assert_eq!(
+            extract_go_named_returns("(c *Context, r *Engine)"),
+            vec![
+                ("c".to_owned(), "*Context".to_owned()),
+                ("r".to_owned(), "*Engine".to_owned()),
+            ]
+        );
+        assert_eq!(
+            extract_go_named_returns("(a, b *Item)"),
+            vec![
+                ("a".to_owned(), "*Item".to_owned()),
+                ("b".to_owned(), "*Item".to_owned()),
+            ]
+        );
+        assert!(extract_go_named_returns("(*Engine, error)").is_empty());
+        assert!(extract_go_named_returns("(func(int) error, error)").is_empty());
     }
 }

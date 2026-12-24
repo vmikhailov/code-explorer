@@ -4,7 +4,7 @@
 //! + `PackageDependency` + `BuildProperty`.
 
 use ce_parser_sdk::{
-    ParseContext, ParseResult, ParserId, ProjectParser, line_span, subslice_offset,
+    ParseContext, ParseResult, ParserId, ProjectParser, line_span,
 };
 use ce_uast::{
     DependencyScope, NodeId, NodePayload, NodeRange, ProjectRoleHint, SourceSlice, TextSpan,
@@ -105,6 +105,11 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         .filter(|s| !s.is_empty())
         .unwrap_or(name_str);
 
+    {
+        let k = arena.intern_str("has_box_json");
+        let v = arena.intern_str("true");
+        props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
+    }
     for prop_key in ["version", "type", "cfengine", "shortDescription"] {
         if let Some(val) = parsed.get(prop_key).and_then(|v| v.as_str())
             && !val.is_empty()
@@ -199,56 +204,70 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     let source = ctx.source;
     let mut arena = UastArena::with_capacity(24);
     let mut props = Vec::new();
-    let mut app_names: Vec<&str> = Vec::new();
+    let mut app_names: Vec<String> = Vec::new();
 
     let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
     for (idx, raw_line) in body.split_inclusive('\n').enumerate() {
-        let trimmed = raw_line.trim();
+        let mut trimmed = raw_line.trim();
         let abs_start = line_start + (raw_line.len() - raw_line.trim_start().len());
         let sp = line_span(abs_start, abs_start + trimmed.len(), idx as u32);
         line_start += raw_line.len();
+
+        if trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("<cfset")
+            && trimmed.as_bytes().get(6).is_some_and(u8::is_ascii_whitespace)
+        {
+            trimmed = trimmed[6..].trim().trim_end_matches('>').trim_end_matches('/').trim();
+        }
 
         let low = trimmed.to_ascii_lowercase();
         if let Some(rest) = low.strip_prefix("this.") {
             let orig_rest = &trimmed[trimmed.len() - rest.len()..];
             if let Some((key_raw, val_raw)) = orig_rest.split_once('=') {
+                if val_raw.trim_start().starts_with('=') {
+                    continue;
+                }
                 let key = key_raw.trim();
-                let val = val_raw
-                    .trim()
-                    .trim_end_matches(';')
-                    .trim()
-                    .trim_matches(['"', '\'']);
-                if !key.is_empty() && !val.is_empty() {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                {
+                    continue;
+                }
+                if let Some(cleaned) = clean_cfml_assignment_value(val_raw) {
                     if key.eq_ignore_ascii_case("name") {
-                        let clean = strip_app_version_suffix(
-                            val.split(['&', '#'])
-                                .next()
-                                .unwrap_or(val)
-                                .trim()
-                                .trim_matches(['"', '\'']),
+                        let name_clean = strip_app_version_suffix(
+                            cleaned.trim_matches(['-', '_', '.', ' ']),
                         );
-                        if !clean.is_empty()
-                            && !app_names.iter().any(|n| n.eq_ignore_ascii_case(clean))
+                        if !name_clean.is_empty()
+                            && !app_names.iter().any(|n| n.eq_ignore_ascii_case(name_clean))
                         {
-                            app_names.push(clean);
+                            app_names.push(name_clean.to_owned());
                         }
                     }
                     let k = arena.intern_str(key);
-                    let off = subslice_offset(source, val);
+                    let v = arena.intern_str(&cleaned);
                     props.push(arena.alloc(
                         sp,
-                        NodePayload::BuildProperty {
-                            key: k,
-                            value: SourceSlice::new(off, off + val.len()),
-                        },
+                        NodePayload::BuildProperty { key: k, value: v },
                     ));
                 }
             }
         }
     }
 
-    let resolved_name = resolve_application_name(&app_names, ctx.file_path);
+    let is_minimal_app = app_names.is_empty() && props.is_empty();
+    let app_name_refs: Vec<&str> = app_names.iter().map(String::as_str).collect();
+    let resolved_name = resolve_application_name(&app_name_refs, ctx.file_path);
     let is_test = cfc_extends_testbox(source);
+    if is_minimal_app {
+        let k = arena.intern_str("cf_minimal_app");
+        let v = arena.intern_str("true");
+        props.push(arena.alloc(
+            doc_span_for(source),
+            NodePayload::BuildProperty { key: k, value: v },
+        ));
+    }
     let role_hint = if is_test {
         ProjectRoleHint::TestSuite
     } else {
@@ -347,25 +366,35 @@ fn parse_application_cfm(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     let mut props = Vec::new();
     let mut app_name: Option<String> = None;
 
+    let has_cfapp = find_cfapplication_tag(source).is_some();
     if let Some((tag_start, tag_end)) = find_cfapplication_tag(source) {
         let tag_body = &source[tag_start..tag_end];
-        if let Some(val) = extract_tag_attr(tag_body, "name") {
-            let clean = strip_app_version_suffix(val.trim());
+        if let Some(val) = extract_tag_attr(tag_body, "name")
+            && let Some(cleaned) = clean_cfml_assignment_value(val)
+        {
+            let clean = strip_app_version_suffix(cleaned.trim_matches(['-', '_', '.', ' ']));
             if !clean.is_empty() {
                 app_name = Some(clean.to_owned());
             }
         }
-        if let Some(ds) = extract_tag_attr(tag_body, "datasource") {
-            let ds_trim = ds.trim();
-            if !ds_trim.is_empty() {
-                let k = arena.intern_str("datasource");
-                let v = arena.intern_str(ds_trim);
-                props.push(arena.alloc(
-                    doc_span_for(source),
-                    NodePayload::BuildProperty { key: k, value: v },
-                ));
-            }
+        if let Some(ds) = extract_tag_attr(tag_body, "datasource")
+            && let Some(ds_clean) = clean_cfml_assignment_value(ds)
+        {
+            let k = arena.intern_str("datasource");
+            let v = arena.intern_str(&ds_clean);
+            props.push(arena.alloc(
+                doc_span_for(source),
+                NodePayload::BuildProperty { key: k, value: v },
+            ));
         }
+    }
+    if !has_cfapp {
+        let k = arena.intern_str("cf_minimal_app");
+        let v = arena.intern_str("true");
+        props.push(arena.alloc(
+            doc_span_for(source),
+            NodePayload::BuildProperty { key: k, value: v },
+        ));
     }
 
     let is_test = false;
@@ -398,6 +427,97 @@ fn parse_application_cfm(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     Ok((arena, doc))
 }
 
+fn strip_cfml_interpolations(raw: &str) -> String {
+    if !raw.contains('#') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'#' {
+                out.push('#');
+                i += 2;
+                continue;
+            }
+            if let Some(rel_end) = raw[i + 1..].find('#') {
+                i += 1 + rel_end + 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn split_cfml_concat_parts(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut hash_depth = false;
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'#' {
+                    hash_depth = !hash_depth;
+                } else if b == b'&' && !hash_depth {
+                    parts.push(raw[start..i].trim());
+                    start = i + 1;
+                }
+            }
+        }
+    }
+    parts.push(raw[start..].trim());
+    parts
+}
+
+fn clean_cfml_assignment_value(val_raw: &str) -> Option<String> {
+    let trimmed = val_raw.trim().trim_end_matches(';').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts = split_cfml_concat_parts(trimmed);
+    if parts.len() > 1 {
+        let mut combined = String::new();
+        for seg in parts {
+            let is_quoted = (seg.starts_with('"') && seg.ends_with('"') && seg.len() >= 2)
+                || (seg.starts_with('\'') && seg.ends_with('\'') && seg.len() >= 2);
+            if is_quoted {
+                let inner = &seg[1..seg.len() - 1];
+                combined.push_str(&strip_cfml_interpolations(inner));
+            }
+        }
+        let cleaned = combined.trim().to_owned();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+
+    let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let stripped = strip_cfml_interpolations(unquoted);
+    let cleaned = stripped.trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 fn cfc_extends_testbox(source: &str) -> bool {
     let low = source.to_ascii_lowercase();
     for line in low.lines() {
@@ -408,6 +528,8 @@ fn cfc_extends_testbox(source: &str) -> bool {
         if (trimmed.contains("component") || trimmed.contains("<cfcomponent"))
             && trimmed.contains("extends")
             && (trimmed.contains("testbox.")
+                || trimmed.contains("coldbox.system.testing.")
+                || trimmed.contains("mxunit.")
                 || trimmed.contains("basespec")
                 || trimmed.contains("basetestcase"))
         {
@@ -598,5 +720,67 @@ mod tests {
             })
             .expect("ProjectDeclaration");
         assert_eq!(proj_name, "NSA");
+    }
+
+    #[test]
+    fn application_cfc_handles_cfml_interpolations_and_concat_cleanly() {
+        let src = r##"
+component {
+    this.name = "MyWheelsApp-#server.lucee.version#";
+    this.datasource = "#request.appDsn#";
+    this.sessionManagement = true;
+}
+"##;
+        let (arena, _) = BoxJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("my-app/Application.cfc", src))
+            .expect("parse Application.cfc with interpolation");
+        let mut proj_name = String::new();
+        let mut ds_vals = Vec::new();
+        arena.walk_preorder_pruning(arena.root.expect("root"), |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::ProjectDeclaration { name, .. } => {
+                        proj_name = arena.slice_trimmed(*name, src).to_owned();
+                    }
+                    NodePayload::BuildProperty { key, value }
+                        if arena.slice_trimmed(*key, src) == "datasource" =>
+                    {
+                        ds_vals.push(arena.slice_trimmed(*value, src).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert_eq!(proj_name, "MyWheelsApp");
+        assert!(ds_vals.is_empty(), "pure interpolation datasource should be omitted: {ds_vals:?}");
+
+        let pure_interp_src = r##"
+component {
+    this.name = "#server.lucee.version#";
+}
+"##;
+        let (pa, _) = BoxJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("fallback-dir/Application.cfc", pure_interp_src))
+            .expect("parse pure interpolation Application.cfc");
+        let fallback_name = pa
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration { name, .. } => {
+                    Some(pa.slice_str(*name, pure_interp_src).to_owned())
+                }
+                _ => None,
+            })
+            .expect("ProjectDeclaration");
+        assert_eq!(fallback_name, "fallback-dir");
+
+        assert_eq!(
+            box_role(
+                "sub/Application.cfc",
+                "component extends=\"coldbox.system.testing.BaseTestCase\" {}"
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
     }
 }

@@ -569,28 +569,25 @@ static INDEXING_TOKENS: LazyLock<IndexingTokenLexicon> =
     LazyLock::new(|| IndexingTokenLexicon::load(&SEMANTIC_SECTIONS));
 static WORKSPACE_SCOPE_TOKENS: LazyLock<WorkspaceScopeLexicon> =
     LazyLock::new(|| WorkspaceScopeLexicon::load(&SEMANTIC_SECTIONS));
-static PATH_SCOPE: LazyLock<PathScopeLexicon> =
-    LazyLock::new(|| PathScopeLexicon::load(&SEMANTIC_SECTIONS));
+static TEST_PATH_LEXICON: LazyLock<TestPathLexicon> =
+    LazyLock::new(|| TestPathLexicon::load(&SEMANTIC_SECTIONS));
+static DOCS_EXAMPLE_PATH_LEXICON: LazyLock<DocsExamplePathLexicon> =
+    LazyLock::new(|| DocsExamplePathLexicon::load(&SEMANTIC_SECTIONS));
 static NOISE_FILTER: LazyLock<NoiseFilterLexicon> =
     LazyLock::new(|| NoiseFilterLexicon::load(&SEMANTIC_SECTIONS));
 static NETWORK_HYGIENE: LazyLock<NetworkHygieneLexicon> =
     LazyLock::new(|| NetworkHygieneLexicon::load(&SEMANTIC_SECTIONS));
 
-struct PathScopeLexicon {
+struct TestPathLexicon {
     generic_test_dirs: FxHashSet<&'static str>,
     generic_test_dir_suffixes: &'static [&'static str],
     generic_test_dir_case_suffixes: &'static [&'static str],
     sample_or_example_dirs: FxHashSet<&'static str>,
     sample_or_example_dir_suffixes: &'static [&'static str],
     sample_or_example_dir_prefixes: &'static [&'static str],
-    example_pkg_parents: FxHashSet<&'static str>,
-    docs_dirs: FxHashSet<&'static str>,
-    non_sample_docs_example_dirs: FxHashSet<&'static str>,
-    docs_script_config_dirs: FxHashSet<&'static str>,
-    docs_script_config_name_tokens: &'static [&'static str],
 }
 
-impl PathScopeLexicon {
+impl TestPathLexicon {
     fn load(s: &Sections) -> Self {
         Self {
             generic_test_dirs: words_set(s, "generic_test_dirs"),
@@ -599,8 +596,25 @@ impl PathScopeLexicon {
             sample_or_example_dirs: words_set(s, "sample_or_example_dirs"),
             sample_or_example_dir_suffixes: words_list(s, "sample_or_example_dir_suffixes"),
             sample_or_example_dir_prefixes: words_list(s, "sample_or_example_dir_prefixes"),
+        }
+    }
+}
+
+struct DocsExamplePathLexicon {
+    example_pkg_parents: FxHashSet<&'static str>,
+    docs_dirs: FxHashSet<&'static str>,
+    docs_or_example_dirs: FxHashSet<&'static str>,
+    non_sample_docs_example_dirs: FxHashSet<&'static str>,
+    docs_script_config_dirs: FxHashSet<&'static str>,
+    docs_script_config_name_tokens: &'static [&'static str],
+}
+
+impl DocsExamplePathLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
             example_pkg_parents: words_set(s, "example_pkg_parents"),
             docs_dirs: words_set(s, "docs_dirs"),
+            docs_or_example_dirs: words_set(s, "docs_or_example_dirs"),
             non_sample_docs_example_dirs: words_set(s, "non_sample_docs_example_dirs"),
             docs_script_config_dirs: words_set(s, "docs_script_config_dirs"),
             docs_script_config_name_tokens: words_list(s, "docs_script_config_name_tokens"),
@@ -1193,7 +1207,7 @@ pub fn is_external_service_noise(target: &str) -> bool {
 /// Returns `true` when `rel_path` sits inside a language-agnostic test directory segment.
 pub fn is_generic_test_dir(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
-    let lex = &*PATH_SCOPE;
+    let lex = &*TEST_PATH_LEXICON;
     norm.split('/').any(|raw_seg| {
         if raw_seg.len() > 5
             && lex
@@ -1213,7 +1227,7 @@ pub fn is_generic_test_dir(rel_path: &str) -> bool {
 /// avoiding Java/Kotlin package paths such as `com/example/...`.
 pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
     let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
-    let lex = &*PATH_SCOPE;
+    let lex = &*TEST_PATH_LEXICON;
     let mut prev: Option<&str> = None;
     for seg in lower.split('/') {
         // Inside JVM/Android source roots (`src/<sourceSet>/(java|kotlin|groovy|scala)/...`),
@@ -1236,7 +1250,7 @@ pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
         {
             return true;
         }
-        if seg == "example" && !prev.is_some_and(|p| lex.example_pkg_parents.contains(p)) {
+        if seg == "example" && !prev.is_some_and(|p| DOCS_EXAMPLE_PATH_LEXICON.example_pkg_parents.contains(p)) {
             return true;
         }
         if !seg.is_empty() {
@@ -1246,19 +1260,34 @@ pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
     false
 }
 
-/// Returns `true` when `rel_path` sits inside documentation, examples, samples, or playground dirs.
+/// Returns `true` when `rel_path` sits inside documentation, examples, tutorials, or playground dirs.
 pub fn is_docs_or_example_dir(rel_path: &str) -> bool {
-    if is_sample_or_example_dir(rel_path) {
+    if is_non_sample_docs_or_example_path(rel_path) {
         return true;
     }
+    let lex = &*DOCS_EXAMPLE_PATH_LEXICON;
     let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
-    lower.split('/').any(|seg| PATH_SCOPE.docs_dirs.contains(seg))
+    let mut prev: Option<&str> = None;
+    for seg in lower.split('/') {
+        if (seg == "main" && prev == Some("src"))
+            || (prev.is_some() && matches!(seg, "java" | "kotlin" | "groovy" | "scala"))
+        {
+            break;
+        }
+        if lex.docs_dirs.contains(seg) || lex.docs_or_example_dirs.contains(seg) {
+            return true;
+        }
+        if !seg.is_empty() {
+            prev = Some(seg);
+        }
+    }
+    false
 }
 
 /// Returns `true` for docs/example/benchmark/e2e directories excluding `samples/`.
 pub fn is_non_sample_docs_or_example_path(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
-    let lex = &*PATH_SCOPE;
+    let lex = &*DOCS_EXAMPLE_PATH_LEXICON;
     let mut prev: Option<&str> = None;
     for seg in lower.split('/') {
         if (seg == "main" && prev == Some("src"))
@@ -1281,7 +1310,7 @@ pub fn is_non_sample_docs_or_example_path(path: &str) -> bool {
 
 /// Returns `true` when a project path or name represents documentation, scripts, or shared config.
 pub fn is_docs_script_or_config_project(rel_path: &str, lower_name: &str) -> bool {
-    let lex = &*PATH_SCOPE;
+    let lex = &*DOCS_EXAMPLE_PATH_LEXICON;
     let p = rel_path.replace('\\', "/").to_ascii_lowercase();
     if !p.is_empty() && p.split('/').any(|seg| lex.docs_script_config_dirs.contains(seg)) {
         return true;
@@ -1504,4 +1533,355 @@ static NON_DATASTORE_RECEIVER_TYPES: LazyLock<FxHashSet<&'static str>> =
 #[inline]
 pub fn is_non_datastore_receiver_type(ty_lower: &str) -> bool {
     NON_DATASTORE_RECEIVER_TYPES.contains(ty_lower)
+}
+
+struct ExternalDomainLexicon {
+    non_service_domains: FxHashSet<&'static str>,
+    non_service_exact_domains: FxHashSet<&'static str>,
+    meta_url_hosts: FxHashSet<&'static str>,
+    non_bus_dto_suffixes: &'static [&'static str],
+    static_sdk_service_labels: FxHashSet<&'static str>,
+}
+
+impl ExternalDomainLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            non_service_domains: words_set(s, "non_service_domains"),
+            non_service_exact_domains: words_set(s, "non_service_exact_domains"),
+            meta_url_hosts: words_set(s, "meta_url_hosts"),
+            non_bus_dto_suffixes: words_list(s, "non_bus_dto_suffixes"),
+            static_sdk_service_labels: words_set(s, "static_sdk_service_labels"),
+        }
+    }
+}
+
+struct SqlNoiseLexicon {
+    sql_reserved_words: FxHashSet<&'static str>,
+    non_table_identifiers: FxHashSet<&'static str>,
+    rollback_migration_markers: &'static [&'static str],
+    declarative_schema_markers: &'static [&'static str],
+}
+
+impl SqlNoiseLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            sql_reserved_words: words_set(s, "sql_reserved_words"),
+            non_table_identifiers: words_set(s, "non_table_identifiers"),
+            rollback_migration_markers: words_list(s, "rollback_migration_markers"),
+            declarative_schema_markers: words_list(s, "declarative_schema_markers"),
+        }
+    }
+}
+
+struct ProjectRoleLexicon {
+    infra_ecosystems: FxHashSet<&'static str>,
+    infra_packages: FxHashSet<&'static str>,
+    docs_ecosystems: FxHashSet<&'static str>,
+    docs_packages: FxHashSet<&'static str>,
+    docs_project_affixes: &'static [&'static str],
+    script_ecosystems: FxHashSet<&'static str>,
+    script_dirs: FxHashSet<&'static str>,
+    vendor_dir_names: FxHashSet<&'static str>,
+    library_packaging_kinds: FxHashSet<&'static str>,
+}
+
+impl ProjectRoleLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            infra_ecosystems: words_set(s, "infra_ecosystems"),
+            infra_packages: words_set(s, "infra_packages"),
+            docs_ecosystems: words_set(s, "docs_ecosystems"),
+            docs_packages: words_set(s, "docs_packages"),
+            docs_project_affixes: words_list(s, "docs_project_affixes"),
+            script_ecosystems: words_set(s, "script_ecosystems"),
+            script_dirs: words_set(s, "script_dirs"),
+            vendor_dir_names: words_set(s, "vendor_dir_names"),
+            library_packaging_kinds: words_set(s, "library_packaging_kinds"),
+        }
+    }
+}
+
+struct RuntimeFrameworkLexicon {
+    worker_frameworks: FxHashSet<&'static str>,
+    app_frameworks: FxHashSet<&'static str>,
+}
+
+impl RuntimeFrameworkLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            worker_frameworks: words_set(s, "worker_frameworks"),
+            app_frameworks: words_set(s, "app_frameworks"),
+        }
+    }
+}
+
+static EXTERNAL_DOMAIN: LazyLock<ExternalDomainLexicon> =
+    LazyLock::new(|| ExternalDomainLexicon::load(&SEMANTIC_SECTIONS));
+static SQL_NOISE: LazyLock<SqlNoiseLexicon> =
+    LazyLock::new(|| SqlNoiseLexicon::load(&SEMANTIC_SECTIONS));
+static PROJECT_ROLE_LEXICON: LazyLock<ProjectRoleLexicon> =
+    LazyLock::new(|| ProjectRoleLexicon::load(&SEMANTIC_SECTIONS));
+static RUNTIME_FRAMEWORK_LEXICON: LazyLock<RuntimeFrameworkLexicon> =
+    LazyLock::new(|| RuntimeFrameworkLexicon::load(&SEMANTIC_SECTIONS));
+
+fn extract_normalized_host(host_or_url: &str) -> String {
+    let low = host_or_url.trim().to_ascii_lowercase();
+    let after_scheme = low.split_once("://").map(|(_, rest)| rest).unwrap_or(&low);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_else(|| host_port.to_owned())
+    } else {
+        host_port
+            .split(':')
+            .next()
+            .unwrap_or(host_port)
+            .to_owned()
+    };
+    host.trim_end_matches('.').to_owned()
+}
+
+fn host_matches_domain_set(host: &str, set: &FxHashSet<&'static str>) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let mut rem = host;
+    loop {
+        if set.contains(rem) {
+            return true;
+        }
+        match rem.split_once('.') {
+            Some((_, tail)) => rem = tail,
+            None => return false,
+        }
+    }
+}
+
+/// Returns `true` when `host_or_url` resolves to a metadata/schema/badge/documentation host
+/// (e.g. `schema.org`, `w3.org`, `shields.io`).
+pub fn is_meta_url_host(host_or_url: &str) -> bool {
+    let host = extract_normalized_host(host_or_url);
+    host_matches_domain_set(&host, &EXTERNAL_DOMAIN.meta_url_hosts)
+}
+
+/// Returns `true` when `host_or_url` belongs to a non-service placeholder, code-hosting,
+/// package-registry, local loopback, or meta/schema domain rather than a live runtime API.
+pub fn is_non_service_domain(host_or_url: &str) -> bool {
+    let host = extract_normalized_host(host_or_url);
+    EXTERNAL_DOMAIN.non_service_exact_domains.contains(host.as_str())
+        || host_matches_domain_set(&host, &EXTERNAL_DOMAIN.non_service_domains)
+        || host_matches_domain_set(&host, &EXTERNAL_DOMAIN.meta_url_hosts)
+}
+
+/// Returns `true` when `name` ends with or equals a generic non-bus RPC/configuration DTO suffix
+/// (`Params`, `Options`, `Config`, `Settings`, `Request`, `Response`, `Dto`, `Payload`, `Metadata`, etc.).
+pub fn is_non_bus_dto_name(name: &str) -> bool {
+    let base = name.split(['<', '[']).next().unwrap_or(name);
+    let leaf = base.rsplit(['.', ':']).next().unwrap_or(base).trim();
+    if leaf.is_empty() {
+        return false;
+    }
+    let low = leaf.to_ascii_lowercase();
+    EXTERNAL_DOMAIN
+        .non_bus_dto_suffixes
+        .iter()
+        .any(|&suf| low == suf || low.ends_with(suf))
+}
+
+/// Returns `true` when `label` matches a static SaaS/cloud SDK service target label
+/// (`stripe`, `auth-oidc`, `cloudflare-api`, `aws`, `azure`).
+#[inline]
+pub fn is_static_sdk_service_label_lex(label: &str) -> bool {
+    let low = label.trim().to_ascii_lowercase();
+    EXTERNAL_DOMAIN.static_sdk_service_labels.contains(low.as_str())
+}
+
+/// Returns `true` when `ident` is a SQL reserved keyword or data-type token that must not
+/// materialize as an unquoted `Table` node.
+#[inline]
+pub fn is_sql_reserved_word(ident: &str) -> bool {
+    let low = ident.trim().to_ascii_lowercase();
+    SQL_NOISE.sql_reserved_words.contains(low.as_str())
+}
+
+/// Returns `true` when `ident` is an ORM/driver internal, system catalog view, migration
+/// tracking table, or SQL reserved word / syntax-highlighter token rather than a user `Table`.
+#[inline]
+pub fn is_sql_non_table_identifier(ident: &str) -> bool {
+    let low = ident.trim().to_ascii_lowercase();
+    SQL_NOISE.non_table_identifiers.contains(low.as_str())
+        || SQL_NOISE.sql_reserved_words.contains(low.as_str())
+}
+
+/// Returns `true` when `ecosystem` represents an Infrastructure-as-Code / provisioning ecosystem
+/// (e.g. `terraform`, `ansible`, `pulumi`, `helm`, `bicep`, `cloudformation`).
+#[inline]
+pub fn is_infra_ecosystem(ecosystem: &str) -> bool {
+    let low = ecosystem.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.infra_ecosystems.contains(low.as_str())
+}
+
+/// Returns `true` when `pkg` is a recognized IaC provisioning SDK/package (e.g. `pulumi`,
+/// `aws-cdk-lib`, `ansible`).
+#[inline]
+pub fn is_infra_package(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.infra_packages.contains(low.as_str())
+}
+
+/// Returns `true` when `ecosystem` represents a documentation generator or docs site format
+/// (e.g. `mkdocs`, `docusaurus`, `sphinx`, `vitepress`, `mintlify`, `markdown`).
+#[inline]
+pub fn is_docs_ecosystem(ecosystem: &str) -> bool {
+    let low = ecosystem.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.docs_ecosystems.contains(low.as_str())
+}
+
+/// Returns `true` when `pkg` is a recognized documentation toolchain package
+/// (e.g. `mintlify`, `@mdx-js/mdx`, `docusaurus`, `vitepress`, `mkdocs`, `sphinx`).
+#[inline]
+pub fn is_docs_package(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.docs_packages.contains(low.as_str())
+}
+
+/// Returns `true` when a project path or lowercase name identifies a documentation site/module.
+pub fn is_docs_project(rel_path: &str, lower_name: &str) -> bool {
+    let p = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let lex = &*PROJECT_ROLE_LEXICON;
+    if !p.is_empty()
+        && p.split('/').any(|seg| {
+            !lex.script_dirs.contains(seg)
+                && (lex.docs_ecosystems.contains(seg)
+                    || (DOCS_EXAMPLE_PATH_LEXICON.docs_dirs.contains(seg)
+                        && !seg.starts_with('.')))
+        })
+    {
+        return true;
+    }
+    let clean_name = lower_name.trim();
+    lex.docs_ecosystems.contains(clean_name)
+        || lex
+            .docs_project_affixes
+            .iter()
+            .any(|aff| clean_name.starts_with(aff) || clean_name.ends_with(aff))
+}
+
+/// Returns `true` when `ecosystem` represents a shell, task-runner, or build-script ecosystem.
+#[inline]
+pub fn is_script_ecosystem(ecosystem: &str) -> bool {
+    let low = ecosystem.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.script_ecosystems.contains(low.as_str())
+}
+
+/// Returns `true` when a project path or lowercase name identifies a standalone script/automation project.
+pub fn is_script_project(rel_path: &str, lower_name: &str) -> bool {
+    let p = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let lex = &*PROJECT_ROLE_LEXICON;
+    if !p.is_empty() && p.split('/').any(|seg| lex.script_dirs.contains(seg)) {
+        return true;
+    }
+    let clean_name = lower_name.trim();
+    lex.script_dirs.contains(clean_name) || lex.script_ecosystems.contains(clean_name)
+}
+
+/// Returns `true` when `pkg` is a recognized background-worker, queue, or scheduler framework.
+#[inline]
+pub fn is_worker_framework(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    let leaf = low.rsplit('/').next().unwrap_or(&low);
+    RUNTIME_FRAMEWORK_LEXICON.worker_frameworks.contains(low.as_str())
+        || RUNTIME_FRAMEWORK_LEXICON.worker_frameworks.contains(leaf)
+}
+
+/// Returns `true` when `pkg` is a recognized frontend/desktop/mobile UI application framework.
+#[inline]
+pub fn is_app_framework(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    RUNTIME_FRAMEWORK_LEXICON.app_frameworks.contains(low.as_str())
+}
+
+/// Returns `true` when `dir_name` is a vendored, build-output, or dependency cache directory name.
+#[inline]
+pub fn is_vendor_dir_name(dir_name: &str) -> bool {
+    let low = dir_name.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON.vendor_dir_names.contains(low.as_str())
+}
+
+/// Returns `true` when `path` matches a rollback/down SQL migration artifact (`down.sql`,
+/// `*.down.sql`, `*/revert/*`, etc.) whose DDL/DML must not materialize active schema `Table`s.
+pub fn is_rollback_migration_file(path: &str) -> bool {
+    let low = path.replace('\\', "/").to_ascii_lowercase();
+    let leaf = low.rsplit('/').next().unwrap_or(&low);
+    for &marker in SQL_NOISE.rollback_migration_markers {
+        if let Some(root_pref) = marker.strip_prefix('/') {
+            if low.contains(marker) || low.starts_with(root_pref) {
+                return true;
+            }
+        } else if marker.starts_with('.') || marker.starts_with('_') || marker.starts_with('-') {
+            if leaf.ends_with(marker) {
+                return true;
+            }
+        } else if leaf == marker {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `kind` represents an explicit library-packaging entrypoint or manifest
+/// target (`package-export`, `lib`, `library`, `sharedlibrary`, `rlib`, `cdylib`, `staticlib`).
+#[inline]
+pub fn is_library_packaging_kind(kind: &str) -> bool {
+    let low = kind.trim().to_ascii_lowercase();
+    PROJECT_ROLE_LEXICON
+        .library_packaging_kinds
+        .contains(low.as_str())
+}
+
+/// Returns `true` when `path` or `lang` identifies a declarative schema/DDL file
+/// (e.g. `.prisma`, `.sql` outside rollback/test files).
+pub fn is_declarative_schema_file(path: &str, lang: Option<&str>) -> bool {
+    let low_path = path.replace('\\', "/").to_ascii_lowercase();
+    let low_lang = lang.unwrap_or("").trim().to_ascii_lowercase();
+    for &marker in SQL_NOISE.declarative_schema_markers {
+        if marker.starts_with('.') {
+            if low_path.ends_with(marker) {
+                return true;
+            }
+        } else if !low_lang.is_empty() && low_lang == marker {
+            return true;
+        } else if low_path.ends_with(marker) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `pkg` exactly matches a known DB driver, generic ORM, worker framework,
+/// frontend app framework, IaC framework, or docs generator package.
+pub fn is_exact_known_framework_or_db_package(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    BRIDGE_DB
+        .db_package_engines
+        .iter()
+        .any(|r| r.mode == MatchMode::Exact && r.pattern == low.as_str())
+        || BRIDGE_DB.generic_orm_db_names.contains(low.as_str())
+        || RUNTIME_FRAMEWORK_LEXICON.worker_frameworks.contains(low.as_str())
+        || RUNTIME_FRAMEWORK_LEXICON.app_frameworks.contains(low.as_str())
+        || PROJECT_ROLE_LEXICON.infra_packages.contains(low.as_str())
+        || PROJECT_ROLE_LEXICON.docs_packages.contains(low.as_str())
 }

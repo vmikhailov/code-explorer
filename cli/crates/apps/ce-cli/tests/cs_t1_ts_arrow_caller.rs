@@ -114,11 +114,11 @@ export class TrackerApiService {
   private http = inject(HttpClient);
 
   public plansResource = rxResource({
-    loader: () => this.http.get<any[]>(`https://bff.example.com/cpm-stats`),
+    loader: () => this.http.get<any[]>(`https://bff.acme-svc.io/cpm-stats`),
   });
 
   public partnerTbsResource = rxResource({
-    stream: () => this.http.get<any[]>(`https://bff.example.com/cpm-stats/click-types-partner`),
+    stream: () => this.http.get<any[]>(`https://bff.acme-svc.io/cpm-stats/click-types-partner`),
   });
 }
 "#,
@@ -164,7 +164,7 @@ import { HttpClient } from '@angular/common/http';
 export class Store {
   constructor(private http: HttpClient) {}
 
-  load = (id: string) => this.http.get(`https://api.example.com/items/${id}`);
+  load = (id: string) => this.http.get(`https://api.acme-svc.io/items/${id}`);
 }
 "#,
     );
@@ -197,7 +197,7 @@ export class Svc {
   constructor(private http: HttpClient) {}
 
   loadAll(ids: string[]) {
-    return ids.map(id => this.http.get(`https://api.example.com/items/${id}`));
+    return ids.map(id => this.http.get(`https://api.acme-svc.io/items/${id}`));
   }
 }
 "#,

@@ -829,6 +829,7 @@ fn collect_old_dirty_file_nodes(
             NodeKind::Telemetry,
             NodeKind::CloudResource,
             NodeKind::ApiInUse,
+            NodeKind::Capability,
         ]);
         let fp_sql = format!(
             "SELECT nid, id, kind FROM nodes \

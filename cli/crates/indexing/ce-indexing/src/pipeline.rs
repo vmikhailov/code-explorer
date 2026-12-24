@@ -949,6 +949,7 @@ pub(crate) fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> 
         NodeKind::Ingress => deserialize_props::<EndpointProps>(val).map(NodeData::Ingress),
         NodeKind::ExternalService => deserialize_props::<ExternalServiceProps>(val).map(NodeData::ExternalService),
         NodeKind::ApiInUse => deserialize_props::<ExternalServiceProps>(val).map(NodeData::ApiInUse),
+        NodeKind::Capability => deserialize_props::<ExternalServiceProps>(val).map(NodeData::Capability),
         NodeKind::Database => deserialize_props::<DatabaseProps>(val).map(NodeData::Database),
         NodeKind::Table => deserialize_props::<TableProps>(val).map(NodeData::Table),
         NodeKind::DataSet => deserialize_props::<TableProps>(val).map(NodeData::DataSet),

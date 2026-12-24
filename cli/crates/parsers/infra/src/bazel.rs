@@ -470,12 +470,61 @@ fn parse_bazel_workspace(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
     (arena, root)
 }
 
+fn is_buildable_target_rule(callee: &str) -> bool {
+    let leaf = callee.rsplit('.').next().unwrap_or(callee);
+    if matches!(
+        leaf,
+        "load"
+            | "package"
+            | "exports_files"
+            | "licenses"
+            | "distribs"
+            | "filegroup"
+            | "alias"
+            | "config_setting"
+            | "constraint_setting"
+            | "constraint_value"
+            | "platform"
+            | "toolchain"
+            | "toolchain_type"
+            | "genrule"
+            | "test_suite"
+            | "sh_library"
+            | "glob"
+            | "select"
+    ) {
+        return false;
+    }
+    leaf == "binary"
+        || leaf == "library"
+        || leaf == "test"
+        || leaf.ends_with("_binary")
+        || leaf.ends_with("_library")
+        || leaf.ends_with("_test")
+        || leaf.ends_with("_service")
+        || leaf.ends_with("_server")
+        || leaf.ends_with("_app")
+        || leaf.ends_with("_package")
+        || leaf.ends_with("_project")
+        || leaf.ends_with("_module")
+        || leaf.ends_with("_plugin")
+        || leaf.ends_with("_image")
+        || leaf.ends_with("_bundle")
+        || leaf.ends_with("_proto")
+        || leaf.ends_with("_grpc")
+        || matches!(
+            leaf,
+            "rust_proc_macro" | "ts_project" | "npm_package" | "py_wheel" | "oci_image" | "pkg_tar" | "pkg_deb" | "helm_chart"
+        )
+}
+
 fn parse_bazel_build(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
     let source = ctx.source;
     let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
     let doc_span = doc_span_for(source);
 
     let mut primary_name: Option<String> = None;
+    let mut has_buildable_target = false;
     let mut has_binary = false;
     let mut has_library = false;
     let mut has_test = false;
@@ -485,19 +534,24 @@ fn parse_bazel_build(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
     let mut seen_refs: FxHashSet<String> = FxHashSet::default();
 
     for (callee, args, line_0) in scan_starlark_calls(source) {
-        if callee == "load" || callee == "package" || callee == "exports_files" {
+        if !is_buildable_target_rule(&callee) {
             continue;
         }
+        let leaf = callee.rsplit('.').next().unwrap_or(callee.as_str());
         let span = line_span(0, 0, line_0);
-        if let Some(tname) = extract_kw_string(&args, "name") {
-            if callee.ends_with("_binary") || callee == "binary" {
+        let tname_opt = extract_kw_string(&args, "name");
+        if tname_opt.is_some() || !args.trim().is_empty() {
+            has_buildable_target = true;
+        }
+        if let Some(tname) = tname_opt {
+            if leaf.ends_with("_binary") || leaf == "binary" {
                 has_binary = true;
                 if primary_name.is_none() {
                     primary_name = Some(tname);
                 }
-            } else if callee.ends_with("_test") || callee == "test" {
+            } else if leaf.ends_with("_test") || leaf == "test" {
                 has_test = true;
-            } else if callee.ends_with("_library") || callee.ends_with("library") {
+            } else if leaf.ends_with("_library") || leaf == "library" {
                 has_library = true;
                 if primary_name.is_none() {
                     primary_name = Some(tname);
@@ -507,7 +561,7 @@ fn parse_bazel_build(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
             }
         }
 
-        let is_test_rule = callee.ends_with("_test") || callee == "test";
+        let is_test_rule = leaf.ends_with("_test") || leaf == "test";
         for label in extract_kw_string_list(&args, "deps") {
             if let Some(rest) = label.strip_prefix('@') {
                 // External repo label `@rules_go//go:def` or `@crate_index//:serde`
@@ -554,6 +608,17 @@ fn parse_bazel_build(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
                 }
             }
         }
+    }
+
+    if !has_buildable_target {
+        let root = arena.alloc(
+            doc_span,
+            NodePayload::Document {
+                children: NodeRange::EMPTY,
+            },
+        );
+        arena.root = Some(root);
+        return (arena, root);
     }
 
     let proj_name = parent_dir_or_default(
@@ -663,5 +728,59 @@ go_binary(
         });
         assert_eq!(refs, vec!["libs/auth"]);
         assert_eq!(ext, vec!["com_github_gin_gonic_gin/gin"]);
+    }
+
+    #[test]
+    fn bazel_build_skips_non_buildable_load_exports_and_filegroup_only_files() {
+        let non_buildable = r#"
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+package(default_visibility = ["//visibility:public"])
+exports_files(["README.md", "config.json"])
+filegroup(
+    name = "all_assets",
+    srcs = glob(["**/*"]),
+)
+alias(
+    name = "default",
+    actual = "//other:target",
+)
+"#;
+        let (arena, root) = BazelProjectParser
+            .parse_manifest_to_uast(&ParseContext::new("assets/BUILD.bazel", non_buildable))
+            .expect("BUILD.bazel");
+        let mut proj_count = 0usize;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && matches!(n.payload, NodePayload::ProjectDeclaration { .. })
+            {
+                proj_count += 1;
+            }
+            true
+        });
+        assert_eq!(
+            proj_count, 0,
+            "BUILD.bazel with only load/exports_files/filegroup must not emit ProjectDeclaration"
+        );
+
+        let macro_build = r#"
+load("//tools/macros:service.bzl", "go_service")
+go_service(
+    name = "billing",
+    deps = ["//libs/money:money"],
+)
+"#;
+        let (ma, mr) = BazelProjectParser
+            .parse_manifest_to_uast(&ParseContext::new("services/billing/BUILD", macro_build))
+            .expect("BUILD");
+        let mut macro_proj_count = 0usize;
+        ma.walk_preorder_pruning(mr, |id| {
+            if let Some(n) = ma.get(id)
+                && matches!(n.payload, NodePayload::ProjectDeclaration { .. })
+            {
+                macro_proj_count += 1;
+            }
+            true
+        });
+        assert_eq!(macro_proj_count, 1, "service macro must emit ProjectDeclaration");
     }
 }

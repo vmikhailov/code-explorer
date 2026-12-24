@@ -27,6 +27,12 @@ struct PlainTfDir {
 
 type PlainTfBuckets = BTreeMap<(String, String), Vec<PlainTfDir>>;
 
+struct PlainTfDirInfo {
+    orig_dir: String,
+    all_opentofu: bool,
+    has_root_tf_config: bool,
+}
+
 /// Aggregates nested plain Terraform / OpenTofu subdirectories (`>= 2` dirs under a shared
 /// pure-Terraform root) into a single root `:Project` while preserving all Layer 3–5 files,
 /// cloud resources, module dependencies, and externally-referenced module catalogs.
@@ -47,6 +53,11 @@ pub(crate) fn aggregate_plain_terraform_trees(
         &hier_terragrunt_roots,
         &git_roots_low,
     );
+    if plain_tf_dirs.len() < 2 {
+        return;
+    }
+
+    pin_independent_example_root_modules(snapshots, &mut non_plain_tf_dirs, &mut plain_tf_dirs);
     if plain_tf_dirs.len() < 2 {
         return;
     }
@@ -103,13 +114,19 @@ fn classify_non_plain_dirs(
     (non_plain, hier_roots)
 }
 
+fn decl_has_root_tf_config(decl: &ParsedManifestData) -> bool {
+    decl.properties.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("has_root_tf_config") && v.eq_ignore_ascii_case("true")
+    })
+}
+
 fn collect_plain_tf_dirs(
     snapshots: &[ManifestSnapshot],
     non_plain_tf_dirs: &FxHashSet<String>,
     hier_terragrunt_roots: &FxHashSet<String>,
     git_roots_low: &[String],
-) -> BTreeMap<String, (String, bool)> {
-    let mut plain: BTreeMap<String, (String, bool)> = BTreeMap::new();
+) -> BTreeMap<String, PlainTfDirInfo> {
+    let mut plain: BTreeMap<String, PlainTfDirInfo> = BTreeMap::new();
     for snap in snapshots {
         let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
         if non_plain_tf_dirs.contains(&dir_low) {
@@ -124,19 +141,71 @@ fn collect_plain_tf_dirs(
                 continue;
             }
             let is_tofu = decl.project_type.eq_ignore_ascii_case("opentofu");
+            let has_root_cfg = decl_has_root_tf_config(decl);
             plain
                 .entry(dir_low.clone())
-                .and_modify(|(_, all_tofu)| *all_tofu &= is_tofu)
-                .or_insert_with(|| (snap.rel_dir.trim_matches('/').to_owned(), is_tofu));
+                .and_modify(|info| {
+                    info.all_opentofu &= is_tofu;
+                    info.has_root_tf_config |= has_root_cfg;
+                })
+                .or_insert_with(|| PlainTfDirInfo {
+                    orig_dir: snap.rel_dir.trim_matches('/').to_owned(),
+                    all_opentofu: is_tofu,
+                    has_root_tf_config: has_root_cfg,
+                });
         }
     }
     plain
 }
 
+/// Preserves independent root-module directories under docs/example subtrees that declare
+/// their own root Terraform/provider/backend configuration (`has_root_tf_config`) and are not
+/// referenced as reusable child modules by another Terraform directory.
+fn pin_independent_example_root_modules(
+    snapshots: &[ManifestSnapshot],
+    non_plain_tf_dirs: &mut FxHashSet<String>,
+    plain_tf_dirs: &mut BTreeMap<String, PlainTfDirInfo>,
+) {
+    let mut module_targets: FxHashSet<String> = FxHashSet::default();
+    for snap in snapshots {
+        for decl in &snap.declarations {
+            for pref in &decl.project_refs {
+                let raw = pref.target_path.trim().replace('\\', "/");
+                if raw.is_empty() {
+                    continue;
+                }
+                let resolved = if raw.starts_with('/') {
+                    normalize_segments(raw.trim_start_matches('/')).to_ascii_lowercase()
+                } else {
+                    normalize_rel_join(&snap.rel_dir, &raw).to_ascii_lowercase()
+                };
+                if !resolved.is_empty() {
+                    module_targets.insert(resolved);
+                }
+            }
+        }
+    }
+
+    let independent: Vec<String> = plain_tf_dirs
+        .iter()
+        .filter(|(dir_low, info)| {
+            info.has_root_tf_config
+                && ce_semantics::lexicon::is_docs_or_example_dir(dir_low)
+                && !module_targets.contains(dir_low.as_str())
+        })
+        .map(|(dir_low, _)| dir_low.clone())
+        .collect();
+
+    for key in independent {
+        plain_tf_dirs.remove(&key);
+        non_plain_tf_dirs.insert(key);
+    }
+}
+
 fn pin_externally_targeted_modules(
     snapshots: &[ManifestSnapshot],
     non_plain_tf_dirs: &mut FxHashSet<String>,
-    plain_tf_dirs: &mut BTreeMap<String, (String, bool)>,
+    plain_tf_dirs: &mut BTreeMap<String, PlainTfDirInfo>,
 ) {
     let mut pinned: Vec<String> = Vec::new();
     for snap in snapshots {
@@ -176,12 +245,12 @@ fn pin_externally_targeted_modules(
 }
 
 fn partition_plain_tf_buckets(
-    plain_tf_dirs: &BTreeMap<String, (String, bool)>,
+    plain_tf_dirs: &BTreeMap<String, PlainTfDirInfo>,
     non_plain_tf_dirs: &FxHashSet<String>,
     git_roots_low: &[String],
 ) -> PlainTfBuckets {
     let mut buckets: PlainTfBuckets = BTreeMap::new();
-    for (dir_low, (orig_dir, is_tofu)) in plain_tf_dirs {
+    for (dir_low, info) in plain_tf_dirs {
         let min_root = enclosing_git_root(dir_low, git_roots_low);
         let stop_dir = nearest_strict_ancestor_in(dir_low, min_root, non_plain_tf_dirs)
             .unwrap_or(min_root);
@@ -197,8 +266,8 @@ fn partition_plain_tf_buckets(
             .or_default()
             .push(PlainTfDir {
                 dir_low: dir_low.clone(),
-                orig_dir: orig_dir.clone(),
-                all_opentofu: *is_tofu,
+                orig_dir: info.orig_dir.clone(),
+                all_opentofu: info.all_opentofu,
             });
     }
     buckets
@@ -446,4 +515,65 @@ fn normalize_segments(path: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tf_snap(rel_dir: &str, has_root_cfg: bool) -> ManifestSnapshot {
+        let name = rel_dir.rsplit('/').next().unwrap_or(rel_dir).to_owned();
+        let mut props = Vec::new();
+        if has_root_cfg {
+            props.push(("has_root_tf_config".to_owned(), "true".to_owned()));
+        }
+        ManifestSnapshot {
+            parser_id: "infra.terraform".to_owned(),
+            rel_path: format!("{rel_dir}/main.tf"),
+            rel_dir: rel_dir.to_owned(),
+            content_hash: String::new(),
+            declarations: vec![ParsedManifestData {
+                kind: ManifestKind::Project,
+                name,
+                package_name: None,
+                ecosystem: "terraform".to_owned(),
+                project_type: "terraform".to_owned(),
+                role: NodeKind::Project,
+                is_test: false,
+                is_aggregator: false,
+                extends: None,
+                dependencies: Vec::new(),
+                project_refs: Vec::new(),
+                properties: props,
+                excluded_paths: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn preserves_independent_example_root_modules_while_aggregating_plain_env_trees() {
+        let discovery = DiscoveryResult::default();
+        let mut snapshots = vec![
+            tf_snap("examples/complete", true),
+            tf_snap("examples/without_authentication", true),
+            tf_snap("terraform/envs/dev", true),
+            tf_snap("terraform/envs/qa", true),
+            tf_snap("terraform/modules/vpc", false),
+        ];
+
+        aggregate_plain_terraform_trees(&discovery, &mut snapshots);
+
+        let role_for = |dir: &str| -> Option<String> {
+            snapshots
+                .iter()
+                .find(|s| s.rel_dir == dir)
+                .and_then(|s| decl_hierarchy_role(&s.declarations[0]).map(str::to_owned))
+        };
+
+        assert_eq!(role_for("examples/complete"), None);
+        assert_eq!(role_for("examples/without_authentication"), None);
+        assert_eq!(role_for("terraform/envs/dev").as_deref(), Some("aggregatable"));
+        assert_eq!(role_for("terraform/envs/qa").as_deref(), Some("aggregatable"));
+        assert_eq!(role_for("terraform").as_deref(), Some("root"));
+    }
 }

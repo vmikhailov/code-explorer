@@ -469,6 +469,15 @@ fn extract_go_uast_special_constructs<'a>(
                         let Some(pn) = arena.get(pid) else {
                             continue;
                         };
+                        if matches!(
+                            pn.payload,
+                            NodePayload::ParameterDeclaration {
+                                passing_mode: ce_uast::ParameterPassingMode::Receiver,
+                                ..
+                            }
+                        ) {
+                            continue;
+                        }
                         let raw_ty = match &pn.payload {
                             NodePayload::ParameterDeclaration { type_ref: Some(tr), .. } => {
                                 arena.get(*tr).map(|tn| tn.span.slice().as_trimmed(src)).unwrap_or("")
@@ -1449,11 +1458,24 @@ fn infer_go_grpc_service_from_uast(
     let mut has_ctx = false;
     let mut has_grpc_req = false;
     let mut stream_svc: Option<String> = None;
-    let param_children = arena.children_of(params);
+    let param_children: Vec<ce_uast::NodeId> = arena
+        .children_of(params)
+        .iter()
+        .copied()
+        .filter(|&pid| {
+            !matches!(
+                arena.get(pid).map(|n| &n.payload),
+                Some(NodePayload::ParameterDeclaration {
+                    passing_mode: ce_uast::ParameterPassingMode::Receiver,
+                    ..
+                })
+            )
+        })
+        .collect();
     if param_children.is_empty() || param_children.len() > 2 {
         return None;
     }
-    for &pid in param_children {
+    for pid in param_children {
         let Some(pnode) = arena.get(pid) else {
             continue;
         };

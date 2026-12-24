@@ -98,29 +98,21 @@ impl FileParser for SfcParser {
                 if block_src.trim().is_empty() {
                     continue;
                 }
-                let virt_ext = if sp.is_tsx {
-                    ".tsx"
-                } else if sp.is_ts {
-                    ".ts"
-                } else {
-                    ".js"
-                };
-                let virt_path = format!("{}{}", ctx.file_path, virt_ext);
-                let child_ctx = ParseContext {
-                    file_path: &virt_path,
-                    source: block_src,
-                    project_name: ctx.project_name,
-                    is_test_project: ctx.is_test_project,
-                    embed_depth: ctx.embed_depth + 1,
-                    registry: ctx.registry,
-                };
-
-                let parsed = if let Some(reg) = ctx.registry
-                    && let Some(ts_parser) = reg.get_file_parser(typescript::ID)
-                {
-                    ts_parser.parse_to_uast(&child_ctx)
-                } else {
-                    typescript::TypeScriptParser.parse_to_uast(&child_ctx)
+                let parsed = parse_script_block(ctx, &ctx.file_path, block_src, sp.is_ts, sp.is_tsx);
+                let parsed = match parsed {
+                    Ok((arena, root))
+                        if sp.is_ts && !sp.is_tsx && !arena.syntax_errors.is_empty() =>
+                    {
+                        match parse_script_block(ctx, &ctx.file_path, block_src, true, true) {
+                            Ok((tsx_arena, tsx_root))
+                                if tsx_arena.syntax_errors.len() < arena.syntax_errors.len() =>
+                            {
+                                Ok((tsx_arena, tsx_root))
+                            }
+                            _ => Ok((arena, root)),
+                        }
+                    }
+                    other => other,
                 };
 
                 if let Ok((child_arena, child_root)) = parsed {
@@ -233,7 +225,7 @@ fn extract_script_spans(source: &str, kind: SfcKind) -> Vec<ScriptSpan> {
                             bytes[i + 7],
                             b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/'
                         ))
-                    && let Some(open_end_rel) = bytes[i..].iter().position(|&b| b == b'>')
+                    && let Some(open_end_rel) = find_tag_close_gt(&bytes[i..])
                 {
                     let open_tag = &source[i..i + open_end_rel + 1];
                     let body_start = i + open_end_rel + 1;
@@ -349,6 +341,67 @@ fn extract_template_components(
     refs
 }
 
+fn parse_script_block(
+    ctx: &ParseContext<'_>,
+    file_path: &str,
+    block_src: &str,
+    is_ts: bool,
+    is_tsx: bool,
+) -> ParseResult<(UastArena, NodeId)> {
+    let virt_ext = if is_tsx {
+        ".tsx"
+    } else if is_ts {
+        ".ts"
+    } else {
+        ".js"
+    };
+    let virt_path = format!("{file_path}{virt_ext}");
+    let child_ctx = ParseContext {
+        file_path: &virt_path,
+        source: block_src,
+        project_name: ctx.project_name,
+        is_test_project: ctx.is_test_project,
+        embed_depth: ctx.embed_depth + 1,
+        registry: ctx.registry,
+    };
+    if let Some(reg) = ctx.registry
+        && let Some(ts_parser) = reg.get_file_parser(typescript::ID)
+    {
+        ts_parser.parse_to_uast(&child_ctx)
+    } else {
+        typescript::TypeScriptParser.parse_to_uast(&child_ctx)
+    }
+}
+
+fn find_tag_close_gt(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0usize;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'') {
+            quote = b;
+            i += 1;
+            continue;
+        }
+        if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
@@ -370,4 +423,61 @@ fn find_bytes_ascii_ci(hb: &[u8], nb: &[u8]) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svelte_and_vue_generics_attrs_with_angle_brackets_parse_without_syntax_errors() {
+        let svelte = r#"<script lang="ts" generics="T extends (val: string) => boolean">
+  interface Props {
+    predicate: T;
+    value: string;
+  }
+  let { predicate, value }: Props = $props();
+</script>
+<p>{predicate(value)}</p>
+"#;
+        let ctx = ParseContext::new("src/ArrowGeneric.svelte", svelte);
+        let (arena, _root) = SfcParser.parse_to_uast(&ctx).expect("parse svelte");
+        assert!(
+            arena.syntax_errors.is_empty(),
+            "unexpected syntax errors: {:?}",
+            arena.syntax_errors
+        );
+
+        let vue = r#"<script lang="ts" setup generic="T extends number, Formatter extends FormatNumber<T>">
+const props = defineProps<{
+  value: T,
+  formatter: Formatter
+}>()
+</script>
+"#;
+        let ctx_vue = ParseContext::new("src/GenericsAndBlocks.vue", vue);
+        let (arena_vue, _root) = SfcParser.parse_to_uast(&ctx_vue).expect("parse vue");
+        assert!(
+            arena_vue.syntax_errors.is_empty(),
+            "unexpected syntax errors: {:?}",
+            arena_vue.syntax_errors
+        );
+    }
+
+    #[test]
+    fn vue_script_setup_lang_ts_with_jsx_falls_back_to_tsx_cleanly() {
+        let vue = r#"<script setup lang="ts">
+const Badge = (props: { status: string }) => {
+  return <span class="badge">{props.status}</span>;
+};
+</script>
+"#;
+        let ctx = ParseContext::new("src/Badge.vue", vue);
+        let (arena, _root) = SfcParser.parse_to_uast(&ctx).expect("parse vue jsx");
+        assert!(
+            arena.syntax_errors.is_empty(),
+            "unexpected syntax errors: {:?}",
+            arena.syntax_errors
+        );
+    }
 }

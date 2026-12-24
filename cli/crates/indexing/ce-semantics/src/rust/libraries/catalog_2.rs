@@ -378,6 +378,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_empty_args: false,
                     qualify_with_receiver: true,
                     capability: "fs:io",
+                    is_internal_capability: true,
                 },
                 crate::ApiCapabilityRule {
                     methods: &["open", "create"],
@@ -386,6 +387,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_empty_args: false,
                     qualify_with_receiver: true,
                     capability: "fs:io",
+                    is_internal_capability: true,
                 },
             ],
             ..DeclarativeExtension::EMPTY
@@ -402,6 +404,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 require_empty_args: false,
                 qualify_with_receiver: false,
                 capability: "fs:io",
+                is_internal_capability: true,
             }],
             ..DeclarativeExtension::EMPTY
         },
@@ -427,6 +430,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_empty_args: false,
                     qualify_with_receiver: false,
                     capability: "cst:kind",
+                    is_internal_capability: true,
                 },
                 crate::ApiCapabilityRule {
                     methods: &["kind"],
@@ -435,6 +439,83 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_empty_args: true,
                     qualify_with_receiver: false,
                     capability: "cst:kind",
+                    is_internal_capability: true,
+                },
+            ],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "stripe-rust",
+            name: "Stripe Rust SDK",
+            supported_patterns: &["async-stripe*", "async_stripe*", "stripe-rust*", "stripe_rust*"],
+            is_built_in: false,
+            outbound_http_rules: &[crate::OutboundHttpRule {
+                methods: &["create", "retrieve", "update", "list", "delete", "cancel"],
+                receiver_hints: &["stripe", "charge", "customer", "paymentintent", "subscription"],
+                url_arg_index: 0,
+                service_label: "stripe:api",
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "openai-anthropic-rust",
+            name: "OpenAI & Anthropic Rust SDKs",
+            supported_patterns: &["async-openai*", "async_openai*", "anthropic*", "clust*"],
+            is_built_in: false,
+            outbound_http_rules: &[
+                crate::OutboundHttpRule {
+                    methods: &["create", "create_byot", "stream"],
+                    receiver_hints: &["openai", "chat", "completions", "embeddings", "responses"],
+                    url_arg_index: 0,
+                    service_label: "llm:openai",
+                },
+                crate::OutboundHttpRule {
+                    methods: &["create_a_message", "complete", "messages"],
+                    receiver_hints: &["anthropic", "claude"],
+                    url_arg_index: 0,
+                    service_label: "llm:anthropic",
+                },
+            ],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "comms-observability-rust",
+            name: "Twilio, SendGrid, Slack, Sentry, Datadog & OAuth2 Rust SDKs",
+            supported_patterns: &[
+                "twilio*", "sendgrid*", "slack-morphism*", "slack_morphism*", "sentry*",
+                "datadog*", "oauth2*",
+            ],
+            is_built_in: false,
+            outbound_http_rules: &[
+                crate::OutboundHttpRule {
+                    methods: &["send_message", "send_sms", "create_message"],
+                    receiver_hints: &["twilio"],
+                    url_arg_index: 0,
+                    service_label: "twilio:api",
+                },
+                crate::OutboundHttpRule {
+                    methods: &["send", "send_email"],
+                    receiver_hints: &["sendgrid", "sg"],
+                    url_arg_index: 0,
+                    service_label: "sendgrid:api",
+                },
+                crate::OutboundHttpRule {
+                    methods: &["chat_post_message", "post_message", "open_session"],
+                    receiver_hints: &["slack"],
+                    url_arg_index: 0,
+                    service_label: "slack:api",
+                },
+                crate::OutboundHttpRule {
+                    methods: &["capture_message", "capture_event", "capture_error"],
+                    receiver_hints: &["sentry"],
+                    url_arg_index: 0,
+                    service_label: "sentry:api",
+                },
+                crate::OutboundHttpRule {
+                    methods: &["exchange_code", "exchange_refresh_token", "authorize_url"],
+                    receiver_hints: &["oauth", "oauth2"],
+                    url_arg_index: 0,
+                    service_label: "auth:oauth2",
                 },
             ],
             ..DeclarativeExtension::EMPTY

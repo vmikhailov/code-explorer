@@ -6,12 +6,14 @@
 //! without duplication. Zero dependency on `ce-ontology` or `ce-semantics`.
 
 pub mod avro;
+pub mod bpmn;
 pub mod cypher;
 pub mod dotenv;
 pub mod gherkin;
 pub mod graphql;
 pub mod html_template;
 pub mod http_file;
+pub mod hx;
 pub mod json;
 pub mod jupyter;
 pub mod kql;
@@ -22,8 +24,11 @@ pub mod properties;
 pub mod proto;
 pub mod shell;
 pub mod sql;
+pub mod tcl;
 pub mod thrift;
 pub mod toml;
+pub mod vala;
+pub mod vm;
 pub mod wsdl;
 pub mod xml;
 pub mod yaml;
@@ -110,6 +115,11 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     jupyter::ID,
     shell::ID,
     make::ID,
+    tcl::ID,
+    vm::ID,
+    bpmn::ID,
+    hx::ID,
+    vala::ID,
 ];
 
 /// Shared common-formats plugin registering Tier-2 cross-platform parsers.
@@ -143,5 +153,10 @@ impl PlatformPlugin for CommonPlatform {
         registry.register_shared_file_parser(jupyter::JupyterParser);
         registry.register_shared_file_parser(shell::ShellParser);
         registry.register_shared_file_parser(make::MakeParser);
+        registry.register_shared_file_parser(tcl::TclParser);
+        registry.register_shared_file_parser(vm::VelocityParser);
+        registry.register_shared_file_parser(bpmn::BpmnParser);
+        registry.register_shared_file_parser(hx::HaxeParser);
+        registry.register_shared_file_parser(vala::ValaParser);
     }
 }

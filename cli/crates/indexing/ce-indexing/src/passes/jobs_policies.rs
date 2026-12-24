@@ -215,8 +215,29 @@ impl GraphPass for JobsPoliciesPass {
                         NodeData::Function(fp) if fp.is_test
                     ) || src_file.is_some_and(|f| {
                         matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                            || ctx.graph.node(f).path.as_deref().is_some_and(|p| {
+                                ce_semantics::is_generic_test_dir(p)
+                                    || ce_semantics::is_docs_or_example_dir(p)
+                            })
                     }) || src_proj.is_some_and(|p| {
-                        matches!(ctx.graph.data(p), NodeData::Project(pp) if pp.is_test)
+                        let pnode = ctx.graph.node(p);
+                        let ppath = pnode.path.as_deref().unwrap_or("");
+                        let pname_low = pnode.name.to_ascii_lowercase();
+                        ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low)
+                            || matches!(
+                                ctx.graph.data(p),
+                                NodeData::Project(pp)
+                                    if pp.is_test
+                                        || matches!(
+                                            ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                                            Some(
+                                                ce_ontology::domain_enums::ProjectRole::Docs
+                                                    | ce_ontology::domain_enums::ProjectRole::Infra
+                                                    | ce_ontology::domain_enums::ProjectRole::Script
+                                                    | ce_ontology::domain_enums::ProjectRole::TestSuite
+                                            )
+                                        )
+                            )
                     }) || profile.is_test_annotation(&attr);
 
                     if kind == NodeKind::Function
@@ -276,8 +297,40 @@ impl GraphPass for JobsPoliciesPass {
                         }
                     }
                 }
-                // Background worker base-type jobs (e.g. C# `BackgroundService` / `IHostedService`).
+                // Background worker base-type jobs (e.g. C# `BackgroundService` / `IHostedService`),
+                // gated against test/docs/non-runtime/library contexts.
+                let is_non_runtime_type = matches!(ctx.graph.data(idx), NodeData::Type(tp) if tp.is_test)
+                    || src_file.is_some_and(|f| {
+                        matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                            || ctx.graph.node(f).path.as_deref().is_some_and(|p| {
+                                ce_semantics::is_generic_test_dir(p)
+                                    || ce_semantics::is_docs_or_example_dir(p)
+                            })
+                    })
+                    || src_proj.is_some_and(|p| {
+                        let pnode = ctx.graph.node(p);
+                        let ppath = pnode.path.as_deref().unwrap_or("");
+                        let pname_low = pnode.name.to_ascii_lowercase();
+                        ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low)
+                            || matches!(
+                                ctx.graph.data(p),
+                                NodeData::Project(pp)
+                                    if pp.is_test
+                                        || matches!(
+                                            ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                                            Some(
+                                                ce_ontology::domain_enums::ProjectRole::Docs
+                                                    | ce_ontology::domain_enums::ProjectRole::Infra
+                                                    | ce_ontology::domain_enums::ProjectRole::Script
+                                                    | ce_ontology::domain_enums::ProjectRole::TestSuite
+                                                    | ce_ontology::domain_enums::ProjectRole::Library
+                                                    | ce_ontology::domain_enums::ProjectRole::SharedLibrary
+                                            )
+                                        )
+                            )
+                    });
                 if kind == NodeKind::Type
+                    && !is_non_runtime_type
                     && let Some(hints) = ctx.scratch.type_hints.get(&idx)
                     && let Some(matched_base) = hints
                         .base_types
@@ -1081,5 +1134,61 @@ mod tests {
             "phantom ExternalService matching internal deployed container must be tombstoned"
         );
         let _ = scratch;
+    }
+
+    #[test]
+    fn suppresses_hosted_service_jobs_in_library_docs_and_test_contexts() {
+        let mut g = WorkGraph::new();
+        let scratch_base = AnalysisScratch::default();
+        let mut scratch = scratch_base;
+
+        for (tag, role, is_test) in [
+            ("lib", "Library", false),
+            ("docs", "Docs", false),
+            ("tst", "Service", true),
+        ] {
+            let (proj, _) = g.add_node_or_get(GraphNode::new(
+                format!("proj:{tag}"),
+                format!("proj_{tag}"),
+                NodeData::Project(ce_ontology::ProjectProps {
+                    role: role.to_owned(),
+                    is_test,
+                    ..Default::default()
+                }),
+            ));
+            let (ty, _) = g.add_node_or_get(GraphNode::new(
+                format!("ty:{tag}"),
+                format!("Worker_{tag}"),
+                NodeData::Type(ce_ontology::TypeProps {
+                    kind: ce_ontology::TypeKind::Class,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(ty, None, Some(proj), 0);
+            scratch.type_hints.insert(
+                ty,
+                crate::graph::scratch::TypeScratchHints {
+                    base_types: vec!["BackgroundService".to_owned()],
+                    ..Default::default()
+                },
+            );
+        }
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let opts = crate::IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &opts,
+        };
+        JobsPoliciesPass.run(&mut ctx);
+
+        assert!(
+            g.collect_kind(NodeKind::Job).is_empty(),
+            "BackgroundService in Library/Docs/test projects must NOT emit Job nodes"
+        );
     }
 }

@@ -56,6 +56,11 @@ impl FileParser for CiPipelineParser {
         ]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         is_ci_path(rel_path)
     }
@@ -74,16 +79,23 @@ impl FileParser for CiPipelineParser {
 }
 
 fn is_jenkinsfile_path(rel_path: &str) -> bool {
-    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
-    let fname = lower.rsplit('/').next().unwrap_or(&lower);
-    fname == "jenkinsfile"
-        || fname.starts_with("jenkinsfile.")
-        || fname.ends_with(".jenkinsfile")
+    let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    let fb = fname.as_bytes();
+    fname.eq_ignore_ascii_case("jenkinsfile")
+        || (fb.len() >= 12 && fb[..12].eq_ignore_ascii_case(b"jenkinsfile."))
+        || (fb.len() >= 12 && fb[fb.len() - 12..].eq_ignore_ascii_case(b".jenkinsfile"))
 }
 
 fn is_ci_path(rel_path: &str) -> bool {
     if is_jenkinsfile_path(rel_path) {
         return true;
+    }
+    let fname_raw = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    let fb = fname_raw.as_bytes();
+    let is_yaml = (fb.len() >= 4 && fb[fb.len() - 4..].eq_ignore_ascii_case(b".yml"))
+        || (fb.len() >= 5 && fb[fb.len() - 5..].eq_ignore_ascii_case(b".yaml"));
+    if !is_yaml {
+        return false;
     }
     let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
     let fname = lower.rsplit('/').next().unwrap_or(&lower);
@@ -102,17 +114,15 @@ fn is_ci_path(rel_path: &str) -> bool {
     ) {
         return true;
     }
-    let is_yaml = fname.ends_with(".yml") || fname.ends_with(".yaml");
-    if is_yaml && fname.starts_with("cloudbuild") {
+    if fname.starts_with("cloudbuild") {
         return true;
     }
-    if is_yaml
-        && (lower.contains(".github/workflows/")
-            || lower.starts_with("workflows/")
-            || lower.contains("/workflows/")
-            || lower.starts_with("argo-workflows/")
-            || lower.contains("/argo-workflows/")
-            || fname.starts_with("argo-workflow"))
+    if lower.contains(".github/workflows/")
+        || lower.starts_with("workflows/")
+        || lower.contains("/workflows/")
+        || lower.starts_with("argo-workflows/")
+        || lower.contains("/argo-workflows/")
+        || fname.starts_with("argo-workflow")
     {
         return true;
     }

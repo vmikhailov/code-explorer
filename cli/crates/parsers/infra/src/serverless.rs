@@ -195,6 +195,16 @@ impl FileParser for ServerlessParser {
         &["serverless.yml", "serverless.yaml"]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["yml", "yaml"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
         let fname = lower.rsplit('/').next().unwrap_or(&lower);

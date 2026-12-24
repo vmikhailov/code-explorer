@@ -2454,7 +2454,7 @@ mod tests {
             },
             ConstEntry {
                 name: "SAFE_HOST".into(),
-                value: "https://${HOST_PART}.${HOST_PART}.example.com".into(),
+                value: "https://${HOST_PART}.${HOST_PART}.acme-api.io".into(),
                 is_exported: true,
                 is_call_derived: false,
             },
@@ -2479,7 +2479,7 @@ mod tests {
         let stats = run_pass(&mut g, &mut scratch);
         assert_eq!(stats.refs_resolved, 1);
         if let NodeData::ExternalService(es) = g.data(ext_idx) {
-            assert_eq!(es.target, "https://api.api.example.com/v1");
+            assert_eq!(es.target, "https://api.api.acme-api.io/v1");
             assert_eq!(es.target_kind, TargetRefKind::Concrete);
         } else {
             panic!("expected ExternalService");
@@ -2641,7 +2641,7 @@ mod tests {
             f_cfg,
             vec![ConstEntry {
                 name: "ENTERPRISE_API_URL".into(),
-                value: "https://api.example.com/enterprise".into(),
+                value: "https://api.acme-api.io/enterprise".into(),
                 is_exported: true,
                 is_call_derived: false,
             }],
@@ -2694,9 +2694,9 @@ mod tests {
         for ext in [ext_tpl, ext_sym] {
             match g.data(ext) {
                 NodeData::ExternalService(es) => {
-                    assert_eq!(es.target, "https://api.example.com/enterprise/validate");
+                    assert_eq!(es.target, "https://api.acme-api.io/enterprise/validate");
                     assert_eq!(es.target_kind, TargetRefKind::Concrete);
-                    assert_eq!(es.service_name.as_deref(), Some("api.example.com"));
+                    assert_eq!(es.service_name.as_deref(), Some("api.acme-api.io"));
                 }
                 _ => panic!("expected ExternalService"),
             }

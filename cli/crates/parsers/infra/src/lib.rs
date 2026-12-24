@@ -10,6 +10,7 @@ pub mod ansible;
 pub mod bazel;
 pub mod ci_pipeline;
 pub mod cloudformation;
+pub mod cue;
 pub mod dbt;
 pub mod docker;
 pub mod helm_tpl;
@@ -36,6 +37,7 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     kubernetes::ID,
     terraform::ID,
     cloudformation::ID,
+    cue::ID,
     ansible::ID,
     ci_pipeline::ID,
     openapi::ID,
@@ -69,6 +71,7 @@ impl PlatformPlugin for InfraPlatform {
         registry.register_shared_file_parser(kubernetes::KubernetesParser);
         registry.register_shared_file_parser(terraform::TerraformParser);
         registry.register_shared_file_parser(cloudformation::CloudFormationParser);
+        registry.register_shared_file_parser(cue::CueParser);
         registry.register_shared_file_parser(ansible::AnsibleParser);
         registry.register_shared_file_parser(ci_pipeline::CiPipelineParser);
         registry.register_shared_file_parser(openapi::OpenApiParser);

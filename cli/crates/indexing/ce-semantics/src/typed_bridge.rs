@@ -27,9 +27,15 @@ use crate::semantics::{ExtensionRegistry, FileSemantics, SemanticContext};
 use crate::{LanguageSemantics, SemanticFileContext, UastExtractOutput};
 
 pub use crate::lexicon::{
-    is_anonymous_policy_token, is_bool_or_null_literal_token, is_container_or_support_top_dir,
-    is_probe_endpoint_path, is_rust_intra_crate_root, is_rust_stdlib_crate_root,
-    is_self_or_base_receiver, is_type_route_prefix_attr,
+    is_anonymous_policy_token, is_app_framework, is_bool_or_null_literal_token,
+    is_container_or_support_top_dir, is_declarative_schema_file, is_docs_ecosystem,
+    is_docs_or_example_dir, is_docs_package, is_docs_project, is_generic_test_dir,
+    is_infra_ecosystem, is_infra_package, is_library_packaging_kind, is_loopback_host, is_meta_url_host, is_non_bus_dto_name,
+    is_non_service_domain, is_probe_endpoint_path, is_rollback_migration_file,
+    is_rust_intra_crate_root, is_rust_stdlib_crate_root, is_script_ecosystem, is_script_project,
+    is_self_or_base_receiver, is_sql_non_table_identifier, is_sql_reserved_word,
+    is_static_sdk_service_label_lex, is_type_route_prefix_attr, is_vendor_dir_name,
+    is_worker_framework,
 };
 
 /// Strongly-typed Layer 4 edge referencing source and target node IDs.
@@ -1284,6 +1290,7 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
         NodeKind::EntryPoint => NodeData::EntryPoint(build_entrypoint_props(node)),
         NodeKind::ExternalService => NodeData::ExternalService(build_external_service_props(node)),
         NodeKind::ApiInUse => NodeData::ApiInUse(build_external_service_props(node)),
+        NodeKind::Capability => NodeData::Capability(build_external_service_props(node)),
         NodeKind::File => NodeData::File(build_file_props(node)),
         NodeKind::Type => NodeData::Type(build_type_props(node)),
         NodeKind::Function => NodeData::Function(build_function_props(node, None)),
@@ -2107,7 +2114,7 @@ pub fn classify_param_nature_generic(
 /// Returns `true` when a configuration key/value represents cloud object/blob storage
 /// (e.g., Azure Storage / Azurite) or a message broker (e.g., AMQP / Azure Service Bus /
 /// EventBus / NotificationHub) rather than a database engine.
-pub(crate) fn is_non_database_connection_string(low_key: &str, low_val: &str) -> bool {
+pub fn is_non_database_connection_string(low_key: &str, low_val: &str) -> bool {
     let lex = crate::lexicon::bridge_db();
     if crate::lexicon::first_rule_match(lex.non_db_conn_str_values, low_val).is_some() {
         return true;
@@ -2382,10 +2389,11 @@ fn pkg_matches_pattern(low: &str, leaf: &str, pattern: &str) -> bool {
 /// Returns `true` when a package name indicates a frontend SPA/UI application framework.
 pub fn is_frontend_app_package(pkg: &str) -> bool {
     let low = pkg.trim().to_ascii_lowercase();
-    ALL_LANGUAGE_PROFILES
-        .iter()
-        .flat_map(|p| p.frontend_app_packages.iter())
-        .any(|pat| *pat == low.as_str())
+    crate::lexicon::is_app_framework(&low)
+        || ALL_LANGUAGE_PROFILES
+            .iter()
+            .flat_map(|p| p.frontend_app_packages.iter())
+            .any(|pat| *pat == low.as_str())
 }
 
 /// Returns `true` when a project manifest `project_type` represents a serverless/background worker.
@@ -2582,6 +2590,9 @@ pub fn is_executable_entrypoint_kind(kind: &str) -> bool {
 
 /// Returns `true` when a dependency package name belongs to a background-job / queue worker framework.
 pub fn is_worker_package(pkg_name: &str) -> bool {
+    if crate::lexicon::is_worker_framework(pkg_name) {
+        return true;
+    }
     let low = pkg_name.to_ascii_lowercase();
     let leaf = low.rsplit('/').next().unwrap_or(&low);
     ALL_LANGUAGE_PROFILES
@@ -2899,6 +2910,12 @@ pub fn is_callable_project_role(role: &str) -> bool {
         && !role.eq_ignore_ascii_case("CliTool")
 }
 
+/// Returns `true` when a language projects nested companion/singleton object methods onto
+/// their enclosing type name (e.g. Kotlin `companion object` / named companion objects).
+pub fn has_companion_object_projection(language: Option<&str>) -> bool {
+    language.is_some_and(|l| l.eq_ignore_ascii_case("kotlin"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3029,5 +3046,59 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn shared_lexicon_predicates_and_new_db_engines_work() {
+        assert!(is_non_service_domain("https://github.com/repos/a/b"));
+        assert!(!is_non_service_domain("https://api.github.com/repos/a/b"));
+        assert!(is_non_service_domain("https://raw.githubusercontent.com/foo/bar"));
+        assert!(is_non_service_domain("http://localhost:3000/api"));
+        assert!(is_non_service_domain("https://www.w3.org/2000/svg"));
+        assert!(is_meta_url_host("https://schema.org/Person"));
+        assert!(!is_non_service_domain("https://api.stripe.com/v1/charges"));
+
+        assert!(is_sql_non_table_identifier("escapePath"));
+        assert!(is_sql_non_table_identifier("sysdatabases"));
+        assert!(is_sql_non_table_identifier("SELECT"));
+        assert!(!is_sql_non_table_identifier("orders"));
+        assert!(!is_sql_non_table_identifier("users"));
+
+        assert!(is_infra_ecosystem("terraform"));
+        assert!(is_infra_ecosystem("ansible"));
+        assert!(is_infra_ecosystem("bicep"));
+        assert!(is_docs_ecosystem("mintlify"));
+        assert!(is_docs_ecosystem("mkdocs"));
+        assert!(is_docs_project("packages/acme-docs", "acme-docs"));
+        assert!(is_script_ecosystem("shell"));
+        assert!(is_script_project("scripts/deploy", "deploy"));
+        assert!(is_worker_package("celery"));
+        assert!(is_worker_package("sidekiq"));
+        assert!(is_frontend_app_package("flutter"));
+        assert!(is_vendor_dir_name("node_modules"));
+        assert!(is_rollback_migration_file("db/migrations/001_init.down.sql"));
+        assert!(is_rollback_migration_file("migrations/revert/001.sql"));
+        assert!(!is_rollback_migration_file("migrations/001_init.up.sql"));
+
+        assert_eq!(
+            detect_db_engine_from_conn_str("jdbc:h2:mem:testdb"),
+            Some(DatabaseEngineKind::H2)
+        );
+        assert_eq!(
+            detect_db_engine_from_conn_str("neo4j+s://db.example:7687"),
+            Some(DatabaseEngineKind::Neo4j)
+        );
+        assert_eq!(
+            infer_db_engine_from_package("qdrant-client"),
+            Some(DatabaseEngineKind::Qdrant)
+        );
+        assert_eq!(
+            infer_db_engine_from_package("chromadb"),
+            Some(DatabaseEngineKind::ChromaDb)
+        );
+        assert_eq!(
+            infer_db_engine_from_package("com.h2database:h2"),
+            Some(DatabaseEngineKind::H2)
+        );
     }
 }

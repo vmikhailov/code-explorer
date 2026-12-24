@@ -248,6 +248,22 @@ pub trait FileParser: Send + Sync {
         false
     }
 
+    /// Declarative hint indicating whether [`FileParser::matches_path`] is overridden.
+    ///
+    /// - `Some(true)`: custom path-pattern matcher (`matches_path` evaluated during dispatch),
+    /// - `None` / `Some(false)`: pure filename/extension parser (uses O(1) maps only).
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        None
+    }
+
+    /// Optional lowercase extension hints (without leading dot) restricting when
+    /// [`FileParser::matches_path`] needs to be evaluated. Empty by default.
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Optional content matcher for files whose extension is generic (e.g. `.yaml` Kubernetes
     /// manifests living outside conventional `k8s/` directories).
     fn matches_content(&self, _rel_path: &str, _source: &str) -> bool {
@@ -340,6 +356,13 @@ pub trait ProjectParser: Send + Sync {
     /// (e.g. `appsettings.json`, `web.config`, `wrangler.toml`).
     fn is_config_file(&self, _file_name: &str) -> bool {
         false
+    }
+
+    /// Optional declarative filename / glob patterns (`exact`, `*.ext`, `prefix*.ext`) for
+    /// [`ProjectParser::is_config_file`], indexed in O(1) by [`ParserRegistry`]. Empty by default.
+    #[inline]
+    fn config_patterns(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// Returns `true` when a manifest file matched by `manifest_patterns()` also contains

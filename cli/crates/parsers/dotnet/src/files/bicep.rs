@@ -53,6 +53,10 @@ impl FileParser for BicepParser {
         is_test_file_path(rel_path)
     }
 
+    fn should_skip_content(&self, source: &str) -> bool {
+        is_bicep_syntax_dump(source)
+    }
+
     #[inline]
     fn extraction_policy(
         &self,
@@ -288,4 +292,38 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>) -> NodeId {
             items,
         },
     )
+}
+
+/// Detects compiler syntax-tree dump baseline files (e.g. `//@[000:52708) ProgramSyntax`)
+/// which interleave intentional invalid-syntax fragments with AST tree annotations.
+fn is_bicep_syntax_dump(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.iter().take(4096).filter(|&&b| b == 0).count() >= 2 {
+        return true;
+    }
+    source
+        .lines()
+        .take(40)
+        .filter(|line| line.trim_start().starts_with("//@["))
+        .count()
+        >= 3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_bicep_syntax_tree_dump_baselines() {
+        let dump = concat!(
+            "//@[000:52708) ProgramSyntax\n",
+            "//@[000:00002) ├─Token(NewLine) |\\r\\n|\n",
+            "bad\n",
+            "//@[000:00003) ├─SkippedTriviaSyntax\n",
+        );
+        assert!(BicepParser.should_skip_content(dump));
+        assert!(!BicepParser.should_skip_content(
+            "param location string = 'eastus'\nresource stg 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n  name: 'mystg'\n  location: location\n}\n"
+        ));
+    }
 }

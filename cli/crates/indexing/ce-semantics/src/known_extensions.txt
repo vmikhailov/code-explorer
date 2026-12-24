@@ -5,7 +5,7 @@
 md mdx mdc rst txt adoc asciidoc aml text tex cff rd eml lesser rtf 0 1 2 3 4 5 6 7 8
 
 [style_and_markup]
-html htm css scss sass less styl xsl xslt dtd rpx htc
+html htm css scss sass less styl xsl xslt dtd rpx htc zsh-theme
 
 [binary_and_media_asset]
 png jpg jpeg gif webp svg ico bmp avif cur icns eps
@@ -27,7 +27,7 @@ devtools gitignore gitattributes editorconfig dockerignore npmignore
 eslintignore prettierignore nvmrc orig rej bak bk old js_bak yaml_bkp inactive
 deprecated skip
 pro api def manifest extension mockmaker symbolprocessorprovider mf
-handlers schemas processor rules tooling issueregistry pom
+handlers schemas schema processor rules tooling issueregistry pom
 cnf ac am m4 types slnf globalconfig abppkg iss opts ld pot xlf
 
 [data_logs_and_snapshots]
@@ -35,7 +35,7 @@ csv tsv ndjson jsonl sarif log out snap diff patch hl7 dat b64 base64 hex lst
 tab info list tree bcmap icc example sample dist typed sum lock in po
 stderr stdout test test_slow benchmark expected golden output input approved
 result fixture stub dict sha256 sha512 md5 formatted folded styled tok ttok
-caddyfiletest
+caddyfiletest stmt run txtar
 
 [diagrams]
 mmd dot drawio excalidraw puml plantuml

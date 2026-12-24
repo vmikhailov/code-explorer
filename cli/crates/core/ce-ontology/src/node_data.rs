@@ -773,6 +773,7 @@ pub enum NodeData {
     Ingress(EndpointProps),
     ExternalService(ExternalServiceProps),
     ApiInUse(ExternalServiceProps),
+    Capability(ExternalServiceProps),
     Database(DatabaseProps),
     Table(TableProps),
     DataSet(TableProps),
@@ -834,6 +835,7 @@ impl NodeData {
             Self::Ingress(_) => NodeKind::Ingress,
             Self::ExternalService(_) => NodeKind::ExternalService,
             Self::ApiInUse(_) => NodeKind::ApiInUse,
+            Self::Capability(_) => NodeKind::Capability,
             Self::Database(_) => NodeKind::Database,
             Self::Table(_) => NodeKind::Table,
             Self::DataSet(_) => NodeKind::DataSet,
@@ -900,7 +902,9 @@ impl Serialize for FlatNodeProperties<'_> {
             NodeData::CallArgument(p) => p.serialize(serializer),
             NodeData::Endpoint(p) | NodeData::Ingress(p) => p.serialize(serializer),
             NodeData::EntryPoint(p) => p.serialize(serializer),
-            NodeData::ExternalService(p) | NodeData::ApiInUse(p) => p.serialize(serializer),
+            NodeData::ExternalService(p)
+            | NodeData::ApiInUse(p)
+            | NodeData::Capability(p) => p.serialize(serializer),
             NodeData::Database(p) => p.serialize(serializer),
             NodeData::Table(p) | NodeData::DataSet(p) => p.serialize(serializer),
             NodeData::Query(p) => p.serialize(serializer),

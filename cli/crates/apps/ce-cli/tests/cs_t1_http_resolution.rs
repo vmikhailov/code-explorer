@@ -815,7 +815,7 @@ fn test_helper_object_param_url_resolves_concrete_host() {
         "app/src/config-variables.ts",
         r#"
 export class ConfigVariables {
-  APP_REGISTRY_CDN_URL: string = 'https://cdn.example.org';
+  APP_REGISTRY_CDN_URL: string = 'https://cdn.acme-svc.io';
 }
 "#,
     );
@@ -864,7 +864,7 @@ export class MarketplaceService {
     assert!(
         calls
             .iter()
-            .any(|(f, h)| f == "fetchManifestFromRegistryCdn" && h == "cdn.example.org"),
-        "expected fetchManifestFromRegistryCdn -> cdn.example.org via buildRegistryCdnUrl; got {calls:?}"
+            .any(|(f, h)| f == "fetchManifestFromRegistryCdn" && h == "cdn.acme-svc.io"),
+        "expected fetchManifestFromRegistryCdn -> cdn.acme-svc.io via buildRegistryCdnUrl; got {calls:?}"
     );
 }

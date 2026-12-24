@@ -998,7 +998,7 @@ use hyper::Request;
 
 pub fn build_request() {
     let req = Request::builder()
-        .uri("https://example.com/api/v1/health")
+        .uri("https://api.acme-svc.io/api/v1/health")
         .body(())
         .unwrap();
 }
@@ -1007,8 +1007,8 @@ pub fn build_request() {
 
     let exts = query_strings(&store, "MATCH (es:ExternalService) RETURN lower(es.name)");
     assert!(
-        exts.iter().any(|s| s == "example.com"),
-        "expected hyper ExternalService example.com; got {exts:?}"
+        exts.iter().any(|s| s == "api.acme-svc.io"),
+        "expected hyper ExternalService api.acme-svc.io; got {exts:?}"
     );
 }
 

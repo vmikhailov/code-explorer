@@ -78,12 +78,16 @@ impl ProjectParser for CargoTomlParser {
             let mut members = Vec::new();
             if let Some(arr) = ws.get("members").and_then(|v| v.as_array()) {
                 for m in arr.iter().filter_map(|v| v.as_str()) {
-                    let kind = if m.contains('*') || m.contains('?') {
+                    let norm = normalize_cargo_member_path(m);
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    let kind = if norm.contains('*') || norm.contains('?') {
                         ProjectRefKind::WorkspaceGlob
                     } else {
                         ProjectRefKind::SolutionMember
                     };
-                    let target = arena.intern_str(m);
+                    let target = arena.intern_str(&norm);
                     members.push(arena.alloc(
                         dspan,
                         NodePayload::ProjectReference {
@@ -96,7 +100,11 @@ impl ProjectParser for CargoTomlParser {
             }
             if let Some(arr) = ws.get("exclude").and_then(|v| v.as_array()) {
                 for ex in arr.iter().filter_map(|v| v.as_str()) {
-                    let target = arena.intern_str(ex);
+                    let norm = normalize_cargo_member_path(ex);
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    let target = arena.intern_str(&norm);
                     members.push(arena.alloc(
                         dspan,
                         NodePayload::ProjectReference {
@@ -372,10 +380,60 @@ fn collect_cargo_deps(
     }
 }
 
+fn normalize_cargo_member_path(raw: &str) -> String {
+    let slash = raw.trim().replace('\\', "/");
+    let mut s = slash.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s = s.trim_start_matches('/').trim_end_matches('/');
+    if s == "." {
+        String::new()
+    } else {
+        s.to_owned()
+    }
+}
+
 fn dir_name_from_path(rel_path: &str) -> &str {
     let norm = rel_path.trim_end_matches(['/', '\\']);
     match norm.rsplit_once(['/', '\\']) {
         Some((dir, _)) => dir.rsplit(['/', '\\']).next().unwrap_or("rust-crate"),
         None => "rust-crate",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_workspace_members_strip_leading_dot_slash_and_trailing_slash() {
+        let src = r#"
+[workspace]
+members = ["./crates/*", "apps/api/", "."]
+exclude = ["./crates/fixture/"]
+"#;
+        let (arena, doc) = CargoTomlParser
+            .parse_manifest_to_uast(&ParseContext::new("Cargo.toml", src))
+            .expect("Cargo.toml parses");
+        let mut refs = Vec::new();
+        arena.walk_preorder_pruning(doc, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::ProjectReference {
+                    target_path, kind, ..
+                } = &n.payload
+            {
+                refs.push((arena.slice_trimmed(*target_path, src).to_owned(), *kind));
+            }
+            true
+        });
+        assert_eq!(
+            refs,
+            vec![
+                ("crates/*".to_owned(), ProjectRefKind::WorkspaceGlob),
+                ("apps/api".to_owned(), ProjectRefKind::SolutionMember),
+                ("crates/fixture".to_owned(), ProjectRefKind::ExcludeGlob),
+            ]
+        );
     }
 }

@@ -26,6 +26,16 @@ impl FileParser for AnsibleParser {
         &[]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["yml", "yaml"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         is_ansible_path(rel_path)
     }

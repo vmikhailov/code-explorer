@@ -1239,27 +1239,31 @@ pub fn apply_java_uast_semantics<'a>(
                                     ));
                                 }
                                 "Async" => {
-                                    let api_id = ids::symbol_id(
-                                        ctx.file_path,
-                                        NodeKind::ApiInUse,
-                                        "Spring:Async",
-                                    );
-                                    if seen_nodes.insert(api_id.clone()) {
+                                    let ep_id =
+                                        ids::entrypoint_id(project_key, "async_task", fn_name);
+                                    if seen_nodes.insert(ep_id.clone()) {
                                         out.parsed.add_node(
                                             ExtractedNode::new(
-                                                &api_id,
-                                                NodeKind::ApiInUse,
-                                                "Spring:Async",
+                                                &ep_id,
+                                                NodeKind::EntryPoint,
+                                                fn_name,
                                             )
                                             .with_path(ctx.file_path)
                                             .with_file_path(ctx.file_path)
-                                            .with_language("java"),
+                                            .with_language("java")
+                                            .with_line_range(ann_line, fn_end_line)
+                                            .with_prop("entrypoint_kind", "async_task"),
                                         );
                                     }
                                     out.parsed.add_edge(ExtractedEdge::new(
+                                        &file_id,
+                                        &ep_id,
+                                        RelationshipKind::HasEntrypoint,
+                                    ));
+                                    out.parsed.add_edge(ExtractedEdge::new(
+                                        &ep_id,
                                         &fn_id,
-                                        &api_id,
-                                        RelationshipKind::UsesApi,
+                                        RelationshipKind::ImplementedBy,
                                     ));
                                 }
                                 "Cacheable" | "CacheEvict" | "CachePut" => {
@@ -1271,28 +1275,6 @@ pub fn apply_java_uast_semantics<'a>(
                                         &["value", "cacheNames"],
                                     )
                                     .unwrap_or_else(|| "cache".to_owned());
-                                    let api_id = ids::symbol_id(
-                                        ctx.file_path,
-                                        NodeKind::ApiInUse,
-                                        &format!("Spring:{simple}"),
-                                    );
-                                    if seen_nodes.insert(api_id.clone()) {
-                                        out.parsed.add_node(
-                                            ExtractedNode::new(
-                                                &api_id,
-                                                NodeKind::ApiInUse,
-                                                format!("Spring:{simple}"),
-                                            )
-                                            .with_path(ctx.file_path)
-                                            .with_file_path(ctx.file_path)
-                                            .with_language("java"),
-                                        );
-                                    }
-                                    out.parsed.add_edge(ExtractedEdge::new(
-                                        &fn_id,
-                                        &api_id,
-                                        RelationshipKind::UsesApi,
-                                    ));
                                     let cache_id = format!("cache:{}", cache_name.to_ascii_lowercase());
                                     let cache_rel = match simple {
                                         "CachePut" => RelationshipKind::WritesCache,
@@ -2655,25 +2637,22 @@ pub fn apply_android_uast_semantics<'a>(
                     );
                 }
 
-                for (scheme, route) in deep_links {
-                    let dl_id = ids::endpoint_id(proj_key, "VIEW", &route);
+                for (_scheme, route) in deep_links {
+                    let dl_id = ids::entrypoint_id(proj_key, "deep_link", &route);
                     if seen_endpoints.insert(dl_id.clone()) {
                         out.parsed.add_node(
-                            ExtractedNode::new(&dl_id, NodeKind::Endpoint, format!("VIEW {route}"))
+                            ExtractedNode::new(&dl_id, NodeKind::EntryPoint, &route)
                                 .with_path(ctx.file_path)
                                 .with_file_path(ctx.file_path)
                                 .with_language("android")
                                 .with_line_range(line_no, line_no)
-                                .with_prop("http_method", json!("VIEW"))
-                                .with_prop("route", json!(route))
-                                .with_prop("protocol", json!("DeepLink"))
-                                .with_prop("scheme", json!(scheme))
-                                .with_prop("activity", json!(&fq_name)),
+                                .with_prop("entrypoint_kind", json!("deep_link"))
+                                .with_prop("android_component", json!("deep_link")),
                         );
                         out.parsed.add_edge(ExtractedEdge::new(
-                            &ep_id,
+                            &file_id,
                             &dl_id,
-                            RelationshipKind::Exposes,
+                            RelationshipKind::HasEntrypoint,
                         ));
                     }
                 }

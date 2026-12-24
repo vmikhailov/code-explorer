@@ -41,8 +41,8 @@ use crate::ownership::{OwnershipIndex, ResolvedProject};
 use crate::passes::{
     arg_propagation::ArgPropagationPass, backward_provenance::BackwardProvenancePass,
     caches::CachesPass, constants::ConstantsPass, cqrs::CqrsPass,
-    databases::run_incremental_database_links, jobs_policies::JobsPoliciesPass,
-    late_binding::LateBindingPass, orm_sensitivity::OrmSensitivityPass,
+    databases::run_incremental_database_links, infra_isolation::prune_incremental_infra_leaks,
+    jobs_policies::JobsPoliciesPass, late_binding::LateBindingPass, orm_sensitivity::OrmSensitivityPass,
     symbol_resolution::SymbolResolutionPass, transactions::TransactionsPass, GraphPass,
     PassContext,
 };
@@ -583,6 +583,7 @@ pub fn try_incremental_update(
 
         let _ = OrmSensitivityPass.run(&mut pctx);
         let _ = run_incremental_database_links(&mut pctx);
+        let _ = prune_incremental_infra_leaks(pctx.graph, &hydrated_nodes);
         for (tbl_idx, old_sens) in old_table_sens {
             if let NodeData::Table(tp) = graph.data(tbl_idx)
                 && tp.sensitivity != old_sens

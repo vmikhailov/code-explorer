@@ -72,7 +72,12 @@ impl ProjectParser for SlnParser {
                 && let Some((alias, path)) = parse_classic_sln_project_line(trimmed)
             {
                 let low = path.to_ascii_lowercase();
-                if low.ends_with(".csproj") || low.ends_with(".fsproj") || low.ends_with(".vbproj")
+                if low.ends_with(".csproj")
+                    || low.ends_with(".fsproj")
+                    || low.ends_with(".vbproj")
+                    || low.ends_with(".sqlproj")
+                    || low.ends_with(".dcproj")
+                    || low.ends_with(".njsproj")
                 {
                     let a_off = subslice_offset(source, alias);
                     let p_off = subslice_offset(source, path);
@@ -129,12 +134,58 @@ fn parse_classic_sln_project_line(line: &str) -> Option<(&str, &str)> {
 }
 
 fn extract_xml_attr<'a>(line: &'a str, attr: &str) -> Option<&'a str> {
-    let idx = line.find(attr)?;
-    let rest = &line[idx + attr.len()..];
-    let after_eq = rest.trim_start().strip_prefix('=')?.trim_start();
-    let quote = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')?;
-    let inner = &after_eq[1..];
-    let end = inner.find(quote)?;
-    let val = inner[..end].trim();
-    (!val.is_empty()).then_some(val)
+    let bytes = line.as_bytes();
+    let attr_bytes = attr.as_bytes();
+    let mut i = 0usize;
+    while i + attr_bytes.len() <= bytes.len() {
+        let boundary_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if boundary_ok && bytes[i..i + attr_bytes.len()].eq_ignore_ascii_case(attr_bytes) {
+            let rest = &line[i + attr_bytes.len()..];
+            if let Some(after_eq) = rest.trim_start().strip_prefix('=') {
+                let after_eq = after_eq.trim_start();
+                if let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
+                    let inner = &after_eq[1..];
+                    if let Some(end) = inner.find(quote) {
+                        let val = inner[..end].trim();
+                        if !val.is_empty() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slnx_parses_project_paths_with_case_insensitive_attr_and_boundary() {
+        let slnx = r#"
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Api/Api.csproj" />
+    <Project Type="Classic C#" path="./src/Core/Core.fsproj" />
+  </Folder>
+</Solution>
+"#;
+        let (arena, doc) = SlnParser
+            .parse_manifest_to_uast(&ParseContext::new("App.slnx", slnx))
+            .expect("slnx parses");
+        let mut paths = Vec::new();
+        arena.walk_preorder_pruning(doc, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::ProjectReference { target_path, kind, .. } = &n.payload
+            {
+                assert_eq!(*kind, ProjectRefKind::SolutionMember);
+                paths.push(arena.slice_trimmed(*target_path, slnx).to_owned());
+            }
+            true
+        });
+        assert_eq!(paths, vec!["src/Api/Api.csproj", "./src/Core/Core.fsproj"]);
+    }
 }

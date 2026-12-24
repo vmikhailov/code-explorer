@@ -651,6 +651,48 @@ fn extract_html_attr<'a>(raw: &'a str, low: &str, attr: &str) -> Option<&'a str>
 // Universal `<script>` splicing via `ctx.registry`
 // ---------------------------------------------------------------------------
 
+fn find_html_tag_close_gt(tag_slice: &str) -> Option<usize> {
+    let bytes = tag_slice.as_bytes();
+    let mut i = 0usize;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'') {
+            quote = b;
+            i += 1;
+            continue;
+        }
+        if b == b'<' && i + 1 < bytes.len() && bytes[i + 1] == b'%'
+            && let Some(rel) = tag_slice[i + 2..].find("%>")
+        {
+            i = i + 2 + rel + 2;
+            continue;
+        }
+        if b == b'{' && i + 1 < bytes.len() && bytes[i + 1] == b'{'
+            && let Some(rel) = tag_slice[i + 2..].find("}}")
+        {
+            i = i + 2 + rel + 2;
+            continue;
+        }
+        if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn splice_html_scripts(
     ctx: &ParseContext<'_>,
     source: &str,
@@ -662,7 +704,7 @@ fn splice_html_scripts(
     let mut cursor = 0usize;
     while let Some(rel) = lower[cursor..].find("<script") {
         let open = cursor + rel;
-        let Some(gt_rel) = lower[open..].find('>') else {
+        let Some(gt_rel) = find_html_tag_close_gt(&source[open..]) else {
             break;
         };
         let header_low = &lower[open..open + gt_rel + 1];
@@ -685,17 +727,27 @@ fn splice_html_scripts(
         if sanitized.trim().is_empty() {
             continue;
         }
+        let suppress_fragment_errors = has_template_control_flow(body);
         let line0 = line_0_for(starts, body_start);
-        splice_embedded_code(
+        splice_embedded_code_with_opts(
             ctx,
             ParserId("typescript"),
             &sanitized,
             body_start,
             line0,
+            suppress_fragment_errors,
             arena,
             out,
         );
     }
+}
+
+fn has_template_control_flow(body: &str) -> bool {
+    body.contains("{%")
+        || body.contains("<%")
+        || body.contains("{{#")
+        || body.contains("{{else")
+        || body.contains("{{/")
 }
 
 fn is_non_js_script_header(header_low: &str) -> bool {
@@ -716,11 +768,13 @@ fn is_non_js_script_header(header_low: &str) -> bool {
 /// while preserving `\n` line counts.
 fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
     if !body.contains("{{")
+        && !body.contains("{!!")
         && !body.contains("{%")
         && !body.contains("{#")
         && !body.contains("<%")
         && !body.contains("@js(")
         && !body.contains("@json(")
+        && !body.contains("@this")
         && !body.contains("${")
     {
         return std::borrow::Cow::Borrowed(body);
@@ -733,9 +787,28 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
     while i < bytes.len() {
         let b = bytes[i];
         if quote != 0 {
-            // Template expressions embedded inside JS string literals (e.g. `'{{ x|e('js') }}'`)
-            // can contain unescaped quotes matching the outer JS delimiter; replace them with a
-            // safe placeholder while preserving newlines so the outer JS string stays balanced.
+            // Template expressions embedded inside JS string literals (e.g. `'{{ x|e('js') }}'`
+            // or `'trace-<%= error_index %>'`) can contain unescaped quotes matching the outer
+            // JS delimiter; replace them with a safe placeholder while preserving newlines so the
+            // outer JS string stays balanced.
+            if b == b'{' && i + 2 < bytes.len() && bytes[i + 1] == b'{' && bytes[i + 2] == b'{'
+                && let Some(close_rel) = body[i + 3..].find("}}}")
+            {
+                let end = i + 3 + close_rel + 3;
+                out.push_str("__tpl__");
+                push_newlines_only(&body[i..end], &mut out);
+                i = end;
+                continue;
+            }
+            if b == b'{' && i + 2 < bytes.len() && bytes[i + 1] == b'!' && bytes[i + 2] == b'!'
+                && let Some(close_rel) = body[i + 3..].find("!!}")
+            {
+                let end = i + 3 + close_rel + 3;
+                out.push_str("__tpl__");
+                push_newlines_only(&body[i..end], &mut out);
+                i = end;
+                continue;
+            }
             if b == b'{'
                 && i + 1 < bytes.len()
                 && matches!(bytes[i + 1], b'{' | b'%' | b'#')
@@ -752,6 +825,17 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
                     i = end;
                     continue;
                 }
+            }
+            if b == b'<'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'%'
+                && let Some(close_rel) = body[i + 2..].find("%>")
+            {
+                let end = i + 2 + close_rel + 2;
+                out.push_str("__tpl__");
+                push_newlines_only(&body[i..end], &mut out);
+                i = end;
+                continue;
             }
             if b == b'\\' && i + 1 < bytes.len() {
                 if let Some(ch) = body[i..].chars().next() {
@@ -816,13 +900,14 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
 
-        // `{{ ... }}` -> `__tpl__` if glued to an identifier, else `null`
+        // Blade unescaped `{!! ... !!}` -> `__tpl__` if glued to an identifier, else `null`
         if b == b'{'
-            && i + 1 < bytes.len()
-            && bytes[i + 1] == b'{'
-            && let Some(close_rel) = body[i + 2..].find("}}")
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'!'
+            && bytes[i + 2] == b'!'
+            && let Some(close_rel) = body[i + 3..].find("!!}")
         {
-            let end = i + 2 + close_rel + 2;
+            let end = i + 3 + close_rel + 3;
             let glued = out
                 .as_bytes()
                 .last()
@@ -833,16 +918,80 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
 
-        // `<% ... %>` -> `null` for output tags (`<%=`/`<%-`), else whitespace
+        // Handlebars triple-brace `{{{ ... }}}` -> `__tpl__` if glued, else `null`
+        if b == b'{'
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'{'
+            && bytes[i + 2] == b'{'
+            && let Some(close_rel) = body[i + 3..].find("}}}")
+        {
+            let end = i + 3 + close_rel + 3;
+            let glued = out
+                .as_bytes()
+                .last()
+                .is_some_and(|&pb| pb.is_ascii_alphanumeric() || pb == b'_' || pb == b'$');
+            out.push_str(if glued { "__tpl__" } else { "null" });
+            push_newlines_only(&body[i..end], &mut out);
+            i = end;
+            continue;
+        }
+
+        // `{{ ... }}` -> whitespace for Handlebars block/comment tags (`{{#`, `{{/`, `{{else`, `{{!`),
+        // `__tpl__` if glued to an identifier, else `null`
+        if b == b'{'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'{'
+            && let Some(close_rel) = body[i + 2..].find("}}")
+        {
+            let end = i + 2 + close_rel + 2;
+            let inner = body[i + 2..i + 2 + close_rel].trim_start();
+            if inner.starts_with('#')
+                || inner.starts_with('/')
+                || inner.starts_with('!')
+                || inner.starts_with("else")
+            {
+                push_newlines_only(&body[i..end], &mut out);
+                out.push(' ');
+            } else {
+                let glued = out
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|&pb| pb.is_ascii_alphanumeric() || pb == b'_' || pb == b'$');
+                out.push_str(if glued { "__tpl__" } else { "null" });
+                push_newlines_only(&body[i..end], &mut out);
+            }
+            i = end;
+            continue;
+        }
+
+        // `<% ... %>` -> whitespace for control-flow blocks (including Elixir `<%= if ... do %>`),
+        // `null` for value output tags (`<%=`/`<%-`), else whitespace
         if b == b'<'
             && i + 1 < bytes.len()
             && bytes[i + 1] == b'%'
             && let Some(close_rel) = body[i + 2..].find("%>")
         {
             let end = i + 2 + close_rel + 2;
-            let is_expr = i + 2 < bytes.len() && matches!(bytes[i + 2], b'=' | b'-');
+            let raw_inner = &body[i + 2..i + 2 + close_rel];
+            let trimmed_inner = raw_inner
+                .trim_start_matches(['=', '-'])
+                .trim_end_matches('-')
+                .trim();
+            let is_control_flow = trimmed_inner == "else"
+                || trimmed_inner == "end"
+                || trimmed_inner.starts_with("if ")
+                || trimmed_inner.starts_with("unless ")
+                || trimmed_inner.starts_with("elsif ")
+                || trimmed_inner.starts_with("for ")
+                || trimmed_inner.ends_with(" do")
+                || trimmed_inner.ends_with("->");
+            let is_expr = !is_control_flow
+                && i + 2 < bytes.len()
+                && matches!(bytes[i + 2], b'=' | b'-');
             if is_expr {
                 out.push_str("null");
+            } else if trimmed_inner == "else" && out.trim_end().ends_with(')') {
+                out.push_str("; ");
             } else {
                 out.push(' ');
             }
@@ -851,7 +1000,7 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
             continue;
         }
 
-        // Blade `@js(...)` / `@json(...)` -> `null`
+        // Blade `@js(...)` / `@json(...)` / `@this` -> `null`
         if b == b'@'
             && (bytes[i..].starts_with(b"@js(") || bytes[i..].starts_with(b"@json("))
         {
@@ -866,6 +1015,20 @@ fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
                 i = end;
                 continue;
             }
+        }
+        if b == b'@'
+            && bytes[i..].starts_with(b"@this")
+            && !out
+                .as_bytes()
+                .last()
+                .is_some_and(|pb| pb.is_ascii_alphanumeric() || *pb == b'_')
+            && !bytes
+                .get(i + 5)
+                .is_some_and(|nb| nb.is_ascii_alphanumeric() || *nb == b'_')
+        {
+            out.push_str("null");
+            i += 5;
+            continue;
         }
 
         // Unquoted Spring/JSP/Thymeleaf `${ident}` placeholder outside JS template backticks
@@ -964,6 +1127,28 @@ mod tests {
         assert!(clean.contains("const ch = null;"));
         assert!(!clean.contains("{%"));
     }
+
+    #[test]
+    fn sanitize_template_script_handles_blade_raw_this_hbs_triple_and_erb_in_quotes() {
+        let tpl = concat!(
+            "let mode = {!! $user ? \"'a'\" : 'null' !!};\n",
+            "const cfg = { resolve: () => @this, map: {{{fragment_map}}} };\n",
+            "const el = document.getElementById('frame-<%= error_index %>');\n",
+            "<%= if not @live do %>foo()<% else %>bar()<% end %>\n",
+        );
+        let clean = sanitize_template_script(tpl);
+        assert!(clean.contains("let mode = null;"), "got: {clean}");
+        assert!(clean.contains("resolve: () => null, map: null"), "got: {clean}");
+        assert!(clean.contains("'frame-__tpl__'"), "got: {clean}");
+        assert!(clean.contains("foo(); bar()"), "got: {clean}");
+    }
+
+    #[test]
+    fn find_html_tag_close_gt_skips_erb_and_quoted_angles() {
+        let tag = r#"<script nonce="<%= content_security_policy_nonce %>" data-x="a>b">console.log(1);</script>"#;
+        let gt = find_html_tag_close_gt(tag).expect("close gt");
+        assert_eq!(&tag[..=gt], r#"<script nonce="<%= content_security_policy_nonce %>" data-x="a>b">"#);
+    }
 }
 
 fn splice_embedded_code(
@@ -975,14 +1160,32 @@ fn splice_embedded_code(
     arena: &mut UastArena,
     out: &mut Vec<NodeId>,
 ) {
+    splice_embedded_code_with_opts(ctx, target_parser, code, byte_offset, line_offset, false, arena, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn splice_embedded_code_with_opts(
+    ctx: &ParseContext<'_>,
+    target_parser: ParserId,
+    code: &str,
+    byte_offset: usize,
+    line_offset: u32,
+    suppress_fragment_errors: bool,
+    arena: &mut UastArena,
+    out: &mut Vec<NodeId>,
+) {
     if let Some(registry) = ctx.registry
         && let Some(sub) = registry.get_file_parser(target_parser)
         && let Some(child_ctx) = ctx.child_embedded(code)
-        && let Ok((child_arena, child_root)) = sub.parse_to_uast(&child_ctx)
+        && let Ok((mut child_arena, child_root)) = sub.parse_to_uast(&child_ctx)
         && let Some(doc_node) = child_arena.get(child_root)
         && let NodePayload::Document { children } = &doc_node.payload
     {
-        for &cid in child_arena.children_of(*children) {
+        let child_ids: Vec<NodeId> = child_arena.children_of(*children).to_vec();
+        if suppress_fragment_errors {
+            child_arena.syntax_errors.clear();
+        }
+        for cid in child_ids {
             let spliced = arena.splice_from_synthetic(
                 &child_arena,
                 cid,

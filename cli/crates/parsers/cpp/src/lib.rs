@@ -15,6 +15,9 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     files::c::ID,
     files::cpp::ID,
     files::cmake::ID,
+    files::asm::ID,
+    files::cuda::ID,
+    files::dlang::ID,
 ];
 
 /// C/C++ platform plugin registering file parsers (`c`, `cpp`, `cmake`) and the
@@ -31,6 +34,9 @@ impl PlatformPlugin for CppPlatform {
         registry.register_file_parser(files::c::CParser);
         registry.register_file_parser(files::cpp::CppParser);
         registry.register_file_parser(files::cmake::CmakeParser);
+        registry.register_file_parser(files::asm::AsmParser);
+        registry.register_file_parser(files::cuda::CudaParser);
+        registry.register_file_parser(files::dlang::DlangParser);
 
         registry.register_project_parser(projects::cmake::CmakeProjectParser);
         registry.register_project_parser(projects::vcxproj::VcxprojProjectParser);

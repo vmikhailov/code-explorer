@@ -529,7 +529,11 @@ pub const fn default_schema_for_engine(engine: DatabaseEngineKind) -> &'static s
         | DatabaseEngineKind::CosmosDb
         | DatabaseEngineKind::CouchDb
         | DatabaseEngineKind::Couchbase
-        | DatabaseEngineKind::BigQuery => "default",
+        | DatabaseEngineKind::BigQuery
+        | DatabaseEngineKind::Lmdb
+        | DatabaseEngineKind::Neo4j
+        | DatabaseEngineKind::Cassandra
+        | DatabaseEngineKind::MapDb => "default",
         DatabaseEngineKind::PostgreSql
         | DatabaseEngineKind::MySql
         | DatabaseEngineKind::MariaDb
@@ -545,7 +549,19 @@ pub const fn default_schema_for_engine(engine: DatabaseEngineKind) -> &'static s
         | DatabaseEngineKind::Meilisearch
         | DatabaseEngineKind::Typesense
         | DatabaseEngineKind::Algolia
-        | DatabaseEngineKind::Solr => "public",
+        | DatabaseEngineKind::Solr
+        | DatabaseEngineKind::H2
+        | DatabaseEngineKind::HsqlDb
+        | DatabaseEngineKind::Oracle
+        | DatabaseEngineKind::Db2
+        | DatabaseEngineKind::CockroachDb
+        | DatabaseEngineKind::YugabyteDb
+        | DatabaseEngineKind::ChromaDb
+        | DatabaseEngineKind::Qdrant
+        | DatabaseEngineKind::Milvus
+        | DatabaseEngineKind::Weaviate
+        | DatabaseEngineKind::Pinecone
+        | DatabaseEngineKind::Vespa => "public",
     }
 }
 

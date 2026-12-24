@@ -56,6 +56,16 @@ impl FileParser for KubernetesParser {
         ]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["yaml", "yml"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         is_k8s_path(rel_path)
     }

@@ -3,6 +3,7 @@
 //! Zero repository-specific strings — uses strictly `is_test`, exposed endpoints, UI component
 //! `Renders` edges, database links, and inbound/outbound project dependency topology.
 
+use ce_ontology::domain_enums::ProjectRole;
 use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, ProjectLayer, RelationshipKind};
 
 use crate::ids;
@@ -50,6 +51,8 @@ impl GraphPass for AttributionPass {
         // instead of repeating O(N) graph scans inside the per-project loop.
         let mut projs_with_endpoints: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
             rustc_hash::FxHashSet::default();
+        let mut projs_with_prod_endpoints: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
         for idx in ctx.graph.nodes_of_kind(NodeKind::Endpoint) {
             if matches!(
                 ctx.graph.data(idx),
@@ -59,6 +62,22 @@ impl GraphPass for AttributionPass {
             }
             if let Some(p) = ctx.graph.owner_project(idx) {
                 projs_with_endpoints.insert(p);
+                let ep_is_non_prod = ctx.graph.owner_file(idx).is_some_and(|f| {
+                    matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                        || ctx
+                            .graph
+                            .node(f)
+                            .path
+                            .as_deref()
+                            .or(ctx.graph.node(f).file_path.as_deref())
+                            .is_some_and(|fp| {
+                                ce_semantics::is_generic_test_dir(fp)
+                                    || ce_semantics::is_docs_or_example_dir(fp)
+                            })
+                });
+                if !ep_is_non_prod {
+                    projs_with_prod_endpoints.insert(p);
+                }
             }
         }
         let mut projs_with_jobs: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
@@ -117,11 +136,36 @@ impl GraphPass for AttributionPass {
         }
         let mut projs_with_owned_code: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
             rustc_hash::FxHashSet::default();
+        let mut projs_with_non_infra_code: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        let mut projs_with_infra_files: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        let mut projs_with_docs_files: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        let mut projs_with_script_files: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
         for fidx in ctx.graph.nodes_of_kind(NodeKind::File) {
-            if matches!(ctx.graph.data(fidx), NodeData::File(fp) if fp.language.is_some())
+            if let NodeData::File(fp) = ctx.graph.data(fidx)
+                && let Some(lang) = fp.language.as_deref()
                 && let Some(p) = ctx.graph.owner_project(fidx)
             {
                 projs_with_owned_code.insert(p);
+                if ce_semantics::lexicon::is_infra_ecosystem(lang) {
+                    projs_with_infra_files.insert(p);
+                } else if ce_semantics::lexicon::is_docs_ecosystem(lang) {
+                    projs_with_docs_files.insert(p);
+                } else if ce_semantics::lexicon::is_script_ecosystem(lang) {
+                    projs_with_script_files.insert(p);
+                } else {
+                    projs_with_non_infra_code.insert(p);
+                }
+            }
+        }
+        let mut projs_with_cloud_resources: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        for cidx in ctx.graph.nodes_of_kind(NodeKind::CloudResource) {
+            if let Some(p) = ctx.graph.owner_project(cidx) {
+                projs_with_cloud_resources.insert(p);
             }
         }
         let mut projs_with_test_fns: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
@@ -176,8 +220,9 @@ impl GraphPass for AttributionPass {
                 && !projs_with_prod_fns.contains(&pidx)
                 && !projs_with_endpoints.contains(&pidx)
                 && !has_non_test_dependents;
-            let is_sample_or_example_proj =
-                !proj_path.is_empty() && ce_semantics::is_sample_or_example_dir(&proj_path);
+            let is_sample_or_example_proj = !proj_path.is_empty()
+                && ce_semantics::is_sample_or_example_dir(&proj_path)
+                && !projs_with_endpoints.contains(&pidx);
             let is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
                 || only_test_code
                 || is_sample_or_example_proj;
@@ -236,6 +281,7 @@ impl GraphPass for AttributionPass {
             let mut has_main_entrypoint = false;
             let mut has_cli_entrypoint = false;
             let mut has_frontend_entrypoint = false;
+            let mut has_lib_packaging_entrypoint = false;
             let mut has_service_bootstrap = false;
             let mut has_worker_activity = false;
             let mut has_worker_pkg = false;
@@ -243,6 +289,8 @@ impl GraphPass for AttributionPass {
             let mut has_standalone_web_pkg = false;
             let mut has_job_node = false;
             let mut has_frontend_pkg = false;
+            let mut has_docs_pkg = false;
+            let mut has_infra_pkg = false;
             let mut uses_db = false;
             if let NodeData::Project(p) = ctx.graph.data(pidx)
                 && ce_semantics::typed_bridge::is_worker_project_type(&p.project_type)
@@ -288,6 +336,9 @@ impl GraphPass for AttributionPass {
                             }
                             has_entrypoint = true;
                             if let NodeData::EntryPoint(ep) = &target_node.data {
+                                if ce_semantics::lexicon::is_library_packaging_kind(&ep.kind) {
+                                    has_lib_packaging_entrypoint = true;
+                                }
                                 let ep_role =
                                     ce_semantics::typed_bridge::classify_entrypoint_role(&ep.kind);
                                 if ce_semantics::typed_bridge::is_executable_entrypoint_kind(&ep.kind) {
@@ -336,6 +387,13 @@ impl GraphPass for AttributionPass {
                                 has_worker_pkg = true;
                             }
                         } else if tk == NodeKind::Package {
+                            let pkg_nm = &ctx.graph.node(e.to).name;
+                            if ce_semantics::lexicon::is_docs_package(pkg_nm) {
+                                has_docs_pkg = true;
+                            }
+                            if ce_semantics::lexicon::is_infra_package(pkg_nm) {
+                                has_infra_pkg = true;
+                            }
                             let is_dev_or_test = matches!(
                                 &e.data,
                                 EdgeData::Dependency(d)
@@ -347,7 +405,6 @@ impl GraphPass for AttributionPass {
                                     })
                             );
                             if !is_dev_or_test {
-                                let pkg_nm = &ctx.graph.node(e.to).name;
                                 if ce_semantics::typed_bridge::is_frontend_app_package(pkg_nm) {
                                     has_frontend_pkg = true;
                                 }
@@ -392,7 +449,98 @@ impl GraphPass for AttributionPass {
                 || has_frontend_entrypoint
                 || projs_with_ui_renders.contains(&pidx);
 
-            let layer = if has_http_endpoints || has_service_bootstrap || has_worker_activity {
+            let has_cloud_resources = projs_with_cloud_resources.contains(&pidx);
+            let is_sourceless_meta = is_sourceless_meta_project(
+                ctx.graph,
+                pidx,
+                projs_with_owned_code.contains(&pidx) || has_cloud_resources,
+                exposes_endpoints,
+                has_entrypoint,
+                uses_db,
+            );
+            if is_sourceless_meta
+                && let NodeData::Project(p) = ctx.graph.data_mut(pidx)
+            {
+                p.is_aggregator = true;
+            }
+
+            let proj_snapshot = match ctx.graph.data(pidx) {
+                NodeData::Project(p) => Some(p.clone()),
+                _ => None,
+            };
+            let mut non_runtime_role: Option<ProjectRole> = None;
+            if let Some(ref props) = proj_snapshot
+                && !props.is_aggregator
+                && !is_sourceless_meta
+            {
+                let lower = ctx.graph.node(pidx).name.to_ascii_lowercase();
+                let manifest_role_enum = ProjectRole::from_label(props.role.as_str());
+                let is_docs_eco = ce_semantics::lexicon::is_docs_ecosystem(&props.ecosystem)
+                    || ce_semantics::lexicon::is_docs_ecosystem(&props.project_type);
+                let is_infra_eco = ce_semantics::lexicon::is_infra_ecosystem(&props.ecosystem)
+                    || ce_semantics::lexicon::is_infra_ecosystem(&props.project_type);
+                let is_script_eco = ce_semantics::lexicon::is_script_ecosystem(&props.ecosystem)
+                    || ce_semantics::lexicon::is_script_ecosystem(&props.project_type);
+                let has_code = projs_with_non_infra_code.contains(&pidx);
+                let has_infra_only =
+                    (projs_with_infra_files.contains(&pidx) || has_cloud_resources) && !has_code;
+                let has_docs_only = projs_with_docs_files.contains(&pidx)
+                    && !has_code
+                    && !projs_with_infra_files.contains(&pidx)
+                    && !projs_with_script_files.contains(&pidx);
+                let has_script_only = projs_with_script_files.contains(&pidx)
+                    && !has_code
+                    && !projs_with_infra_files.contains(&pidx);
+                let is_docs_proj_name = !has_http_endpoints
+                    && !has_service_bootstrap
+                    && !has_worker_activity
+                    && ce_semantics::lexicon::is_docs_project(&proj_path, &lower);
+                let is_script_proj_name = !has_http_endpoints
+                    && !has_service_bootstrap
+                    && !has_worker_activity
+                    && !has_ui_renders
+                    && in_proj_deps == 0
+                    && ce_semantics::lexicon::is_script_project(&proj_path, &lower);
+
+                non_runtime_role = if manifest_role_enum == Some(ProjectRole::Docs)
+                    || is_docs_eco
+                    || (has_docs_pkg
+                        && !has_http_endpoints
+                        && !has_service_bootstrap
+                        && !has_worker_activity)
+                    || (is_docs_proj_name && !uses_db && !has_exec_entrypoint)
+                    || (has_docs_only && !has_http_endpoints && !has_service_bootstrap)
+                {
+                    Some(ProjectRole::Docs)
+                } else if manifest_role_enum == Some(ProjectRole::Infra)
+                    || is_infra_eco
+                    || (has_infra_pkg && !has_http_endpoints && !has_service_bootstrap)
+                    || (has_infra_only
+                        && !has_http_endpoints
+                        && !has_service_bootstrap
+                        && !has_worker_activity
+                        && !has_ui_renders)
+                {
+                    Some(ProjectRole::Infra)
+                } else if manifest_role_enum == Some(ProjectRole::Script)
+                    || is_script_eco
+                    || is_script_proj_name
+                    || (has_script_only
+                        && !has_http_endpoints
+                        && !has_service_bootstrap
+                        && !has_worker_activity
+                        && !has_ui_renders
+                        && in_proj_deps == 0)
+                {
+                    Some(ProjectRole::Script)
+                } else {
+                    None
+                };
+            }
+
+            let layer = if non_runtime_role.is_some() {
+                ProjectLayer::Other
+            } else if has_http_endpoints || has_service_bootstrap || has_worker_activity {
                 ProjectLayer::ServicesBackend
             } else if has_ui_renders {
                 ProjectLayer::UiPresentation
@@ -410,106 +558,181 @@ impl GraphPass for AttributionPass {
                 p.layer = Some(layer);
             }
 
-            let is_sourceless_meta = is_sourceless_meta_project(
-                ctx.graph,
-                pidx,
-                projs_with_owned_code.contains(&pidx),
-                exposes_endpoints,
-                has_entrypoint,
-                uses_db,
-            );
-            if is_sourceless_meta
-                && let NodeData::Project(p) = ctx.graph.data_mut(pidx)
-            {
-                p.is_aggregator = true;
+            if let Some(nr) = non_runtime_role {
+                let is_legacy_infra_svc = nr == ProjectRole::Infra
+                    && proj_snapshot
+                        .as_ref()
+                        .is_some_and(|pr| {
+                            ce_semantics::typed_bridge::is_infra_service_ecosystem(&pr.ecosystem)
+                        });
+                let label = nr.as_str();
+                if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
+                    p.role = label.to_owned();
+                    p.primary_role = Some(label.to_owned());
+                    p.secondary_roles.clear();
+                    p.all_roles = if is_legacy_infra_svc {
+                        vec![label.to_owned(), ProjectRole::Service.as_str().to_owned()]
+                    } else {
+                        vec![label.to_owned()]
+                    };
+                }
+                if is_legacy_infra_svc
+                    && let Some(ss) = sem_struct
+                    && let Some(props) = proj_snapshot
+                {
+                    let orig_name = ctx.graph.node(pidx).name.clone();
+                    let lower = orig_name.to_ascii_lowercase();
+                    let updated_props = match ctx.graph.data(pidx) {
+                        NodeData::Project(p) => p.clone(),
+                        _ => props,
+                    };
+                    let role_id = project_role_id(
+                        role_prefix(NodeKind::Service),
+                        &lower,
+                        ctx.graph.node(pidx).path.as_deref(),
+                        name_counts.get(&lower).copied().unwrap_or(0) > 1,
+                    );
+                    let (ridx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                        role_id,
+                        orig_name,
+                        NodeData::ProjectRole {
+                            role_kind: NodeKind::Service,
+                            props: updated_props,
+                        },
+                    ));
+                    if inserted {
+                        stats.nodes_added += 1;
+                    }
+                    if ctx
+                        .graph
+                        .add_edge(ss, ridx, RelationshipKind::Contains, EdgeData::None)
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                    if ctx
+                        .graph
+                        .add_edge(ridx, pidx, RelationshipKind::BelongsTo, EdgeData::None)
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                }
+                continue;
             }
 
             if let Some(ss) = sem_struct
-                && let NodeData::Project(props) = ctx.graph.data(pidx).clone()
+                && let Some(props) = proj_snapshot
                 && !props.is_aggregator
                 && !is_sourceless_meta
             {
                 let orig_name = ctx.graph.node(pidx).name.clone();
                 let lower = orig_name.to_ascii_lowercase();
-                let manifest_role = props.role.as_str();
+                let pkg_ident = props
+                    .package_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&orig_name);
+                let is_framework_lib_pkg =
+                    ce_semantics::lexicon::is_exact_known_framework_or_db_package(pkg_ident);
+                let has_lib_packaging = has_lib_packaging_entrypoint
+                    || ce_semantics::lexicon::is_library_packaging_kind(&props.project_type);
+                let manifest_role_enum = ProjectRole::from_label(props.role.as_str());
                 let is_worker_type =
                     ce_semantics::typed_bridge::is_worker_project_type(&props.project_type);
-                let is_infra_svc =
-                    ce_semantics::typed_bridge::is_infra_service_ecosystem(&props.ecosystem);
                 let is_docs_or_config_pkg = is_docs_script_or_config_project(&proj_path, &lower);
                 let is_lib_without_entrypoint =
                     ce_semantics::typed_bridge::requires_exec_entrypoint_for_workload(
                         &props.ecosystem,
                     ) && !has_exec_entrypoint;
-                let role_kind = if is_docs_or_config_pkg || is_lib_without_entrypoint {
-                    NodeKind::Library
+                let resolved_role = if is_docs_or_config_pkg || is_lib_without_entrypoint {
+                    ProjectRole::Library
                 } else {
-                    match manifest_role {
-                        "App" => {
+                    match manifest_role_enum {
+                        Some(ProjectRole::App) => {
                             if in_proj_deps > 0 && !has_http_endpoints && !has_service_bootstrap {
-                                NodeKind::Library
+                                ProjectRole::Library
                             } else {
-                                NodeKind::App
+                                ProjectRole::App
                             }
                         }
-                        "CliTool" => {
-                            if has_web_pkg && has_http_endpoints {
-                                NodeKind::Service
+                        Some(ProjectRole::CliTool) => {
+                            if is_framework_lib_pkg && has_lib_packaging {
+                                ProjectRole::Library
+                            } else if has_web_pkg && has_http_endpoints {
+                                ProjectRole::Service
                             } else if has_worker_pkg && !has_http_endpoints {
-                                NodeKind::Worker
+                                ProjectRole::Worker
                             } else if has_frontend_pkg
                                 && has_frontend_entrypoint
                                 && !has_http_endpoints
                             {
-                                NodeKind::App
+                                ProjectRole::App
                             } else {
-                                NodeKind::CliTool
+                                ProjectRole::CliTool
                             }
                         }
-                        "Worker" => NodeKind::Worker,
-                        "Library" => {
+                        Some(ProjectRole::Worker) => ProjectRole::Worker,
+                        Some(ProjectRole::Library) => {
+                            let has_prod_http_endpoints = projs_with_prod_endpoints.contains(&pidx);
+                            let is_explicit_library = has_lib_packaging || is_framework_lib_pkg;
                             if in_proj_deps == 0
-                                && has_standalone_web_pkg
-                                && (has_service_bootstrap || has_exec_entrypoint)
+                                && !is_explicit_library
+                                && (has_prod_http_endpoints
+                                    || (has_standalone_web_pkg
+                                        && (has_service_bootstrap || has_exec_entrypoint)))
                             {
-                                NodeKind::Service
+                                ProjectRole::Service
+                            } else if in_proj_deps == 0
+                                && has_ui_renders
+                                && !has_http_endpoints
+                                && !has_service_bootstrap
+                                && (has_frontend_pkg || has_frontend_entrypoint)
+                            {
+                                ProjectRole::App
                             } else if in_proj_deps == 0 && has_exec_entrypoint {
                                 if has_http_endpoints || has_service_bootstrap {
-                                    NodeKind::Service
+                                    ProjectRole::Service
                                 } else if has_worker_activity || has_worker_pkg {
-                                    NodeKind::Worker
+                                    ProjectRole::Worker
                                 } else if has_cli_entrypoint {
-                                    NodeKind::CliTool
+                                    ProjectRole::CliTool
                                 } else {
-                                    NodeKind::Library
+                                    ProjectRole::Library
                                 }
+                            } else if in_proj_deps == 0
+                                && (has_worker_activity || has_worker_pkg)
+                                && !has_http_endpoints
+                                && !has_service_bootstrap
+                            {
+                                ProjectRole::Worker
                             } else {
-                                NodeKind::Library
+                                ProjectRole::Library
                             }
                         }
-                        "Service" => {
+                        Some(ProjectRole::Service) => {
                             if is_worker_type
                                 || ((has_job_node || has_worker_pkg || has_worker_activity)
                                     && !has_http_endpoints
                                     && !has_service_bootstrap
                                     && !has_web_pkg)
                             {
-                                NodeKind::Worker
+                                ProjectRole::Worker
                             } else if in_proj_deps > 0
                                 && !has_exec_entrypoint
                                 && !has_http_endpoints
                                 && !has_service_bootstrap
                                 && !has_web_pkg
                             {
-                                NodeKind::Library
+                                ProjectRole::Library
                             } else if has_ui_renders
                                 && in_proj_deps == 0
                                 && !has_http_endpoints
                                 && !has_service_bootstrap
                             {
-                                NodeKind::App
+                                ProjectRole::App
                             } else {
-                                NodeKind::Service
+                                ProjectRole::Service
                             }
                         }
                         _ => {
@@ -519,21 +742,22 @@ impl GraphPass for AttributionPass {
                                 && !has_service_bootstrap
                                 && !has_web_pkg
                             {
-                                NodeKind::Library
+                                ProjectRole::Library
                             } else if has_ui_renders
                                 && in_proj_deps == 0
                                 && !has_http_endpoints
                                 && !has_service_bootstrap
                             {
-                                NodeKind::App
+                                ProjectRole::App
                             } else if has_http_endpoints
                                 || has_service_bootstrap
                                 || (has_web_pkg && has_main_entrypoint)
-                                || is_infra_svc
                             {
-                                NodeKind::Service
-                            } else if has_worker_activity || (has_worker_pkg && has_exec_entrypoint) {
-                                NodeKind::Worker
+                                ProjectRole::Service
+                            } else if has_worker_activity
+                                || (has_worker_pkg && (has_exec_entrypoint || in_proj_deps == 0))
+                            {
+                                ProjectRole::Worker
                             } else if has_cli_entrypoint
                                 || (has_main_entrypoint
                                     && in_proj_deps == 0
@@ -542,57 +766,59 @@ impl GraphPass for AttributionPass {
                                         &props.ecosystem,
                                     ))
                             {
-                                NodeKind::CliTool
+                                ProjectRole::CliTool
                             } else {
-                                NodeKind::Library
+                                ProjectRole::Library
                             }
                         }
                     }
                 };
-                let prefix = role_prefix(role_kind);
-                let has_hosted_job = projs_hosting_jobs.contains(&pidx);
-                let (primary_label, secondary_roles, all_roles) = compute_project_roles(
-                    role_kind,
-                    has_web_pkg,
-                    has_http_endpoints,
-                    has_service_bootstrap,
-                    has_job_node || has_hosted_job,
-                    has_worker_pkg,
-                    has_worker_activity,
-                    has_ui_renders,
-                );
-                if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
-                    p.role = primary_label.to_owned();
-                    p.primary_role = Some(primary_label.to_owned());
-                    p.secondary_roles = secondary_roles;
-                    p.all_roles = all_roles;
-                }
-                let updated_props = match ctx.graph.data(pidx) {
-                    NodeData::Project(p) => p.clone(),
-                    _ => props,
-                };
-                let role_id = project_role_id(
-                    prefix,
-                    &lower,
-                    ctx.graph.node(pidx).path.as_deref(),
-                    name_counts.get(&lower).copied().unwrap_or(0) > 1,
-                );
-                let (ridx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
-                    role_id,
-                    orig_name,
-                    NodeData::ProjectRole {
+                if let Some(role_kind) = resolved_role.to_child_node_kind() {
+                    let prefix = role_prefix(role_kind);
+                    let has_hosted_job = projs_hosting_jobs.contains(&pidx);
+                    let (primary_label, secondary_roles, all_roles) = compute_project_roles(
                         role_kind,
-                        props: updated_props,
-                    },
-                ));
-                if inserted {
-                    stats.nodes_added += 1;
-                }
-                if ctx.graph.add_edge(ss, ridx, RelationshipKind::Contains, EdgeData::None).is_some() {
-                    stats.edges_added += 1;
-                }
-                if ctx.graph.add_edge(ridx, pidx, RelationshipKind::BelongsTo, EdgeData::None).is_some() {
-                    stats.edges_added += 1;
+                        has_web_pkg,
+                        has_http_endpoints,
+                        has_service_bootstrap,
+                        has_job_node || has_hosted_job,
+                        has_worker_pkg,
+                        has_worker_activity,
+                        has_ui_renders,
+                    );
+                    if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
+                        p.role = primary_label.to_owned();
+                        p.primary_role = Some(primary_label.to_owned());
+                        p.secondary_roles = secondary_roles;
+                        p.all_roles = all_roles;
+                    }
+                    let updated_props = match ctx.graph.data(pidx) {
+                        NodeData::Project(p) => p.clone(),
+                        _ => props,
+                    };
+                    let role_id = project_role_id(
+                        prefix,
+                        &lower,
+                        ctx.graph.node(pidx).path.as_deref(),
+                        name_counts.get(&lower).copied().unwrap_or(0) > 1,
+                    );
+                    let (ridx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                        role_id,
+                        orig_name,
+                        NodeData::ProjectRole {
+                            role_kind,
+                            props: updated_props,
+                        },
+                    ));
+                    if inserted {
+                        stats.nodes_added += 1;
+                    }
+                    if ctx.graph.add_edge(ss, ridx, RelationshipKind::Contains, EdgeData::None).is_some() {
+                        stats.edges_added += 1;
+                    }
+                    if ctx.graph.add_edge(ridx, pidx, RelationshipKind::BelongsTo, EdgeData::None).is_some() {
+                        stats.edges_added += 1;
+                    }
                 }
             }
         }
@@ -873,6 +1099,117 @@ mod tests {
                 .into_iter()
                 .any(|idx| graph.node(idx).name == "web-shell"),
             "frontend app with react-dom + react_root + helper bin must be attributed as App"
+        );
+    }
+
+    #[test]
+    fn docs_infra_script_projects_emit_no_runtime_role_child_nodes() {
+        let mut graph = WorkGraph::new();
+        let _ = graph.add_node_or_get(GraphNode::new(
+            ids::SEMANTIC_STRUCT_ID,
+            "SemanticStructure",
+            NodeData::SemanticStructure,
+        ));
+
+        let (docs_p, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:docs",
+                "acme-docs",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "js".to_owned(),
+                    role: "Library".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("docs"),
+        );
+        let (mint, _) = graph.add_node_or_get(GraphNode::new(
+            "pkg:mintlify",
+            "@mintlify/cli",
+            NodeData::Package(PackageProps::default()),
+        ));
+        graph.add_edge(docs_p, mint, RelationshipKind::DependsOn, EdgeData::None);
+
+        let (infra_p, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:infra",
+                "network-ansible",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "ansible".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("infra/network"),
+        );
+
+        let (script_p, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:scripts",
+                "repo-scripts",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "shell".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("scripts"),
+        );
+
+        let (worker_p, _) = graph.add_node_or_get(
+            GraphNode::new(
+                "proj:worker",
+                "mail-worker",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "python".to_owned(),
+                    role: "Library".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("services/mail-worker"),
+        );
+        let (celery, _) = graph.add_node_or_get(GraphNode::new(
+            "pkg:celery",
+            "celery",
+            NodeData::Package(PackageProps::default()),
+        ));
+        graph.add_edge(worker_p, celery, RelationshipKind::DependsOn, EdgeData::None);
+
+        let mut scratch = AnalysisScratch::default();
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut graph,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        AttributionPass.run(&mut ctx);
+
+        for (pidx, expected_role) in [
+            (docs_p, "Docs"),
+            (infra_p, "Infra"),
+            (script_p, "Script"),
+        ] {
+            let NodeData::Project(p) = graph.data(pidx) else {
+                panic!("expected Project node");
+            };
+            assert_eq!(p.role, expected_role);
+            assert_eq!(p.primary_role.as_deref(), Some(expected_role));
+            assert_eq!(p.all_roles, vec![expected_role]);
+            assert_eq!(p.layer, Some(ProjectLayer::Other));
+        }
+
+        assert_eq!(graph.nodes_of_kind(NodeKind::Service).count(), 0);
+        assert_eq!(graph.nodes_of_kind(NodeKind::Library).count(), 0);
+        assert_eq!(graph.nodes_of_kind(NodeKind::App).count(), 0);
+        assert_eq!(graph.nodes_of_kind(NodeKind::CliTool).count(), 0);
+        assert!(
+            graph
+                .nodes_of_kind(NodeKind::Worker)
+                .into_iter()
+                .any(|idx| graph.node(idx).name == "mail-worker"),
+            "standalone celery worker should be promoted to Worker"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Pure ontology domain enums for `Cache` engines/operations, CQRS `Message` roles,
 //! `Database` engines/categories, and `Topic` message brokers.
 
-use crate::RelationshipKind;
+use crate::{NodeKind, RelationshipKind};
 
 /// Canonical `Database` storage category (`relational`, `analytics`, `cache`, `document`, `search`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,6 +77,22 @@ pub enum DatabaseEngineKind {
     Typesense,
     Algolia,
     Solr,
+    H2,
+    HsqlDb,
+    Lmdb,
+    Oracle,
+    Db2,
+    CockroachDb,
+    Neo4j,
+    Cassandra,
+    YugabyteDb,
+    ChromaDb,
+    Qdrant,
+    Milvus,
+    Weaviate,
+    Pinecone,
+    Vespa,
+    MapDb,
 }
 
 impl DatabaseEngineKind {
@@ -114,6 +130,22 @@ impl DatabaseEngineKind {
             Self::Typesense => "Typesense",
             Self::Algolia => "Algolia",
             Self::Solr => "Solr",
+            Self::H2 => "H2",
+            Self::HsqlDb => "HSQLDB",
+            Self::Lmdb => "LMDB",
+            Self::Oracle => "Oracle",
+            Self::Db2 => "Db2",
+            Self::CockroachDb => "CockroachDB",
+            Self::Neo4j => "Neo4j",
+            Self::Cassandra => "Cassandra",
+            Self::YugabyteDb => "YugabyteDB",
+            Self::ChromaDb => "ChromaDB",
+            Self::Qdrant => "Qdrant",
+            Self::Milvus => "Milvus",
+            Self::Weaviate => "Weaviate",
+            Self::Pinecone => "Pinecone",
+            Self::Vespa => "Vespa",
+            Self::MapDb => "MapDB",
         }
     }
 
@@ -138,19 +170,35 @@ impl DatabaseEngineKind {
             | Self::Firestore
             | Self::CosmosDb
             | Self::CouchDb
-            | Self::Couchbase => DatabaseCategoryKind::Document,
+            | Self::Couchbase
+            | Self::Lmdb
+            | Self::Neo4j
+            | Self::Cassandra
+            | Self::MapDb => DatabaseCategoryKind::Document,
             Self::Elasticsearch
             | Self::OpenSearch
             | Self::Meilisearch
             | Self::Typesense
             | Self::Algolia
-            | Self::Solr => DatabaseCategoryKind::Search,
+            | Self::Solr
+            | Self::ChromaDb
+            | Self::Qdrant
+            | Self::Milvus
+            | Self::Weaviate
+            | Self::Pinecone
+            | Self::Vespa => DatabaseCategoryKind::Search,
             Self::PostgreSql
             | Self::MySql
             | Self::MariaDb
             | Self::Sqlite
             | Self::SqlServer
-            | Self::D1 => DatabaseCategoryKind::Relational,
+            | Self::D1
+            | Self::H2
+            | Self::HsqlDb
+            | Self::Oracle
+            | Self::Db2
+            | Self::CockroachDb
+            | Self::YugabyteDb => DatabaseCategoryKind::Relational,
         }
     }
 
@@ -193,6 +241,22 @@ impl DatabaseEngineKind {
             "typesense" => Some(Self::Typesense),
             "algolia" => Some(Self::Algolia),
             "solr" => Some(Self::Solr),
+            "h2" | "h2database" => Some(Self::H2),
+            "hsqldb" | "hsql" => Some(Self::HsqlDb),
+            "lmdb" => Some(Self::Lmdb),
+            "oracle" | "oracledb" => Some(Self::Oracle),
+            "db2" | "ibmdb2" => Some(Self::Db2),
+            "cockroachdb" | "cockroach" => Some(Self::CockroachDb),
+            "neo4j" => Some(Self::Neo4j),
+            "cassandra" => Some(Self::Cassandra),
+            "yugabytedb" | "yugabyte" => Some(Self::YugabyteDb),
+            "chromadb" | "chroma" => Some(Self::ChromaDb),
+            "qdrant" => Some(Self::Qdrant),
+            "milvus" => Some(Self::Milvus),
+            "weaviate" => Some(Self::Weaviate),
+            "pinecone" => Some(Self::Pinecone),
+            "vespa" => Some(Self::Vespa),
+            "mapdb" => Some(Self::MapDb),
             _ => None,
         }
     }
@@ -393,6 +457,83 @@ impl CqrsMessageRole {
             "command" => Some(Self::Command),
             "event" | "notification" => Some(Self::Event),
             _ => None,
+        }
+    }
+}
+
+/// Canonical project architectural role stored on `ProjectProps.{role, primary_role, all_roles}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProjectRole {
+    Service,
+    App,
+    Worker,
+    CliTool,
+    Library,
+    SharedLibrary,
+    TestSuite,
+    Docs,
+    Infra,
+    Script,
+}
+
+impl ProjectRole {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Service => "Service",
+            Self::App => "App",
+            Self::Worker => "Worker",
+            Self::CliTool => "CliTool",
+            Self::Library => "Library",
+            Self::SharedLibrary => "SharedLibrary",
+            Self::TestSuite => "TestSuite",
+            Self::Docs => "Docs",
+            Self::Infra => "Infra",
+            Self::Script => "Script",
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "service" => Some(Self::Service),
+            "app" | "frontendapp" => Some(Self::App),
+            "worker" => Some(Self::Worker),
+            "clitool" | "cli" => Some(Self::CliTool),
+            "library" | "lib" => Some(Self::Library),
+            "sharedlibrary" | "shared_library" => Some(Self::SharedLibrary),
+            "testsuite" | "test" => Some(Self::TestSuite),
+            "docs" | "doc" | "documentation" => Some(Self::Docs),
+            "infra" | "infrastructure" | "iac" => Some(Self::Infra),
+            "script" | "scripts" => Some(Self::Script),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_runtime_workload(self) -> bool {
+        matches!(self, Self::Service | Self::App | Self::Worker | Self::CliTool)
+    }
+
+    #[inline]
+    pub const fn is_non_runtime_artifact(self) -> bool {
+        matches!(
+            self,
+            Self::Docs | Self::Infra | Self::Script | Self::TestSuite
+        )
+    }
+
+    #[inline]
+    pub const fn to_child_node_kind(self) -> Option<NodeKind> {
+        match self {
+            Self::Service => Some(NodeKind::Service),
+            Self::App => Some(NodeKind::App),
+            Self::Worker => Some(NodeKind::Worker),
+            Self::CliTool => Some(NodeKind::CliTool),
+            Self::Library => Some(NodeKind::Library),
+            Self::SharedLibrary => Some(NodeKind::SharedLibrary),
+            Self::TestSuite => Some(NodeKind::TestSuite),
+            Self::Docs | Self::Infra | Self::Script => None,
         }
     }
 }

@@ -11,7 +11,7 @@ pub mod projects;
 use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
 
 /// Canonical list of all file parser IDs owned by the Lua platform crate.
-pub const FILE_PARSER_IDS: &[ParserId] = &[files::lua::ID];
+pub const FILE_PARSER_IDS: &[ParserId] = &[files::lua::ID, files::moonscript::ID];
 
 /// Lua platform plugin registering Lua file (`lua`) and LuaRocks manifest (`*.rockspec`) parsers.
 #[derive(Debug, Default, Clone, Copy)]
@@ -24,6 +24,7 @@ impl PlatformPlugin for LuaPlatform {
 
     fn register(&self, registry: &mut ParserRegistry) {
         registry.register_file_parser(files::lua::LuaParser);
+        registry.register_file_parser(files::moonscript::MoonScriptParser);
         registry.register_project_parser(projects::rockspec::RockspecParser);
     }
 }

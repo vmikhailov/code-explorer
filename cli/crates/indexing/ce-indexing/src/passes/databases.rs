@@ -52,6 +52,7 @@ impl GraphPass for DatabasesPass {
         // (`DbSchema` nodes are materialized once in `link_tables_to_databases` so tables bound
         // to a concrete database do not also get a second orphaned `DbSchema` node.)
         materialize_dbcontext_databases(ctx, &mut stats);
+        materialize_const_conn_str_databases(ctx, &mut stats);
 
         // 3. Consolidate generic ORM database placeholders (e.g. `TypeORM`, `Sequelize`) into
         //    per-project concrete `{Engine}.{project}` `Database` nodes (matching ce1 DatabaseConsolidation).
@@ -131,14 +132,14 @@ impl GraphPass for DatabasesPass {
         let mut inferred_proj_ids: Vec<NodeIdx> = direct_proj_inferred_engines.keys().copied().collect();
         inferred_proj_ids.sort_by_key(|n| n.0);
         for pidx in inferred_proj_ids {
-            if is_infra_project(ctx.graph, pidx)
-                || matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
-            {
+            if is_non_runtime_or_test_project(ctx.graph, pidx) {
                 continue;
             }
             let is_manifest_lib = matches!(
                 ctx.graph.data(pidx),
-                NodeData::Project(p) if p.role.eq_ignore_ascii_case("Library")
+                NodeData::Project(p)
+                    if ce_ontology::domain_enums::ProjectRole::from_label(p.role.as_str())
+                        == Some(ce_ontology::domain_enums::ProjectRole::Library)
             );
             let has_non_test_db_or_exec_dependent = ctx.graph.in_edges(pidx).any(|e| {
                 e.kind == RelationshipKind::DependsOn
@@ -146,7 +147,9 @@ impl GraphPass for DatabasesPass {
                         ctx.graph.data(e.from),
                         NodeData::Project(pp)
                             if !pp.is_test
-                                && (!pp.role.eq_ignore_ascii_case("Library")
+                                && (ce_ontology::domain_enums::ProjectRole::from_label(
+                                    pp.role.as_str(),
+                                ) != Some(ce_ontology::domain_enums::ProjectRole::Library)
                                     || projects_with_non_test_db_code.contains(&e.from))
                     )
             });
@@ -174,6 +177,11 @@ impl GraphPass for DatabasesPass {
                 let is_file_imported = file_imported_engines_by_proj
                     .get(&pidx)
                     .is_some_and(|v| v.contains(&eng));
+                // Keep cache packages (Redis/Memcached/Valkey) out of `Database` synthesis unless
+                // explicitly imported as a direct client in source code.
+                if eng.category() == ce_ontology::DatabaseCategoryKind::Cache && !is_file_imported {
+                    continue;
+                }
                 // Do not synthesize a phantom database from an unused manifest package when the
                 // project neither imports the driver in any non-test file nor has any non-test
                 // query/table activity (directly or in a dependent project).
@@ -233,10 +241,10 @@ impl GraphPass for DatabasesPass {
             }
         }
 
-        // Track projects with surviving non-test `Table` activity (eligible to synthesize a
-        // fallback `Database.{project}`) separately from projects with non-test `Query` activity
-        // (eligible to bind to an existing dependency's concrete SQL DB without spawning a
-        // synthetic `Database.{project}` phantom in non-DB repos like cmake/zstd/ajson).
+        // Projects with surviving non-test `Table` activity (outside non-runtime, browser-storage,
+        // and self-framework libraries) bind to an existing dependency's concrete SQL DB when
+        // available, or synthesize a project-scoped placeholder `Database.{project}` so runtime
+        // services with ORM entities / SQL wrappers still retain `USES_DB` lineage.
         let mut projects_with_table_activity: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut projects_with_sql_activity: FxHashSet<NodeIdx> = FxHashSet::default();
         for qidx in ctx.graph.collect_kind(NodeKind::Query) {
@@ -265,24 +273,128 @@ impl GraphPass for DatabasesPass {
                 }
             }
         }
+        let mut eco_project_counts: FxHashMap<String, usize> = FxHashMap::default();
+        let mut runtime_ecos: FxHashSet<String> = FxHashSet::default();
+        let mut has_test_or_docs_project = false;
+        for np in ctx.graph.collect_kind(NodeKind::Project) {
+            let NodeData::Project(pp) = ctx.graph.data(np) else {
+                continue;
+            };
+            if pp.is_aggregator {
+                continue;
+            }
+            let eco_low = pp.ecosystem.trim().to_ascii_lowercase();
+            *eco_project_counts.entry(eco_low.clone()).or_insert(0) += 1;
+            let pr = if pp.is_test {
+                ce_ontology::domain_enums::ProjectRole::TestSuite
+            } else {
+                ce_ontology::domain_enums::ProjectRole::from_label(
+                    pp.primary_role.as_deref().unwrap_or(pp.role.as_str()),
+                )
+                .unwrap_or(ce_ontology::domain_enums::ProjectRole::Library)
+            };
+            if pr.is_runtime_workload() && !pp.is_test {
+                runtime_ecos.insert(eco_low);
+            }
+            if matches!(
+                pr,
+                ce_ontology::domain_enums::ProjectRole::TestSuite
+                    | ce_ontology::domain_enums::ProjectRole::Docs
+            ) {
+                has_test_or_docs_project = true;
+            }
+        }
+        let has_test_or_docs_or_example_files = ctx.graph.nodes_of_kind(NodeKind::File).any(|fidx| {
+            ctx.graph.is_alive(fidx)
+                && (matches!(ctx.graph.data(fidx), NodeData::File(fp) if fp.is_test)
+                    || ctx
+                        .graph
+                        .node(fidx)
+                        .path
+                        .as_deref()
+                        .or(ctx.graph.node(fidx).file_path.as_deref())
+                        .is_some_and(|p| {
+                            ce_semantics::lexicon::is_generic_test_dir(p)
+                                || ce_semantics::lexicon::is_non_sample_docs_or_example_path(p)
+                        }))
+        });
+
         let mut sql_proj_ids: Vec<NodeIdx> = projects_with_sql_activity.into_iter().collect();
         sql_proj_ids.sort_by_key(|n| n.0);
         for pidx in sql_proj_ids {
             if projects_with_concrete_sql_db.contains(&pidx)
-                || is_infra_project(ctx.graph, pidx)
-                || matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
+                || is_non_runtime_or_test_project(ctx.graph, pidx)
             {
                 continue;
             }
             // If this project depends on workspace storage/data crate(s) that already own concrete
             // SQL-compatible databases, bind to those databases instead of synthesizing a duplicate.
-            let dep_dbs: Vec<NodeIdx> =
+            let mut bound_dbs: Vec<NodeIdx> =
                 collect_dependency_concrete_dbs(ctx.graph, pidx, &concrete_dbs_by_proj)
                     .into_iter()
                     .filter(|&d| is_sql_compatible_db(ctx.graph, d))
                     .collect();
-            if !dep_dbs.is_empty() {
-                for db_idx in dep_dbs {
+            let proj_name = ctx.graph.node(pidx).name.clone();
+            let (is_manifest_lib, has_lib_packaging, eco_low) =
+                match ctx.graph.data(pidx) {
+                    NodeData::Project(p) => {
+                        let pr = ce_ontology::domain_enums::ProjectRole::from_label(
+                            p.primary_role.as_deref().unwrap_or(p.role.as_str()),
+                        );
+                        let m_lib = p
+                            .manifest_path
+                            .as_deref()
+                            .is_some_and(|m| !m.trim().is_empty())
+                            && matches!(
+                                pr,
+                                Some(
+                                    ce_ontology::domain_enums::ProjectRole::Library
+                                        | ce_ontology::domain_enums::ProjectRole::SharedLibrary
+                                )
+                            );
+                        let lib_pkg =
+                            pr == Some(ce_ontology::domain_enums::ProjectRole::SharedLibrary)
+                                || ce_semantics::lexicon::is_library_packaging_kind(&p.project_type)
+                                || ctx.graph.out_edges(pidx).any(|e| {
+                                    e.alive
+                                        && matches!(
+                                            e.kind,
+                                            RelationshipKind::Contains
+                                                | RelationshipKind::HasEntrypoint
+                                        )
+                                        && matches!(
+                                            ctx.graph.data(e.to),
+                                            NodeData::EntryPoint(ep)
+                                                if ce_semantics::lexicon::is_library_packaging_kind(
+                                                    &ep.kind
+                                                )
+                                        )
+                                });
+                        (
+                            m_lib,
+                            lib_pkg,
+                            p.ecosystem.trim().to_ascii_lowercase(),
+                        )
+                    }
+                    _ => (false, false, String::new()),
+                };
+            let pkg_ident = project_package_ident(ctx.graph, pidx);
+            let pkg_is_framework =
+                ce_semantics::lexicon::is_exact_known_framework_or_db_package(pkg_ident);
+            let has_in_proj_deps = ctx.graph.in_edges(pidx).any(|e| {
+                e.kind == RelationshipKind::DependsOn
+                    && ctx.graph.is_alive(e.from)
+                    && !is_non_runtime_or_test_project(ctx.graph, e.from)
+            });
+            if bound_dbs.is_empty() && (is_manifest_lib || has_in_proj_deps) {
+                bound_dbs =
+                    collect_dependent_concrete_dbs(ctx.graph, pidx, &concrete_dbs_by_proj)
+                        .into_iter()
+                        .filter(|&d| is_sql_compatible_db(ctx.graph, d))
+                        .collect();
+            }
+            if !bound_dbs.is_empty() {
+                for db_idx in bound_dbs {
                     let provider = db_provider_str(ctx.graph, db_idx);
                     if ctx
                         .graph
@@ -303,12 +415,19 @@ impl GraphPass for DatabasesPass {
                 }
                 continue;
             }
+            let eco_count = eco_project_counts.get(&eco_low).copied().unwrap_or(1);
+            let is_tiny_standalone_fixture = !runtime_ecos.contains(&eco_low)
+                && eco_count <= 2
+                && !has_test_or_docs_project
+                && !has_test_or_docs_or_example_files
+                && !has_lib_packaging;
             if !projects_with_table_activity.contains(&pidx)
+                || (is_manifest_lib && !is_tiny_standalone_fixture)
                 || is_browser_storage_only_project(ctx.graph, pidx)
+                || pkg_is_framework
             {
                 continue;
             }
-            let proj_name = ctx.graph.node(pidx).name.clone();
             let scoped_name = format!("Database.{proj_name}");
             let (db_idx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
                 ids::database_id(&scoped_name),
@@ -906,6 +1025,45 @@ fn collect_dependency_concrete_dbs(
     root_proj: NodeIdx,
     concrete_dbs_by_proj: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
 ) -> Vec<NodeIdx> {
+    // Index workspace projects by name & package_name plus parent-path -> child-project containment
+    // so `Package("@formbricks/database")` resolves to `packages/database` and nested `prisma` stacks.
+    let mut proj_by_pkg: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+    let mut proj_paths: Vec<(NodeIdx, String)> = Vec::new();
+    for p in graph.nodes_of_kind(NodeKind::Project) {
+        if !graph.is_alive(p) {
+            continue;
+        }
+        let ppath = graph
+            .node(p)
+            .path
+            .as_deref()
+            .unwrap_or("")
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+        if !ppath.is_empty() {
+            proj_paths.push((p, ppath.clone()));
+        }
+        let nm = graph.node(p).name.trim().to_ascii_lowercase();
+        if !nm.is_empty() {
+            proj_by_pkg.entry(nm).or_default().push(p);
+        }
+        if let NodeData::Project(pp) = graph.data(p)
+            && let Some(pkg) = pp.package_name.as_deref()
+        {
+            let pk = pkg.trim().to_ascii_lowercase();
+            if !pk.is_empty() {
+                proj_by_pkg.entry(pk.clone()).or_default().push(p);
+                if let Some((_, leaf)) = pk.rsplit_once('/')
+                    && !leaf.is_empty()
+                    && (ppath == leaf || ppath.ends_with(&format!("/{leaf}")))
+                {
+                    proj_by_pkg.entry(leaf.to_owned()).or_default().push(p);
+                }
+            }
+        }
+    }
+
     let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
     let mut frontier: Vec<(NodeIdx, u8)> = vec![(root_proj, 0)];
     visited.insert(root_proj);
@@ -927,16 +1085,210 @@ fn collect_dependency_concrete_dbs(
             continue;
         }
         for e in graph.out_edges(pidx) {
-            if e.kind == RelationshipKind::DependsOn
-                && graph.node(e.to).kind() == NodeKind::Project
-                && visited.insert(e.to)
-            {
-                frontier.push((e.to, depth + 1));
+            if e.kind == RelationshipKind::DependsOn {
+                let target_kind = graph.node(e.to).kind();
+                if target_kind == NodeKind::Project && visited.insert(e.to) {
+                    frontier.push((e.to, depth + 1));
+                } else if target_kind == NodeKind::Package {
+                    let pk = graph.node(e.to).name.trim().to_ascii_lowercase();
+                    if let Some(matches) = proj_by_pkg.get(pk.as_str()) {
+                        for &mp in matches {
+                            if visited.insert(mp) {
+                                frontier.push((mp, depth + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, parent_path)) = proj_paths.iter().find(|&&(pp, _)| pp == pidx) {
+            let prefix = format!("{parent_path}/");
+            for &(cp, ref cpath) in &proj_paths {
+                if cp != pidx && cpath.starts_with(&prefix) && visited.insert(cp) {
+                    frontier.push((cp, depth + 1));
+                }
             }
         }
     }
     result.sort_by_key(|n| n.0);
     result
+}
+
+fn project_package_ident<'a>(graph: &'a crate::graph::WorkGraph, pidx: NodeIdx) -> &'a str {
+    match graph.data(pidx) {
+        NodeData::Project(p) => p
+            .package_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&graph.node(pidx).name),
+        _ => &graph.node(pidx).name,
+    }
+}
+
+fn collect_dependent_concrete_dbs(
+    graph: &crate::graph::WorkGraph,
+    target_proj: NodeIdx,
+    concrete_dbs_by_proj: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
+) -> Vec<NodeIdx> {
+    let mut keys: FxHashSet<String> = FxHashSet::default();
+    let pname = graph.node(target_proj).name.trim().to_ascii_lowercase();
+    if !pname.is_empty() {
+        keys.insert(pname);
+    }
+    let tpath = graph
+        .node(target_proj)
+        .path
+        .as_deref()
+        .unwrap_or("")
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_ascii_lowercase();
+    if let NodeData::Project(pp) = graph.data(target_proj)
+        && let Some(pkg) = pp.package_name.as_deref()
+    {
+        let pk = pkg.trim().to_ascii_lowercase();
+        if !pk.is_empty() {
+            keys.insert(pk.clone());
+            if let Some((_, leaf)) = pk.rsplit_once('/')
+                && !leaf.is_empty()
+                && (tpath == leaf || tpath.ends_with(&format!("/{leaf}")))
+            {
+                keys.insert(leaf.to_owned());
+            }
+        }
+    }
+
+    let mut pkg_nodes: Vec<NodeIdx> = Vec::new();
+    for pkg_idx in graph.nodes_of_kind(NodeKind::Package) {
+        if graph.is_alive(pkg_idx) {
+            let pk = graph.node(pkg_idx).name.trim().to_ascii_lowercase();
+            if keys.contains(pk.as_str()) {
+                pkg_nodes.push(pkg_idx);
+            }
+        }
+    }
+
+    let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+    let mut frontier: Vec<(NodeIdx, u8)> = vec![(target_proj, 0)];
+    visited.insert(target_proj);
+    let mut result: Vec<NodeIdx> = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < frontier.len() {
+        let (pidx, depth) = frontier[cursor];
+        cursor += 1;
+        if depth > 0
+            && !is_non_runtime_or_test_project(graph, pidx)
+            && let Some(dbs) = concrete_dbs_by_proj.get(&pidx)
+        {
+            for &db_idx in dbs {
+                if !result.contains(&db_idx) {
+                    result.push(db_idx);
+                }
+            }
+        }
+        if depth >= 4 {
+            continue;
+        }
+        for e in graph.in_edges(pidx) {
+            if e.kind == RelationshipKind::DependsOn
+                && graph.is_alive(e.from)
+                && graph.node(e.from).kind() == NodeKind::Project
+                && !is_non_runtime_or_test_project(graph, e.from)
+                && visited.insert(e.from)
+            {
+                frontier.push((e.from, depth + 1));
+            }
+        }
+        if depth == 0 {
+            for &pkg_idx in &pkg_nodes {
+                for e in graph.in_edges(pkg_idx) {
+                    if e.kind == RelationshipKind::DependsOn
+                        && graph.is_alive(e.from)
+                        && graph.node(e.from).kind() == NodeKind::Project
+                        && !is_non_runtime_or_test_project(graph, e.from)
+                        && visited.insert(e.from)
+                    {
+                        frontier.push((e.from, 1));
+                    }
+                }
+            }
+            if !tpath.is_empty() {
+                for parent_p in graph.nodes_of_kind(NodeKind::Project) {
+                    if !graph.is_alive(parent_p) || parent_p == target_proj {
+                        continue;
+                    }
+                    let ppath = graph
+                        .node(parent_p)
+                        .path
+                        .as_deref()
+                        .unwrap_or("")
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_ascii_lowercase();
+                    if !ppath.is_empty()
+                        && tpath.starts_with(&format!("{ppath}/"))
+                        && visited.insert(parent_p)
+                    {
+                        frontier.push((parent_p, 1));
+                    }
+                }
+            }
+        }
+    }
+    result.sort_by_key(|n| n.0);
+    result
+}
+
+fn is_docs_or_script_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
+    let NodeData::Project(p) = graph.data(pidx) else {
+        return false;
+    };
+    if matches!(
+        ce_ontology::domain_enums::ProjectRole::from_label(
+            p.primary_role.as_deref().unwrap_or(p.role.as_str())
+        ),
+        Some(
+            ce_ontology::domain_enums::ProjectRole::Docs
+                | ce_ontology::domain_enums::ProjectRole::Script
+        )
+    ) {
+        return true;
+    }
+    if ce_semantics::lexicon::is_docs_ecosystem(&p.ecosystem)
+        || ce_semantics::lexicon::is_docs_ecosystem(&p.project_type)
+        || ce_semantics::lexicon::is_script_ecosystem(&p.ecosystem)
+        || ce_semantics::lexicon::is_script_ecosystem(&p.project_type)
+    {
+        return true;
+    }
+    let rel_path = graph.node(pidx).path.as_deref().unwrap_or("");
+    let lower_name = graph.node(pidx).name.to_ascii_lowercase();
+    if ce_semantics::lexicon::is_docs_project(rel_path, &lower_name)
+        || ce_semantics::lexicon::is_script_project(rel_path, &lower_name)
+    {
+        return true;
+    }
+    graph.out_edges(pidx).any(|e| {
+        e.kind == RelationshipKind::DependsOn
+            && graph.is_alive(e.to)
+            && graph.node(e.to).kind() == NodeKind::Package
+            && ce_semantics::lexicon::is_docs_package(&graph.node(e.to).name)
+    })
+}
+
+fn is_non_runtime_or_test_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
+    if is_infra_project(graph, pidx) || is_docs_or_script_project(graph, pidx) {
+        return true;
+    }
+    matches!(
+        graph.data(pidx),
+        NodeData::Project(p)
+            if p.is_test
+                || ce_ontology::domain_enums::ProjectRole::from_label(
+                    p.primary_role.as_deref().unwrap_or(p.role.as_str())
+                )
+                .is_some_and(|r| r.is_non_runtime_artifact())
+    )
 }
 
 fn is_browser_storage_only_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
@@ -963,6 +1315,11 @@ fn is_infra_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
         graph.data(pidx),
         NodeData::Project(p)
             if ce_semantics::typed_bridge::is_infra_service_ecosystem(&p.ecosystem)
+                || ce_semantics::lexicon::is_infra_ecosystem(&p.ecosystem)
+                || ce_semantics::lexicon::is_infra_ecosystem(&p.project_type)
+                || ce_ontology::domain_enums::ProjectRole::from_label(
+                    p.primary_role.as_deref().unwrap_or(p.role.as_str())
+                ) == Some(ce_ontology::domain_enums::ProjectRole::Infra)
     )
 }
 
@@ -1250,14 +1607,8 @@ fn pick_preferred_orm_engine(
             .iter()
             .copied()
             .find(|e| {
-                matches!(
-                    e,
-                    ce_ontology::DatabaseEngineKind::PostgreSql
-                        | ce_ontology::DatabaseEngineKind::MySql
-                        | ce_ontology::DatabaseEngineKind::SqlServer
-                        | ce_ontology::DatabaseEngineKind::Sqlite
-                        | ce_ontology::DatabaseEngineKind::MongoDb
-                )
+                e.category() == ce_ontology::DatabaseCategoryKind::Relational
+                    || matches!(e, ce_ontology::DatabaseEngineKind::MongoDb)
             })
             .or_else(|| engines.first().copied())
     };
@@ -2587,10 +2938,9 @@ fn canonical_db_merge_key(name: &str) -> String {
     ce_semantics::lexicon::canonical_db_merge_key(name)
 }
 
+#[inline]
 fn is_rollback_migration_path(path: &str) -> bool {
-    let low = path.replace('\\', "/").to_ascii_lowercase();
-    let leaf = low.rsplit('/').next().unwrap_or(&low);
-    leaf == "down.sql" || leaf.ends_with(".down.sql") || low.contains("/revert/")
+    ce_semantics::lexicon::is_rollback_migration_file(path)
 }
 
 fn is_system_catalog_table_name(tbl_low: &str, schema_low: Option<&str>) -> bool {
@@ -2666,11 +3016,163 @@ fn prune_test_only_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
     }
 }
 
+fn node_effective_path<'a>(graph: &'a crate::graph::WorkGraph, idx: NodeIdx) -> &'a str {
+    let n = graph.node(idx);
+    if let Some(p) = n.file_path.as_deref().or(n.path.as_deref()) {
+        return p;
+    }
+    if let Some(fidx) = graph.owner_file(idx) {
+        let fn_node = graph.node(fidx);
+        if let Some(p) = fn_node.path.as_deref().or(fn_node.file_path.as_deref()) {
+            return p;
+        }
+    }
+    ""
+}
+
+fn is_unconfirmed_sql_table_in_non_app_scope(
+    graph: &crate::graph::WorkGraph,
+    tidx: NodeIdx,
+) -> bool {
+    let has_confirmed_db_or_orm = graph.in_edges(tidx).any(|e| {
+        graph.is_alive(e.from)
+            && ((e.kind == RelationshipKind::Contains
+                && matches!(
+                    graph.node(e.from).kind(),
+                    NodeKind::Database | NodeKind::DbSchema
+                ))
+                || (e.kind == RelationshipKind::PersistedIn
+                    && graph.node(e.from).kind() == NodeKind::Type))
+    });
+    if has_confirmed_db_or_orm {
+        return false;
+    }
+    let path = node_effective_path(graph, tidx);
+    if !path.is_empty()
+        && (ce_semantics::lexicon::is_docs_or_example_dir(path)
+            || ce_semantics::lexicon::is_generic_test_dir(path))
+    {
+        return true;
+    }
+    let Some(owner_proj) = graph.owner_project(tidx) else {
+        return false;
+    };
+    if is_non_runtime_or_test_project(graph, owner_proj) {
+        return true;
+    }
+    // Declarative schema/DDL files (e.g. `.prisma`, non-rollback `.sql`) in shared monorepo
+    // data packages (e.g. `@formbricks/database`, `@calcom/prisma`) materialize confirmed schema
+    // tables; self-implemented ORM/driver packages only suppress unconfirmed query-derived tables.
+    let owner_lang = graph.owner_file(tidx).and_then(|f| match graph.data(f) {
+        NodeData::File(fp) => fp.language.as_deref(),
+        _ => None,
+    });
+    if !path.is_empty() && ce_semantics::lexicon::is_declarative_schema_file(path, owner_lang) {
+        return false;
+    }
+    let pkg_ident = project_package_ident(graph, owner_proj);
+    ce_semantics::lexicon::is_exact_known_framework_or_db_package(pkg_ident)
+        && graph.in_edges(tidx).any(|e| {
+            graph.is_alive(e.from)
+                && matches!(e.kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+                && graph.node(e.from).kind() == NodeKind::Query
+        })
+}
+
+fn materialize_const_conn_str_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut file_ids: Vec<NodeIdx> = ctx.scratch.const_tables.keys().copied().collect();
+    file_ids.sort_by_key(|n| n.0);
+    for fidx in file_ids {
+        if !ctx.graph.is_alive(fidx) || is_test_sql_node(ctx.graph, fidx) {
+            continue;
+        }
+        let owner_proj = ctx.graph.owner_project(fidx);
+        if owner_proj.is_some_and(|p| is_non_runtime_or_test_project(ctx.graph, p)) {
+            continue;
+        }
+        let Some(entries) = ctx.scratch.const_tables.get(&fidx) else {
+            continue;
+        };
+        for entry in entries {
+            if entry.is_call_derived {
+                continue;
+            }
+            let raw = entry.value.trim();
+            if raw.len() < 8 {
+                continue;
+            }
+            let low = raw.to_ascii_lowercase();
+            let has_dsn_shape = low.contains("://") || (low.contains(';') && low.contains('='));
+            if !has_dsn_shape {
+                continue;
+            }
+            if ce_semantics::typed_bridge::is_non_database_connection_string(
+                &entry.name.to_ascii_lowercase(),
+                &low,
+            ) {
+                continue;
+            }
+            let Some(eng) = ce_semantics::typed_bridge::detect_db_engine_from_conn_str(&low) else {
+                continue;
+            };
+            let db_name = extract_db_name_from_conn_str(raw)
+                .filter(|n| !n.is_empty() && !is_unresolved_template_db_name(n))
+                .unwrap_or_else(|| eng.as_str().to_owned());
+            let (db_idx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                ids::database_id(&db_name),
+                db_name,
+                NodeData::Database(ce_ontology::DatabaseProps {
+                    engine: Some(eng),
+                    category: Some(eng.category()),
+                    connection_name: Some(entry.name.clone()),
+                }),
+            ));
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            let edge_props = EdgeData::UsesDb(UsesDbEdgeProps {
+                via: Some("conn-str".to_owned()),
+                provider: Some(eng.as_str().to_owned()),
+                ..Default::default()
+            });
+            if ctx
+                .graph
+                .add_edge(fidx, db_idx, RelationshipKind::UsesDb, edge_props.clone())
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(pidx) = owner_proj
+                && ctx
+                    .graph
+                    .add_edge(pidx, db_idx, RelationshipKind::UsesDb, edge_props)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+    }
+}
+
 fn prune_system_catalog_tables_and_schemas(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    for qidx in ctx.graph.collect_kind(NodeKind::Query) {
+        let qpath = node_effective_path(ctx.graph, qidx);
+        let rollback_query = !qpath.is_empty() && is_rollback_migration_path(qpath);
+        let docs_or_script_query = ctx
+            .graph
+            .owner_project(qidx)
+            .is_some_and(|p| is_docs_or_script_project(ctx.graph, p))
+            || (!qpath.is_empty() && ce_semantics::lexicon::is_docs_or_example_dir(qpath));
+        if (rollback_query || docs_or_script_query) && ctx.graph.tombstone_node(qidx) {
+            stats.nodes_pruned += 1;
+        }
+    }
+
     let mut canonical_table_by_key: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
     for tidx in ctx.graph.collect_kind(NodeKind::Table) {
         let raw_name = ctx.graph.node(tidx).name.trim().to_owned();
         let name_low = raw_name.to_ascii_lowercase();
+        let unqual_low = name_low.rsplit('.').next().unwrap_or(&name_low);
         let has_bad_chars = !raw_name.bytes().any(|b| b.is_ascii_alphanumeric())
             || raw_name.starts_with("__")
             || raw_name.bytes().any(|b| {
@@ -2713,13 +3215,7 @@ fn prune_system_catalog_tables_and_schemas(ctx: &mut PassContext<'_>, stats: &mu
                 .map(str::to_ascii_lowercase),
             _ => None,
         };
-        let owner_path = ctx
-            .graph
-            .node(tidx)
-            .file_path
-            .as_deref()
-            .or(ctx.graph.node(tidx).path.as_deref())
-            .unwrap_or("");
+        let owner_path = node_effective_path(ctx.graph, tidx);
         let rollback_only = !owner_path.is_empty()
             && is_rollback_migration_path(owner_path)
             && !ctx.graph.in_edges(tidx).any(|e| {
@@ -2732,12 +3228,17 @@ fn prune_system_catalog_tables_and_schemas(ctx: &mut PassContext<'_>, stats: &mu
                         .is_some_and(|p| !is_rollback_migration_path(p))
             });
         let test_only = is_test_sql_node(ctx.graph, tidx);
+        let lexicon_rejected = ce_semantics::lexicon::is_sql_non_table_identifier(&name_low)
+            || ce_semantics::lexicon::is_sql_non_table_identifier(unqual_low)
+            || (schema_low.is_none() && ce_semantics::lexicon::is_sql_reserved_word(&name_low));
         if name_low.len() <= 1
             || has_bad_chars
             || (schema_low.is_none() && ce_semantics::sql::is_sql_noise_table_name(&name_low))
+            || lexicon_rejected
             || is_system_catalog_table_name(&name_low, schema_low.as_deref())
             || rollback_only
             || test_only
+            || is_unconfirmed_sql_table_in_non_app_scope(ctx.graph, tidx)
         {
             if ctx.graph.tombstone_node(tidx) {
                 stats.nodes_pruned += 1;

@@ -2,12 +2,15 @@ use super::*;
 
 #[test]
 fn node_kind_round_trip_all_ids_and_labels() {
-    assert_eq!(NodeKind::ALL.len(), 60);
+    assert_eq!(NodeKind::ALL.len(), 61);
     assert_eq!(NodeKind::from_id(0), Some(NodeKind::Unspecified));
     assert_eq!(NodeKind::from_id(31), None);
     assert_eq!(NodeKind::from_id(61), Some(NodeKind::Cluster));
-    assert_eq!(NodeKind::from_id(62), None);
+    assert_eq!(NodeKind::from_id(62), Some(NodeKind::Capability));
+    assert_eq!(NodeKind::from_id(63), None);
     assert_eq!(NodeKind::from_id(-1), None);
+    assert!(NodeKind::Capability.is_system_node());
+    assert_eq!(NodeKind::Capability.layer(), OntologyLayer::L4);
     assert_eq!(decode_node_kind(0), None);
     assert_eq!(decode_node_kind(31), None);
 
@@ -355,4 +358,43 @@ fn evidence_kind_and_rolled_up_provenance_roundtrip_and_cap() {
     assert_eq!(sym_json["operation"], "POST");
     assert_eq!(sym_json["evidence_kind"], "http_call");
     assert_eq!("http_call".parse::<EvidenceKind>(), Ok(EvidenceKind::HttpCall));
+}
+
+#[test]
+fn project_role_and_new_database_engines_round_trip() {
+    use crate::domain_enums::ProjectRole;
+
+    assert_eq!(ProjectRole::from_label("Docs"), Some(ProjectRole::Docs));
+    assert_eq!(ProjectRole::from_label("infra"), Some(ProjectRole::Infra));
+    assert_eq!(ProjectRole::from_label("Script"), Some(ProjectRole::Script));
+    assert!(ProjectRole::Service.is_runtime_workload());
+    assert!(!ProjectRole::Docs.is_runtime_workload());
+    assert!(!ProjectRole::Infra.is_runtime_workload());
+    assert!(!ProjectRole::Script.is_runtime_workload());
+    assert_eq!(ProjectRole::Docs.to_child_node_kind(), None);
+    assert_eq!(ProjectRole::Infra.to_child_node_kind(), None);
+    assert_eq!(ProjectRole::Script.to_child_node_kind(), None);
+    assert_eq!(ProjectRole::Service.to_child_node_kind(), Some(NodeKind::Service));
+
+    for eng in [
+        DatabaseEngineKind::H2,
+        DatabaseEngineKind::HsqlDb,
+        DatabaseEngineKind::Lmdb,
+        DatabaseEngineKind::Oracle,
+        DatabaseEngineKind::Db2,
+        DatabaseEngineKind::CockroachDb,
+        DatabaseEngineKind::Neo4j,
+        DatabaseEngineKind::Cassandra,
+        DatabaseEngineKind::YugabyteDb,
+        DatabaseEngineKind::ChromaDb,
+        DatabaseEngineKind::Qdrant,
+        DatabaseEngineKind::Milvus,
+        DatabaseEngineKind::Weaviate,
+        DatabaseEngineKind::Pinecone,
+        DatabaseEngineKind::Vespa,
+        DatabaseEngineKind::MapDb,
+    ] {
+        assert_eq!(DatabaseEngineKind::from_label(eng.as_str()), Some(eng));
+        assert!(!schema::default_schema_for_engine(eng).is_empty());
+    }
 }

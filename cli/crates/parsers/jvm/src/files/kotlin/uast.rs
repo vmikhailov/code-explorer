@@ -993,8 +993,13 @@ fn lower_function_decl(
     }
     let parameters = arena.push_children(&params);
 
-    // Return type appears after `function_value_parameters` and before `function_body`.
+    // Receiver type (extension function) is attached via `receiver` field (or appears as a type
+    // before `function_value_parameters`); return type appears after `function_value_parameters`.
     let mut seen_params = false;
+    let mut receiver_type = node
+        .child_by_field_name("receiver")
+        .map(ts_node_slice)
+        .unwrap_or(SourceSlice::EMPTY);
     let mut return_type = None;
     let mut body = None;
     let mut cursor = node.walk();
@@ -1008,6 +1013,8 @@ fn lower_function_decl(
                 body = first_child_of_kind_id(c, k.statements)
                     .map(|b| convert_node(arena, b, source, false))
                     .or_else(|| Some(convert_node(arena, c, source, false)));
+            } else if !seen_params && receiver_type.is_empty() && is_type_kind(cid, k) {
+                receiver_type = ts_node_slice(c);
             } else if seen_params && return_type.is_none() && is_type_kind(cid, k) {
                 return_type = Some(alloc_type_ref(arena, c));
             }
@@ -1026,7 +1033,7 @@ fn lower_function_decl(
                 FunctionSyntaxKind::Function
             },
             name,
-            receiver_type: SourceSlice::EMPTY,
+            receiver_type,
             modifiers,
             annotations,
             parameters,

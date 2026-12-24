@@ -47,7 +47,8 @@ impl GraphPass for LateBindingPass {
             .nodes_of_kind(NodeKind::Endpoint)
             .filter_map(|idx| match ctx.graph.data(idx) {
                 NodeData::Endpoint(ep)
-                    if ep.protocol.is_rest() || is_rpc_protocol(ep.protocol) =>
+                    if (ep.protocol.is_rest() || is_rpc_protocol(ep.protocol))
+                        && !is_non_runtime_endpoint(ctx.graph, idx) =>
                 {
                     Some(EndpointCand {
                         idx,
@@ -88,6 +89,15 @@ impl GraphPass for LateBindingPass {
                 if p.is_test
                     || p.is_aggregator
                     || ce_semantics::typed_bridge::is_infra_service_ecosystem(&p.ecosystem)
+                    || matches!(
+                        ce_ontology::ProjectRole::from_label(&p.role),
+                        Some(
+                            ce_ontology::ProjectRole::Docs
+                                | ce_ontology::ProjectRole::Infra
+                                | ce_ontology::ProjectRole::Script
+                                | ce_ontology::ProjectRole::TestSuite
+                        )
+                    )
                 {
                     return None;
                 }
@@ -218,13 +228,6 @@ impl GraphPass for LateBindingPass {
             }
 
             if target_kind == TargetRefKind::SymbolExpr {
-                rebind_to_arbitrary_internet_resource(
-                    ctx,
-                    ext_idx,
-                    &raw_target,
-                    es_protocol,
-                    &mut stats,
-                );
                 if ctx.graph.tombstone_node(ext_idx) {
                     stats.nodes_pruned += 1;
                 }
@@ -540,10 +543,15 @@ impl GraphPass for LateBindingPass {
                 let is_static_asset_path = target_path
                     .as_deref()
                     .is_some_and(ce_semantics::lexicon::is_static_asset_path);
+                let is_root_or_trivial_rel = raw_name.trim() == "/"
+                    || raw_target.trim() == "/"
+                    || target_path
+                        .as_deref()
+                        .is_none_or(is_trivial_single_segment_path);
                 let keep_spa_relative = !bound_any_ep
                     && !bound_proj
                     && !is_static_asset_path
-                    && target_path.is_some()
+                    && !is_root_or_trivial_rel
                     && !raw_target
                         .chars()
                         .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '`' | '{' | '}' | '?' | ';'))
@@ -778,6 +786,8 @@ fn finalize_or_prune_external_service(
                 .any(|seg| !seg.is_empty() && !is_param_segment(seg));
             let keep_spa_template = !bound_any_ep
                 && path_part.contains('/')
+                && raw_name.trim() != "/"
+                && !is_trivial_single_segment_path(path_part)
                 && !raw_target
                     .chars()
                     .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '`' | ';'))
@@ -788,15 +798,6 @@ fn finalize_or_prune_external_service(
                     projs_with_fe_pkg.contains(&p) && !projs_with_eps.contains(&p)
                 });
             if !keep_spa_template {
-                if !bound_any_ep {
-                    rebind_to_arbitrary_internet_resource(
-                        ctx,
-                        ext_idx,
-                        raw_target,
-                        es_protocol,
-                        stats,
-                    );
-                }
                 if ctx.graph.tombstone_node(ext_idx) {
                     stats.nodes_pruned += 1;
                     return true;
@@ -813,10 +814,12 @@ fn finalize_or_prune_external_service(
             .map(str::trim)
             .is_none_or(|s| s.is_empty() || s.starts_with('/'))
         && extract_host_from_url(raw_target).is_none()
-        && !ctx
-            .graph
-            .owner_project(ext_idx)
-            .is_some_and(|p| projs_with_fe_pkg.contains(&p))
+        && (raw_name.trim() == "/"
+            || raw_target.trim() == "/"
+            || !ctx
+                .graph
+                .owner_project(ext_idx)
+                .is_some_and(|p| projs_with_fe_pkg.contains(&p)))
         && ctx.graph.tombstone_node(ext_idx)
     {
         stats.nodes_pruned += 1;
@@ -865,6 +868,7 @@ fn finalize_or_prune_external_service(
             || is_private_or_local_dev_host(&host_key)
             || (!is_rpc
                 && es_protocol != EndpointProtocol::GraphQl
+                && es_protocol != EndpointProtocol::Message
                 && is_loopback_host(&host_key)
                 && !bound_any_ep
                 && target_path.is_none_or(is_trivial_single_segment_path)))
@@ -1687,121 +1691,50 @@ fn is_placeholder_service_ext(raw_target: &str, raw_name: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(host.as_str(), "app" | "api" | "svc" | "service")
+    if matches!(host.as_str(), "app" | "api" | "svc" | "service")
         || ce_semantics::lexicon::is_external_service_noise(&host)
+    {
+        return true;
+    }
+    let non_svc = ce_semantics::lexicon::is_non_service_domain(&host)
+        || ce_semantics::lexicon::is_meta_url_host(&host)
+        || ce_semantics::lexicon::is_non_service_domain(raw_target)
+        || ce_semantics::lexicon::is_meta_url_host(raw_target);
+    non_svc && !ce_semantics::lexicon::is_loopback_host(&host)
 }
 
-fn rebind_to_arbitrary_internet_resource(
-    ctx: &mut PassContext<'_>,
-    ext_idx: NodeIdx,
-    raw_target: &str,
-    es_protocol: EndpointProtocol,
-    stats: &mut PassStats,
-) {
-    if is_rpc_protocol(es_protocol) || es_protocol == EndpointProtocol::GraphQl {
-        return;
+fn is_non_runtime_endpoint(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    let path = graph
+        .owner_file(idx)
+        .and_then(|f| graph.node(f).path.as_deref().or(graph.node(f).file_path.as_deref()))
+        .or_else(|| graph.node(idx).file_path.as_deref())
+        .or_else(|| graph.node(idx).path.as_deref());
+    if path.is_some_and(|p| {
+        is_passive_metadata_or_script_path(p)
+            || ce_semantics::is_docs_or_example_dir(p)
+            || ce_semantics::lexicon::is_generic_test_dir(p)
+    }) {
+        return true;
     }
-    let live_callers: Vec<(NodeIdx, EdgeData)> = ctx
-        .graph
-        .in_edges(ext_idx)
-        .filter(|e| e.kind == RelationshipKind::ServiceCall && ctx.graph.is_alive(e.from))
-        .filter(|e| !node_is_test_for_dynamic_http(ctx.graph, e.from))
-        .filter(|e| {
-            !ctx.graph.owner_project(e.from).is_some_and(|p| {
-                matches!(
-                    ctx.graph.data(p),
-                    NodeData::Project(pp) if pp.role.eq_ignore_ascii_case("Library")
-                )
-            })
-        })
-        .filter(|e| {
-            let edge_line = match &e.data {
-                EdgeData::ServiceCall(sc) => sc.line,
-                _ => None,
-            };
-            !caller_already_resolved_http_at_line(ctx.graph, e.from, edge_line)
-        })
-        .map(|e| {
-            let data = match &e.data {
-                EdgeData::ServiceCall(sc) => {
-                    let mut cloned = sc.clone();
-                    if cloned.url.is_none() && !raw_target.is_empty() {
-                        cloned.url = Some(raw_target.to_owned());
-                    }
-                    EdgeData::ServiceCall(cloned)
-                }
-                _ => EdgeData::ServiceCall(ServiceCallEdgeProps {
-                    url: (!raw_target.is_empty()).then(|| raw_target.to_owned()),
-                    ..Default::default()
-                }),
-            };
-            (e.from, data)
-        })
-        .collect();
-    if live_callers.is_empty() {
-        return;
-    }
-    let (arb_idx, created) = ctx.graph.add_node_or_get(ce_ontology::GraphNode::new(
-        ARBITRARY_INTERNET_RESOURCE_ID,
-        ARBITRARY_INTERNET_RESOURCE_NAME,
-        NodeData::ExternalService(ce_ontology::ExternalServiceProps {
-            protocol: EndpointProtocol::Rest,
-            http_method: None,
-            target: ARBITRARY_INTERNET_RESOURCE_NAME.to_owned(),
-            target_kind: TargetRefKind::Dynamic,
-            service_name: None,
-            project_name: None,
-            line: 0,
-        }),
-    ));
-    if created {
-        stats.nodes_added += 1;
-    }
-    for (caller, data) in live_callers {
-        if ctx
-            .graph
-            .add_edge(caller, arb_idx, RelationshipKind::ServiceCall, data)
-            .is_some()
-        {
-            stats.edges_added += 1;
-        }
-    }
-}
-
-fn caller_already_resolved_http_at_line(
-    graph: &WorkGraph,
-    caller: NodeIdx,
-    line: Option<u32>,
-) -> bool {
-    let Some(ln) = line else {
-        return false;
-    };
-    graph.out_edges(caller).any(|e| {
-        if !graph.is_alive(e.to) {
-            return false;
-        }
-        match e.kind {
-            RelationshipKind::ServiceCall => {
-                let is_concrete = matches!(
-                    graph.data(e.to),
-                    NodeData::ExternalService(es) if es.target_kind == TargetRefKind::Concrete
-                );
-                let eline = match &e.data {
-                    EdgeData::ServiceCall(sc) => sc.line,
-                    _ => None,
-                };
-                is_concrete && eline.is_some_and(|l| l.abs_diff(ln) <= 1)
-            }
-            RelationshipKind::CallsEndpoint => {
-                let eline = match &e.data {
-                    EdgeData::Call(cp) => cp.line,
-                    EdgeData::ServiceCall(sc) => sc.line,
-                    _ => None,
-                };
-                eline.is_some_and(|l| l.abs_diff(ln) <= 1)
-            }
-            _ => false,
-        }
+    graph.owner_project(idx).is_some_and(|p| {
+        let pnode = graph.node(p);
+        let ppath = pnode.path.as_deref().unwrap_or("");
+        let pname_low = pnode.name.to_ascii_lowercase();
+        ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low)
+            || matches!(
+                graph.data(p),
+                NodeData::Project(pp)
+                    if pp.is_test
+                        || matches!(
+                            ce_ontology::ProjectRole::from_label(&pp.role),
+                            Some(
+                                ce_ontology::ProjectRole::Docs
+                                    | ce_ontology::ProjectRole::Infra
+                                    | ce_ontology::ProjectRole::Script
+                                    | ce_ontology::ProjectRole::TestSuite
+                            )
+                        )
+            )
     })
 }
 
@@ -1863,7 +1796,31 @@ fn is_test_or_passive_ext_caller(graph: &WorkGraph, idx: NodeIdx) -> bool {
         .or_else(|| graph.node(idx).file_path.as_deref())
         .or_else(|| graph.node(idx).path.as_deref());
     if path.is_some_and(|p| {
-        is_passive_metadata_or_script_path(p) || ce_semantics::is_docs_or_example_dir(p)
+        is_passive_metadata_or_script_path(p)
+            || ce_semantics::is_docs_or_example_dir(p)
+            || ce_semantics::lexicon::is_generic_test_dir(p)
+    }) {
+        return true;
+    }
+    if graph.owner_project(idx).is_some_and(|p| {
+        let pnode = graph.node(p);
+        let ppath = pnode.path.as_deref().unwrap_or("");
+        let pname_low = pnode.name.to_ascii_lowercase();
+        ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low)
+            || matches!(
+                graph.data(p),
+                NodeData::Project(pp)
+                    if pp.is_test
+                        || matches!(
+                            ce_ontology::ProjectRole::from_label(&pp.role),
+                            Some(
+                                ce_ontology::ProjectRole::Docs
+                                    | ce_ontology::ProjectRole::Infra
+                                    | ce_ontology::ProjectRole::Script
+                                    | ce_ontology::ProjectRole::TestSuite
+                            )
+                        )
+            )
     }) {
         return true;
     }
@@ -3091,12 +3048,15 @@ mod tests {
             .filter(|e| e.kind == RelationshipKind::ServiceCall && g.is_alive(e.to))
             .map(|e| e.to)
             .collect();
-        assert_eq!(arb_targets.len(), 1);
-        assert_eq!(g.node(arb_targets[0]).name, ARBITRARY_INTERNET_RESOURCE_NAME);
-        assert!(matches!(
-            g.data(arb_targets[0]),
-            NodeData::ExternalService(es) if es.target_kind == TargetRefKind::Dynamic
-        ));
+        assert!(
+            arb_targets.is_empty(),
+            "unresolved dynamic HTTP call without concrete domain must be tombstoned, got {arb_targets:?}"
+        );
+        assert!(
+            !g.nodes_of_kind(NodeKind::ExternalService)
+                .any(|idx| g.is_alive(idx) && g.node(idx).name == ARBITRARY_INTERNET_RESOURCE_NAME),
+            "must NOT materialize ArbitraryInternetResource phantom"
+        );
     }
 
     #[test]
@@ -3159,12 +3119,12 @@ mod tests {
 
         let (ext_id, _) = g.add_node_or_get(GraphNode::new(
             "es:identity",
-            "identity.example.com",
+            "identity.acme-api.io",
             NodeData::ExternalService(ExternalServiceProps {
                 protocol: EndpointProtocol::Rest,
-                target: "https://identity.example.com".into(),
+                target: "https://identity.acme-api.io".into(),
                 target_kind: TargetRefKind::Concrete,
-                service_name: Some("identity.example.com".into()),
+                service_name: Some("identity.acme-api.io".into()),
                 ..Default::default()
             }),
         ));
@@ -3192,6 +3152,196 @@ mod tests {
             g.out_edges(p_api)
                 .any(|e| e.kind == RelationshipKind::ServiceCall && e.to == p_identity),
             "real Function caller must still create Api -> Identity ServiceCall"
+        );
+    }
+
+    #[test]
+    fn unbound_root_slash_and_spa_relative_routes_are_tombstoned_while_bound_binds_endpoint() {
+        use crate::options::IndexOptions;
+        use crate::passes::AnalysisScratch;
+        use crate::semantics::SemanticsRegistry;
+        use ce_ontology::{
+            EndpointProps, ExternalServiceProps, FileProps, FunctionProps, GraphNode, PackageProps,
+            ProjectProps, ServiceCallEdgeProps, TypeKind, TypeProps,
+        };
+        use ce_parser_sdk::ParserRegistry;
+
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (p_fe, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:nuxt-web",
+                "nuxt-web",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "npm".into(),
+                    role: "App".into(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("apps/web"),
+        );
+        let (pkg_vue, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:vue",
+            "vue",
+            NodeData::Package(PackageProps::default()),
+        ));
+        g.add_edge(p_fe, pkg_vue, RelationshipKind::DependsOn, EdgeData::None);
+
+        let (comp_ty, _) = g.add_node_or_get(GraphNode::new(
+            "ty:AppShell",
+            "AppShell",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Component,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(comp_ty, None, Some(p_fe), 1);
+
+        let (f_fe, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:apps/web/composables/useApi.ts",
+                "useApi.ts",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("apps/web/composables/useApi.ts"),
+        );
+        g.set_owner(f_fe, Some(f_fe), Some(p_fe), 1);
+
+        let (caller, _) = g.add_node_or_get(GraphNode::new(
+            "fn:useApi:fetchRoot",
+            "fetchRoot",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        g.set_owner(caller, Some(f_fe), Some(p_fe), 1);
+
+        // Unbound `/` and `/dashboard` in a frontend SPA must be tombstoned.
+        let (ext_root, _) = g.add_node_or_get(GraphNode::new(
+            "es:rel:/",
+            "/",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: Some(EndpointVerb::Get),
+                target: "/".into(),
+                target_kind: TargetRefKind::RelativeRoute,
+                line: 10,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ext_root, Some(f_fe), Some(p_fe), 1);
+        g.add_edge(
+            caller,
+            ext_root,
+            RelationshipKind::ServiceCall,
+            EdgeData::ServiceCall(ServiceCallEdgeProps {
+                http_method: Some("GET".into()),
+                url: Some("/".into()),
+                line: Some(10),
+                ..Default::default()
+            }),
+        );
+
+        let (ext_spa_unmatched, _) = g.add_node_or_get(GraphNode::new(
+            "es:rel:/dashboard",
+            "/dashboard",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: Some(EndpointVerb::Get),
+                target: "/dashboard".into(),
+                target_kind: TargetRefKind::RelativeRoute,
+                line: 14,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ext_spa_unmatched, Some(f_fe), Some(p_fe), 1);
+        g.add_edge(
+            caller,
+            ext_spa_unmatched,
+            RelationshipKind::ServiceCall,
+            EdgeData::ServiceCall(ServiceCallEdgeProps {
+                http_method: Some("GET".into()),
+                url: Some("/dashboard".into()),
+                line: Some(14),
+                ..Default::default()
+            }),
+        );
+
+        // Bound `/api/ping` -> resolves CALLS_ENDPOINT onto internal Endpoint and tombstones placeholder.
+        let (p_srv, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:api",
+                "api",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "npm".into(),
+                    role: "Service".into(),
+                    ..Default::default()
+                }),
+            )
+            .with_path("apps/api"),
+        );
+        let (ep_ping, _) = g.add_node_or_get(GraphNode::new(
+            "ep:api:GET:/api/ping",
+            "GET:/api/ping",
+            NodeData::Endpoint(EndpointProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: EndpointVerb::Get,
+                route: "/api/ping".into(),
+                project_name: Some("api".into()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ep_ping, None, Some(p_srv), 1);
+
+        let (ext_bound, _) = g.add_node_or_get(GraphNode::new(
+            "es:rel:/api/ping",
+            "/api/ping",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: Some(EndpointVerb::Get),
+                target: "/api/ping".into(),
+                target_kind: TargetRefKind::RelativeRoute,
+                line: 20,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ext_bound, Some(f_fe), Some(p_fe), 1);
+        g.add_edge(
+            caller,
+            ext_bound,
+            RelationshipKind::ServiceCall,
+            EdgeData::ServiceCall(ServiceCallEdgeProps {
+                http_method: Some("GET".into()),
+                url: Some("/api/ping".into()),
+                line: Some(20),
+                ..Default::default()
+            }),
+        );
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", "test.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        LateBindingPass.run(&mut ctx);
+
+        assert!(!g.is_alive(ext_root), "unbound '/' ExternalService must be tombstoned");
+        assert!(
+            !g.is_alive(ext_spa_unmatched),
+            "unbound SPA relative '/dashboard' ExternalService must be tombstoned"
+        );
+        assert!(
+            !g.is_alive(ext_bound),
+            "bound relative '/api/ping' placeholder ExternalService must be tombstoned"
+        );
+        assert!(
+            g.out_edges(caller)
+                .any(|e| e.kind == RelationshipKind::CallsEndpoint && e.to == ep_ping),
+            "bound relative '/api/ping' must emit CALLS_ENDPOINT to internal Endpoint"
         );
     }
 }

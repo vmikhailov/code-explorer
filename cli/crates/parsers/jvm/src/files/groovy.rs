@@ -32,6 +32,16 @@ impl FileParser for GroovyParser {
         &[]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["groovy", "gradle", "gvy"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
         let lower = fname.to_ascii_lowercase();

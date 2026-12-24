@@ -18,10 +18,25 @@ pub struct ParserRegistry {
     file_parsers: Vec<Arc<dyn FileParser>>,
     by_id: FxHashMap<ParserId, usize>,
     by_extension: FxHashMap<String, usize>,
+    by_ext_indices: FxHashMap<String, Vec<usize>>,
     by_filename: FxHashMap<String, usize>,
+    by_filename_indices: FxHashMap<String, Vec<usize>>,
     shared_ids: Vec<ParserId>,
+    shared_indices: Vec<usize>,
+    shared_path_matcher_indices: Vec<usize>,
+    is_shared_flags: Vec<bool>,
+    has_path_matcher_flags: Vec<bool>,
+    path_matcher_indices: Vec<usize>,
+    non_shared_path_matcher_indices: Vec<usize>,
     project_parsers: Vec<Arc<dyn ProjectParser>>,
     project_by_id: FxHashMap<ParserId, usize>,
+    manifest_by_exact: FxHashMap<String, usize>,
+    manifest_by_ext: FxHashMap<String, usize>,
+    manifest_wildcards: Vec<(usize, &'static str)>,
+    config_by_exact: FxHashMap<String, usize>,
+    config_by_ext: FxHashMap<String, usize>,
+    config_wildcards: Vec<(usize, &'static str)>,
+    config_predicate_indices: Vec<usize>,
 }
 
 impl ParserRegistry {
@@ -56,13 +71,28 @@ impl ParserRegistry {
         self.by_id.insert(id, idx);
         for &ext in parser.extensions() {
             let clean = ext.trim_start_matches('.').to_ascii_lowercase();
-            self.by_extension.insert(clean, idx);
+            self.by_extension.insert(clean.clone(), idx);
+            self.by_ext_indices.entry(clean).or_default().push(idx);
         }
         for &fname in parser.filenames() {
-            self.by_filename.insert(fname.to_ascii_lowercase(), idx);
+            let low = fname.to_ascii_lowercase();
+            self.by_filename.insert(low.clone(), idx);
+            self.by_filename_indices.entry(low).or_default().push(idx);
         }
+        self.is_shared_flags.push(is_shared);
+        let has_matcher = parser.has_path_matcher() == Some(true);
+        self.has_path_matcher_flags.push(has_matcher);
         if is_shared {
             self.shared_ids.push(id);
+            self.shared_indices.push(idx);
+            if has_matcher {
+                self.shared_path_matcher_indices.push(idx);
+            }
+        } else if has_matcher {
+            self.non_shared_path_matcher_indices.push(idx);
+        }
+        if has_matcher {
+            self.path_matcher_indices.push(idx);
         }
         self.file_parsers.push(parser);
         self
@@ -73,6 +103,41 @@ impl ParserRegistry {
         let id = parser.id();
         let idx = self.project_parsers.len();
         self.project_by_id.insert(id, idx);
+        for &pat in parser.manifest_patterns() {
+            if !pat.contains('*') {
+                self.manifest_by_exact
+                    .entry(pat.to_ascii_lowercase())
+                    .or_insert(idx);
+            } else if let Some(ext_pat) = pat.strip_prefix("*.")
+                && !ext_pat.contains('*')
+            {
+                self.manifest_by_ext
+                    .entry(ext_pat.to_ascii_lowercase())
+                    .or_insert(idx);
+            } else {
+                self.manifest_wildcards.push((idx, pat));
+            }
+        }
+        let cfg_pats = parser.config_patterns();
+        if cfg_pats.is_empty() {
+            self.config_predicate_indices.push(idx);
+        } else {
+            for &pat in cfg_pats {
+                if !pat.contains('*') {
+                    self.config_by_exact
+                        .entry(pat.to_ascii_lowercase())
+                        .or_insert(idx);
+                } else if let Some(ext_pat) = pat.strip_prefix("*.")
+                    && !ext_pat.contains('*')
+                {
+                    self.config_by_ext
+                        .entry(ext_pat.to_ascii_lowercase())
+                        .or_insert(idx);
+                } else {
+                    self.config_wildcards.push((idx, pat));
+                }
+            }
+        }
         self.project_parsers.push(Arc::new(parser));
         self
     }
@@ -131,9 +196,26 @@ impl ParserRegistry {
     /// Returns `true` when any registered [`ProjectParser`] recognizes `file_name` as a platform
     /// configuration file (`ProjectParser::is_config_file`).
     pub fn is_known_config_file(&self, file_name: &str) -> bool {
-        self.project_parsers
-            .iter()
-            .any(|p| p.is_config_file(file_name))
+        with_lower_str(file_name, |fname_low| {
+            if self.config_by_exact.contains_key(fname_low) {
+                return true;
+            }
+            if let Some((_, ext_low)) = fname_low.rsplit_once('.')
+                && self.config_by_ext.contains_key(ext_low)
+            {
+                return true;
+            }
+            if self
+                .config_wildcards
+                .iter()
+                .any(|&(_, pat)| match_manifest_pattern(file_name, pat))
+            {
+                return true;
+            }
+            self.config_predicate_indices
+                .iter()
+                .any(|&idx| self.project_parsers[idx].is_config_file(file_name))
+        })
     }
 
     /// Returns `true` when `rel_path` should be skipped either by the universal stub/mock/scratch
@@ -151,14 +233,20 @@ impl ParserRegistry {
     /// Matches a manifest file path against registered [`ProjectParser::manifest_patterns`].
     pub fn match_manifest_parser(&self, rel_path: &str) -> Option<&Arc<dyn ProjectParser>> {
         let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
-        for pp in &self.project_parsers {
-            for &pat in pp.manifest_patterns() {
-                if match_manifest_pattern(fname, pat) {
-                    return Some(pp);
+        with_lower_str(fname, |fname_low| {
+            let mut best: Option<usize> = self.manifest_by_exact.get(fname_low).copied();
+            if let Some((_, ext_low)) = fname_low.rsplit_once('.')
+                && let Some(&idx) = self.manifest_by_ext.get(ext_low)
+            {
+                best = Some(best.map_or(idx, |b| b.min(idx)));
+            }
+            for &(idx, pat) in &self.manifest_wildcards {
+                if best.is_none_or(|b| idx < b) && match_manifest_pattern(fname, pat) {
+                    best = Some(idx);
                 }
             }
-        }
-        None
+            best.map(|idx| &self.project_parsers[idx])
+        })
     }
 
     /// Returns `true` when `rel_path` is a dual manifest+source file (`ProjectParser::manifest_is_also_source`).
@@ -170,8 +258,10 @@ impl ParserRegistry {
 
     /// Looks up a [`FileParser`] by file extension (case-insensitive, with or without leading `.`).
     pub fn get_by_extension(&self, ext: &str) -> Option<&Arc<dyn FileParser>> {
-        let clean = ext.trim_start_matches('.').to_ascii_lowercase();
-        self.by_extension.get(&clean).map(|&i| &self.file_parsers[i])
+        let trimmed = ext.trim_start_matches('.');
+        with_lower_str(trimmed, |clean| {
+            self.by_extension.get(clean).map(|&i| &self.file_parsers[i])
+        })
     }
 
     /// Returns the registered [`FileParser`] for `rel_path` in O(1) when that parser uses
@@ -187,17 +277,19 @@ impl ParserRegistry {
     /// Global lookup by filename -> path matcher -> extension.
     pub fn get_for_path(&self, rel_path: &str) -> Option<&Arc<dyn FileParser>> {
         let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
-        let fname_low = fname.to_ascii_lowercase();
-        if let Some(&idx) = self.by_filename.get(&fname_low) {
-            return Some(&self.file_parsers[idx]);
-        }
-        for p in &self.file_parsers {
-            if p.matches_path(rel_path) {
-                return Some(p);
+        with_lower_str(fname, |fname_low| {
+            if let Some(&idx) = self.by_filename.get(fname_low) {
+                return Some(&self.file_parsers[idx]);
             }
-        }
-        let (_, ext) = fname.rsplit_once('.')?;
-        self.get_by_extension(ext)
+            let ext_low = fname_low.rsplit_once('.').map(|(_, e)| e);
+            for &idx in &self.path_matcher_indices {
+                let p = &self.file_parsers[idx];
+                if path_matcher_ext_matches(p.as_ref(), ext_low) && p.matches_path(rel_path) {
+                    return Some(p);
+                }
+            }
+            ext_low.and_then(|e| self.by_extension.get(e).map(|&i| &self.file_parsers[i]))
+        })
     }
 
     /// 3-tier [`FileParser`] dispatch (§3.5 of `docs/architecture/parser-architecture.md`):
@@ -213,63 +305,97 @@ impl ParserRegistry {
         rel_path: &str,
         owner_project: Option<&dyn ProjectParser>,
     ) -> Option<&Arc<dyn FileParser>> {
-        if let Some(proj) = owner_project {
-            for &pid in proj.preferred_parsers() {
-                if let Some(p) = self.get_file_parser(pid)
-                    && parser_matches_specific(p.as_ref(), rel_path)
-                {
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        with_lower_str(fname, |fname_low| {
+            let ext_low = fname_low.rsplit_once('.').map(|(_, e)| e);
+            let fn_matches = self.by_filename_indices.get(fname_low);
+
+            if let Some(proj) = owner_project {
+                for &pid in proj.preferred_parsers() {
+                    if let Some(&idx) = self.by_id.get(&pid) {
+                        if fn_matches.is_some_and(|v| v.contains(&idx)) {
+                            return Some(&self.file_parsers[idx]);
+                        }
+                        let p = &self.file_parsers[idx];
+                        if self.has_path_matcher_flags[idx]
+                            && path_matcher_ext_matches(p.as_ref(), ext_low)
+                            && p.matches_path(rel_path)
+                        {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+            if let Some(v) = fn_matches {
+                for &idx in v {
+                    if self.is_shared_flags[idx] {
+                        return Some(&self.file_parsers[idx]);
+                    }
+                }
+            }
+            for &idx in &self.shared_path_matcher_indices {
+                let p = &self.file_parsers[idx];
+                if path_matcher_ext_matches(p.as_ref(), ext_low) && p.matches_path(rel_path) {
                     return Some(p);
                 }
             }
-        }
-        for &pid in &self.shared_ids {
-            if let Some(p) = self.get_file_parser(pid)
-                && parser_matches_specific(p.as_ref(), rel_path)
+
+            if let Some(ext) = ext_low
+                && let Some(ext_matches) = self.by_ext_indices.get(ext)
             {
-                return Some(p);
+                if let Some(proj) = owner_project {
+                    for &pid in proj.preferred_parsers() {
+                        if let Some(&idx) = self.by_id.get(&pid)
+                            && ext_matches.contains(&idx)
+                        {
+                            return Some(&self.file_parsers[idx]);
+                        }
+                    }
+                }
+                for &idx in ext_matches {
+                    if self.is_shared_flags[idx] {
+                        return Some(&self.file_parsers[idx]);
+                    }
+                }
             }
-        }
-        if let Some(proj) = owner_project {
-            for &pid in proj.preferred_parsers() {
-                if let Some(p) = self.get_file_parser(pid)
-                    && parser_matches_extension(p.as_ref(), rel_path)
-                {
+
+            if let Some(&idx) = self.by_filename.get(fname_low) {
+                return Some(&self.file_parsers[idx]);
+            }
+            for &idx in &self.non_shared_path_matcher_indices {
+                let p = &self.file_parsers[idx];
+                if path_matcher_ext_matches(p.as_ref(), ext_low) && p.matches_path(rel_path) {
                     return Some(p);
                 }
             }
-        }
-        for &pid in &self.shared_ids {
-            if let Some(p) = self.get_file_parser(pid)
-                && parser_matches_extension(p.as_ref(), rel_path)
-            {
-                return Some(p);
-            }
-        }
-        self.get_for_path(rel_path)
+            ext_low.and_then(|e| self.by_extension.get(e).map(|&i| &self.file_parsers[i]))
+        })
     }
 }
 
-fn parser_matches_specific(parser: &dyn FileParser, rel_path: &str) -> bool {
-    let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
-    if parser
-        .filenames()
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(fname))
-    {
-        return true;
-    }
-    parser.matches_path(rel_path)
+#[inline]
+fn path_matcher_ext_matches(parser: &dyn FileParser, ext_low: Option<&str>) -> bool {
+    let hints = parser.path_matcher_extensions();
+    hints.is_empty()
+        || ext_low.is_some_and(|e| hints.iter().any(|h| h.eq_ignore_ascii_case(e)))
 }
 
-fn parser_matches_extension(parser: &dyn FileParser, rel_path: &str) -> bool {
-    let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
-    if let Some((_, ext)) = fname.rsplit_once('.') {
-        return parser
-            .extensions()
-            .iter()
-            .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext));
+#[inline]
+fn with_lower_str<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return f(s);
     }
-    false
+    if s.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &src) in buf.iter_mut().zip(s.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(low) = std::str::from_utf8(&buf[..s.len()]) {
+            return f(low);
+        }
+    }
+    let owned = s.to_ascii_lowercase();
+    f(&owned)
 }
 
 /// Case-insensitive filename pattern matcher supporting exact names, `*.ext`, and `prefix*.ext`.
@@ -323,6 +449,9 @@ mod tests {
         }
         fn extensions(&self) -> &'static [&'static str] {
             &[]
+        }
+        fn has_path_matcher(&self) -> Option<bool> {
+            Some(true)
         }
         fn matches_path(&self, rel_path: &str) -> bool {
             rel_path.contains(".github/workflows/") && rel_path.ends_with(".yml")
@@ -414,5 +543,139 @@ mod tests {
         assert!(!reg.is_callable_language(ParserId("specialized_path")));
         assert!(reg.is_callable_language(ParserId("code_lang")));
         assert!(!reg.is_callable_language(ParserId("missing")));
+    }
+
+    #[test]
+    fn incremental_o1_manifest_config_and_path_hints_work_without_freeze() {
+        struct HintPathParser(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl FileParser for HintPathParser {
+            fn id(&self) -> ParserId {
+                ParserId("hint_path")
+            }
+            fn extensions(&self) -> &'static [&'static str] {
+                &[]
+            }
+            fn has_path_matcher(&self) -> Option<bool> {
+                Some(true)
+            }
+            fn path_matcher_extensions(&self) -> &'static [&'static str] {
+                &["yml"]
+            }
+            fn matches_path(&self, rel_path: &str) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                rel_path.ends_with(".special.yml")
+            }
+            fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+                let mut a = UastArena::with_capacity(2);
+                let r = a.alloc(
+                    TextSpan::EMPTY,
+                    NodePayload::Document {
+                        children: NodeRange::EMPTY,
+                    },
+                );
+                Ok((a, r))
+            }
+        }
+
+        struct PureExtParser(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl FileParser for PureExtParser {
+            fn id(&self) -> ParserId {
+                ParserId("pure_ext")
+            }
+            fn extensions(&self) -> &'static [&'static str] {
+                &["abc"]
+            }
+            fn has_path_matcher(&self) -> Option<bool> {
+                Some(false)
+            }
+            fn matches_path(&self, _rel_path: &str) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
+            fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+                let mut a = UastArena::with_capacity(2);
+                let r = a.alloc(
+                    TextSpan::EMPTY,
+                    NodePayload::Document {
+                        children: NodeRange::EMPTY,
+                    },
+                );
+                Ok((a, r))
+            }
+        }
+
+        struct StubProjectParser;
+        impl ProjectParser for StubProjectParser {
+            fn id(&self) -> ParserId {
+                ParserId("stub.proj")
+            }
+            fn ecosystem(&self) -> &'static str {
+                "stub"
+            }
+            fn manifest_patterns(&self) -> &'static [&'static str] {
+                &["Stub.manifest", "*.wproj", "rules*.txt"]
+            }
+            fn config_patterns(&self) -> &'static [&'static str] {
+                &["stub.cfg", "*.wcfg", "env*.ini"]
+            }
+            fn preferred_parsers(&self) -> &'static [ParserId] {
+                &[ParserId("pure_ext")]
+            }
+            fn parse_manifest_to_uast(
+                &self,
+                _ctx: &ParseContext<'_>,
+            ) -> ParseResult<(UastArena, NodeId)> {
+                let mut a = UastArena::with_capacity(2);
+                let r = a.alloc(
+                    TextSpan::EMPTY,
+                    NodePayload::Document {
+                        children: NodeRange::EMPTY,
+                    },
+                );
+                Ok((a, r))
+            }
+        }
+
+        let hint_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pure_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reg = ParserRegistry::new();
+        reg.register_shared_file_parser(StubExtParser);
+        reg.register_shared_file_parser(HintPathParser(hint_calls.clone()));
+        reg.register_file_parser(PureExtParser(pure_calls.clone()));
+        reg.register_project_parser(StubProjectParser);
+
+        let proj = reg.get_project_parser(ParserId("stub.proj")).unwrap().as_ref();
+        assert_eq!(
+            reg.resolve_file_parser("src/main.abc", Some(proj)).unwrap().id(),
+            ParserId("pure_ext")
+        );
+        assert_eq!(pure_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // Extension hint skips `HintPathParser::matches_path` for `.abc` files.
+        assert_eq!(hint_calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        assert_eq!(
+            reg.resolve_file_parser("deploy/app.special.yml", Some(proj)).unwrap().id(),
+            ParserId("hint_path")
+        );
+        assert_eq!(hint_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        assert_eq!(
+            reg.match_manifest_parser("sub/STUB.MANIFEST").unwrap().id(),
+            ParserId("stub.proj")
+        );
+        assert_eq!(
+            reg.match_manifest_parser("sub/app.WPROJ").unwrap().id(),
+            ParserId("stub.proj")
+        );
+        assert_eq!(
+            reg.match_manifest_parser("sub/rules-dev.txt").unwrap().id(),
+            ParserId("stub.proj")
+        );
+        assert!(reg.match_manifest_parser("sub/other.txt").is_none());
+
+        assert!(reg.is_known_config_file("STUB.CFG"));
+        assert!(reg.is_known_config_file("app.WCFG"));
+        assert!(reg.is_known_config_file("env.dev.ini"));
+        assert!(!reg.is_known_config_file("other.ini"));
     }
 }

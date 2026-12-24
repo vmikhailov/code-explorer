@@ -84,6 +84,7 @@ pub enum NodeKind {
     ContractDeclaration = 59,
     Telemetry = 60,
     Cluster = 61,
+    Capability = 62,
 }
 
 /// Concrete node kinds expanded from abstract `NodeKind::Workload`.
@@ -169,6 +170,7 @@ impl NodeKind {
         NodeKind::ContractDeclaration,
         NodeKind::Telemetry,
         NodeKind::Cluster,
+        NodeKind::Capability,
     ];
 
     /// Integer ID stored in `nodes.kind` in `graph.db` v7.
@@ -242,6 +244,7 @@ impl NodeKind {
             59 => Some(Self::ContractDeclaration),
             60 => Some(Self::Telemetry),
             61 => Some(Self::Cluster),
+            62 => Some(Self::Capability),
             _ => None,
         }
     }
@@ -311,6 +314,7 @@ impl NodeKind {
             Self::ContractDeclaration => "ContractDeclaration",
             Self::Telemetry => "Telemetry",
             Self::Cluster => "Cluster",
+            Self::Capability => "Capability",
         }
     }
 
@@ -392,6 +396,7 @@ impl NodeKind {
             }
             b"telemetry" | b"observability" | b"span" | b"telemetry_span" => Some(Self::Telemetry),
             b"cluster" | b"service_cluster" | b"subcluster" => Some(Self::Cluster),
+            b"capability" => Some(Self::Capability),
             _ => None,
         }
     }
@@ -468,6 +473,7 @@ impl NodeKind {
             Self::ContractDeclaration => &[Self::ContractDeclaration],
             Self::Telemetry => &[Self::Telemetry],
             Self::Cluster => &[Self::Cluster],
+            Self::Capability => &[Self::Capability],
         }
     }
 
@@ -487,6 +493,7 @@ impl NodeKind {
                 | Self::Counter
                 | Self::ApiInUse
                 | Self::CloudService
+                | Self::Capability
         )
     }
 

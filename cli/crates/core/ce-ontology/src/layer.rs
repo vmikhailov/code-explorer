@@ -162,8 +162,8 @@ impl OntologyLayer {
 }
 
 impl NodeKind {
-    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=61`).
-    pub const SLOT_COUNT: usize = 62;
+    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=62`).
+    pub const SLOT_COUNT: usize = 63;
 
     /// Returns the dense array slot index (`self as usize`, always `< Self::SLOT_COUNT`).
     #[inline]
@@ -229,7 +229,8 @@ impl NodeKind {
             | Self::Document
             | Self::Counter
             | Self::ContractDeclaration
-            | Self::Telemetry => OntologyLayer::L4,
+            | Self::Telemetry
+            | Self::Capability => OntologyLayer::L4,
 
             Self::LogicalStructure
             | Self::Cluster

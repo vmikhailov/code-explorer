@@ -38,6 +38,29 @@ fn is_test_or_example_path(path: &str) -> bool {
     ce_semantics::is_generic_test_dir(path) || ce_semantics::is_docs_or_example_dir(path)
 }
 
+fn is_non_runtime_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
+    let pnode = graph.node(pidx);
+    let ppath = pnode.path.as_deref().unwrap_or("");
+    let pname_low = pnode.name.to_ascii_lowercase();
+    if ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low) {
+        return true;
+    }
+    matches!(
+        graph.data(pidx),
+        NodeData::Project(pp)
+            if pp.is_test
+                || matches!(
+                    ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                    Some(
+                        ce_ontology::domain_enums::ProjectRole::Docs
+                            | ce_ontology::domain_enums::ProjectRole::Infra
+                            | ce_ontology::domain_enums::ProjectRole::Script
+                            | ce_ontology::domain_enums::ProjectRole::TestSuite
+                    )
+                )
+    )
+}
+
 fn is_test_cache_source(ctx: &PassContext<'_>, src: NodeIdx) -> bool {
     if matches!(ctx.graph.data(src), NodeData::Function(fp) if fp.is_test) {
         return true;
@@ -58,7 +81,7 @@ fn is_test_cache_source(ctx: &PassContext<'_>, src: NodeIdx) -> bool {
         }
     }
     if let Some(pidx) = ctx.graph.owner_project(src)
-        && matches!(ctx.graph.data(pidx), NodeData::Project(pp) if pp.is_test)
+        && is_non_runtime_project(ctx.graph, pidx)
     {
         return true;
     }
@@ -95,11 +118,7 @@ fn prune_non_prod_caches(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
             }
             continue;
         }
-        if !has_any_ref
-            && let Some(fp) = ctx.graph.node(cidx).file_path.as_deref()
-            && is_test_or_example_path(fp)
-            && ctx.graph.tombstone_node(cidx)
-        {
+        if !has_any_ref && is_test_cache_source(ctx, cidx) && ctx.graph.tombstone_node(cidx) {
             stats.nodes_pruned += 1;
         }
     }
@@ -151,13 +170,26 @@ impl GraphPass for CachesPass {
 
         let mut projs_with_cache_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut projs_producing_cache_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut projs_with_runtime_dep: FxHashSet<NodeIdx> = FxHashSet::default();
         for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
-            if matches!(ctx.graph.data(pidx), NodeData::Project(pp) if pp.is_test) {
+            if is_non_runtime_project(ctx.graph, pidx) {
                 continue;
             }
+            let is_runtime_caller = matches!(
+                ctx.graph.data(pidx),
+                NodeData::Project(pp)
+                    if ce_ontology::domain_enums::ProjectRole::from_label(&pp.role)
+                        .is_some_and(|r| r.is_runtime_workload())
+            );
             let mut has_ext_cache_dep = false;
             let mut produces_cache_pkg = false;
             for e in ctx.graph.out_edges(pidx) {
+                if is_runtime_caller
+                    && e.kind == RelationshipKind::DependsOn
+                    && ctx.graph.node(e.to).kind() == NodeKind::Project
+                {
+                    projs_with_runtime_dep.insert(e.to);
+                }
                 if ctx.graph.node(e.to).kind() == NodeKind::Package
                     && is_cache_dependency_package(&ctx.graph.node(e.to).name)
                 {
@@ -170,7 +202,14 @@ impl GraphPass for CachesPass {
             }
             let is_lib_proj = matches!(
                 ctx.graph.data(pidx),
-                NodeData::Project(pp) if pp.role.eq_ignore_ascii_case("Library")
+                NodeData::Project(pp)
+                    if matches!(
+                        ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                        Some(
+                            ce_ontology::domain_enums::ProjectRole::Library
+                                | ce_ontology::domain_enums::ProjectRole::SharedLibrary
+                        )
+                    )
             );
             if produces_cache_pkg && is_lib_proj {
                 projs_producing_cache_pkg.insert(pidx);
@@ -178,6 +217,23 @@ impl GraphPass for CachesPass {
                 projs_with_cache_pkg.insert(pidx);
             } else if produces_cache_pkg {
                 projs_producing_cache_pkg.insert(pidx);
+            }
+        }
+        let mut isolated_lib_projs: FxHashSet<NodeIdx> = FxHashSet::default();
+        for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+            if matches!(
+                ctx.graph.data(pidx),
+                NodeData::Project(pp)
+                    if matches!(
+                        ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                        Some(
+                            ce_ontology::domain_enums::ProjectRole::Library
+                                | ce_ontology::domain_enums::ProjectRole::SharedLibrary
+                        )
+                    )
+            ) && !projs_with_runtime_dep.contains(&pidx)
+            {
+                isolated_lib_projs.insert(pidx);
             }
         }
 
@@ -195,7 +251,9 @@ impl GraphPass for CachesPass {
                 if ctx
                     .graph
                     .owner_project(r.source)
-                    .is_some_and(|p| projs_producing_cache_pkg.contains(&p))
+                    .is_some_and(|p| {
+                        projs_producing_cache_pkg.contains(&p) || isolated_lib_projs.contains(&p)
+                    })
                 {
                     return None;
                 }
@@ -252,7 +310,9 @@ impl GraphPass for CachesPass {
                 || ctx
                     .graph
                     .owner_project(fidx)
-                    .is_some_and(|p| projs_producing_cache_pkg.contains(&p))
+                    .is_some_and(|p| {
+                        projs_producing_cache_pkg.contains(&p) || isolated_lib_projs.contains(&p)
+                    })
             {
                 continue;
             }
@@ -341,5 +401,60 @@ impl GraphPass for CachesPass {
         }
 
         stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::scratch::AnalysisScratch;
+    use crate::graph::WorkGraph;
+    use crate::options::IndexOptions;
+    use crate::semantics::SemanticsRegistry;
+    use ce_ontology::{FunctionKind, FunctionProps, ProjectProps};
+    use ce_parser_sdk::ParserRegistry;
+
+    #[test]
+    fn suppresses_caches_in_isolated_library_and_docs_projects() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        for (tag, role) in [("lib", "Library"), ("docs", "Docs")] {
+            let (proj, _) = g.add_node_or_get(GraphNode::new(
+                format!("proj:{tag}"),
+                format!("proj_{tag}"),
+                NodeData::Project(ProjectProps {
+                    role: role.to_owned(),
+                    ..Default::default()
+                }),
+            ));
+            let (fidx, _) = g.add_node_or_get(GraphNode::new(
+                format!("fn:{tag}"),
+                "lookup",
+                NodeData::Function(FunctionProps {
+                    kind: FunctionKind::Function,
+                    attributes: vec!["Cacheable(\"items\")".to_owned()],
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(fidx, None, Some(proj), 0);
+        }
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let opts = IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &opts,
+        };
+        CachesPass.run(&mut ctx);
+
+        assert!(
+            g.collect_kind(NodeKind::Cache).is_empty(),
+            "isolated Library and Docs projects must NOT emit Cache nodes"
+        );
     }
 }

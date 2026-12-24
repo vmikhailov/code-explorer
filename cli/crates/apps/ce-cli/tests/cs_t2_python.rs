@@ -525,7 +525,7 @@ def fetch_data():
     r2 = requests.post(url='https://httpbin.org/post', json={'key': 'val'})
 
     with requests.Session() as session:
-        r3 = session.get('https://api.example.com/items')
+        r3 = session.get('https://api.acme-svc.io/items')
 
     # Dict get should NOT be classified as external service
     headers = {'Authorization': 'Bearer xxx'}
@@ -541,7 +541,7 @@ def fetch_data():
     assert_eq!(exts.len(), 3, "expected exactly 3 ExternalService nodes (not headers.get), got: {exts:?}");
     assert!(exts.iter().any(|(n, t)| n.contains("api.github.com") && t.contains("/users")), "exts={exts:?}");
     assert!(exts.iter().any(|(n, t)| n.contains("httpbin.org") && t.contains("/post")), "exts={exts:?}");
-    assert!(exts.iter().any(|(n, t)| n.contains("api.example.com") && t.contains("/items")), "exts={exts:?}");
+    assert!(exts.iter().any(|(n, t)| n.contains("api.acme-svc.io") && t.contains("/items")), "exts={exts:?}");
 }
 
 #[test]

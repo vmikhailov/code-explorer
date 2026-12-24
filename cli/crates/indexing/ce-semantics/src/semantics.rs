@@ -235,7 +235,7 @@ pub struct HttpRouteRule {
     pub route_arg_index: usize,
 }
 
-/// Declarative rule matching an external runtime/library capability call (`ApiInUse` + `CALLS`).
+/// Declarative rule matching an external runtime/library capability call (`ApiInUse` or `Capability` + `CALLS`).
 #[derive(Debug, Clone)]
 pub struct ApiCapabilityRule {
     pub methods: &'static [&'static str],
@@ -245,6 +245,8 @@ pub struct ApiCapabilityRule {
     pub require_empty_args: bool,
     pub qualify_with_receiver: bool,
     pub capability: &'static str,
+    /// When `true`, emit internal `NodeKind::Capability` rather than `NodeKind::ApiInUse`.
+    pub is_internal_capability: bool,
 }
 
 /// Declarative semantic extension definition (1-to-1 with C# `DeclarativeSemanticExtension`).
@@ -891,9 +893,14 @@ fn apply_api_capability_rules(
         } else {
             call.method.to_owned()
         };
-        let api_id = format!("api:{}:{api_name}", pf.language);
+        let (kind, prefix) = if rule.is_internal_capability {
+            (NodeKind::Capability, "cap")
+        } else {
+            (NodeKind::ApiInUse, "api")
+        };
+        let api_id = format!("{prefix}:{}:{api_name}", pf.language);
         pf.add_node(
-            ExtractedNode::new(&api_id, NodeKind::ApiInUse, &api_name)
+            ExtractedNode::new(&api_id, kind, &api_name)
                 .with_prop("target", api_name.as_str())
                 .with_prop("protocol", rule.capability),
         );
@@ -1862,7 +1869,10 @@ fn apply_outbound_http_rules(
     pf: &mut ParsedFile,
     positive_type_match: bool,
 ) {
-    if ctx.is_test {
+    if ctx.is_test
+        || crate::lexicon::is_generic_test_dir(ctx.file_path)
+        || crate::lexicon::is_docs_or_example_dir(ctx.file_path)
+    {
         return;
     }
     if ext.id == "axios"
@@ -2013,23 +2023,24 @@ fn apply_outbound_http_rules(
                 call.line,
             )
             .is_some(),
+            OutboundTarget::Ignored => false,
         };
         let _ = emitted;
     }
 }
 
 /// Returns `true` when `service_label` is an opaque SaaS/Cloud/LLM SDK identifier
-/// (`stripe:api`, `aws:lambda`, `gcp:kms`, `llm:openai`) whose call arguments are domain
-/// payloads rather than HTTP URLs, excluding generic HTTP/RPC proxy wrappers.
+/// (`stripe:api`, `aws:lambda`, `gcp:kms`, `llm:openai`, `stripe`, etc.) whose call arguments
+/// are domain payloads rather than HTTP URLs, excluding generic HTTP/RPC proxy wrappers.
 fn is_static_sdk_service_label(label: &str) -> bool {
-    let Some((scheme, _)) = crate::uri::parse_opaque_uri(label) else {
-        return false;
-    };
-    let lower = scheme.to_ascii_lowercase();
-    !crate::lexicon::ast_http()
-        .declarative_sdk_schemes
-        .contains(lower.as_str())
-        && !matches!(lower.as_str(), "yarp" | "ocelot" | "wcf" | "dapr")
+    if let Some((scheme, _)) = crate::uri::parse_opaque_uri(label) {
+        let lower = scheme.to_ascii_lowercase();
+        return !crate::lexicon::ast_http()
+            .declarative_sdk_schemes
+            .contains(lower.as_str())
+            && !matches!(lower.as_str(), "yarp" | "ocelot" | "wcf" | "dapr");
+    }
+    crate::lexicon::is_static_sdk_service_label_lex(label)
 }
 
 fn extract_url_from_new_url_ctor(raw: &str) -> Option<String> {
@@ -2113,6 +2124,12 @@ fn apply_http_route_rules(
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
 ) {
+    if ctx.is_test
+        || crate::lexicon::is_generic_test_dir(ctx.file_path)
+        || crate::lexicon::is_docs_or_example_dir(ctx.file_path)
+    {
+        return;
+    }
     for rule in ext.http_route_rules {
         if !rule.methods.iter().any(|m| m.eq_ignore_ascii_case(call.method)) {
             continue;
@@ -2128,9 +2145,12 @@ fn apply_http_route_rules(
             .get(rule.route_arg_index)
             .and_then(|a| a.string_value.as_deref())
             .filter(|s| {
-                (s.starts_with('/') || s.starts_with('*'))
-                    && !s.contains("http://")
-                    && !s.contains("https://")
+                let t = s.trim();
+                (t.starts_with('/') || t.starts_with('*'))
+                    && !t.starts_with('-')
+                    && !t.contains("http://")
+                    && !t.contains("https://")
+                    && !crate::lexicon::is_mime_type_route(t)
             })
         else {
             continue;
@@ -2288,6 +2308,7 @@ enum OutboundTarget {
         target: String,
         kind: ce_ontology::TargetRefKind,
     },
+    Ignored,
 }
 
 fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
@@ -2297,6 +2318,12 @@ fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
         && !parsed.host.contains('+')
         && !parsed.host.contains('$')
     {
+        if (crate::lexicon::is_non_service_domain(parsed.host)
+            || crate::lexicon::is_meta_url_host(parsed.host))
+            && !crate::lexicon::is_loopback_host(parsed.host)
+        {
+            return OutboundTarget::Ignored;
+        }
         let host = match parsed.port {
             Some(port) => format!("{}:{port}", parsed.host),
             None => parsed.host.to_owned(),
@@ -2955,7 +2982,11 @@ fn process_fluent_http_builder_chain(
         "url",
     ];
     const WEBCLIENT_PKGS: &[&str] = &["*webflux*", "*webclient*", "*restclient*", "axios"];
-    if !TERMINAL_VERBS.contains(&meth_lower) {
+    if ctx.is_test
+        || crate::lexicon::is_generic_test_dir(ctx.file_path)
+        || crate::lexicon::is_docs_or_example_dir(ctx.file_path)
+        || !TERMINAL_VERBS.contains(&meth_lower)
+    {
         return;
     }
     let hop_url = if matches!(meth_lower, "uri" | "url") {
@@ -3012,6 +3043,7 @@ fn process_fluent_http_builder_chain(
                 call.line,
             );
         }
+        OutboundTarget::Ignored => {}
     }
 }
 
@@ -3259,8 +3291,8 @@ mod tests {
             method: "get",
             full_callee: "axios.get",
             args: vec![CallArg {
-                raw: "'https://api.example.com/v1/orders'",
-                string_value: Some("https://api.example.com/v1/orders".to_owned()),
+                raw: "'https://api.acme-api.io/v1/orders'",
+                string_value: Some("https://api.acme-api.io/v1/orders".to_owned()),
                 is_numeric: false,
             }],
             line: 12,
@@ -3295,6 +3327,96 @@ mod tests {
         apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod, false);
         assert_eq!(pf_prod.nodes.len(), 1);
         assert_eq!(pf_prod.nodes[0].kind, NodeKind::ExternalService);
+        assert_eq!(pf_prod.nodes[0].name, "api.acme-api.io");
+
+        // Non-service placeholder / meta / code-host domains must be filtered.
+        for non_svc_url in [
+            "https://github.com/org/repo",
+            "https://schema.org/Person",
+            "https://example.com/v1/orders",
+        ] {
+            let call_non_svc = CallSite {
+                receiver: "axios",
+                method: "get",
+                full_callee: "axios.get",
+                args: vec![CallArg {
+                    raw: non_svc_url,
+                    string_value: Some(non_svc_url.to_owned()),
+                    is_numeric: false,
+                }],
+                line: 14,
+                col: 1,
+                enclosing_id: "fn:1".to_owned(),
+            };
+            let mut pf_non_svc = ParsedFile::new("src/client.ts", "typescript");
+            apply_outbound_http_rules(&ext, &call_non_svc, "axios", &prod_ctx, &mut pf_non_svc, false);
+            assert!(
+                pf_non_svc.nodes.is_empty(),
+                "non-service domain {non_svc_url} must not emit ExternalService"
+            );
+        }
+
+        // Static SaaS SDK label without colon (`stripe`) emits ExternalService even on payload args.
+        let stripe_ext = DeclarativeExtension {
+            id: "stripe",
+            name: "Stripe",
+            supported_patterns: &["stripe"],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["create"],
+                receiver_hints: &["stripe"],
+                url_arg_index: 0,
+                service_label: "stripe",
+            }],
+            ..DeclarativeExtension::EMPTY
+        };
+        let call_stripe = CallSite {
+            receiver: "stripe.charges",
+            method: "create",
+            full_callee: "stripe.charges.create",
+            args: vec![CallArg {
+                raw: "{ amount: 2000 }",
+                string_value: None,
+                is_numeric: false,
+            }],
+            line: 20,
+            col: 1,
+            enclosing_id: "fn:1".to_owned(),
+        };
+        let mut pf_stripe = ParsedFile::new("src/pay.ts", "typescript");
+        apply_outbound_http_rules(&stripe_ext, &call_stripe, "stripe.charges", &prod_ctx, &mut pf_stripe, false);
+        assert_eq!(pf_stripe.nodes.len(), 1);
+        assert_eq!(pf_stripe.nodes[0].kind, NodeKind::ExternalService);
+        assert_eq!(pf_stripe.nodes[0].name, "stripe");
+
+        // Internal capability rule emits NodeKind::Capability, not ApiInUse.
+        let cap_ext = DeclarativeExtension {
+            id: "std-io",
+            name: "Std IO",
+            is_built_in: true,
+            api_capability_rules: &[ApiCapabilityRule {
+                methods: &["open"],
+                receiver_hints: &["File"],
+                require_receiver: true,
+                require_empty_args: false,
+                qualify_with_receiver: true,
+                capability: "fs:io",
+                is_internal_capability: true,
+            }],
+            ..DeclarativeExtension::EMPTY
+        };
+        let call_io = CallSite {
+            receiver: "File",
+            method: "open",
+            full_callee: "File::open",
+            args: vec![],
+            line: 30,
+            col: 1,
+            enclosing_id: "fn:1".to_owned(),
+        };
+        let mut pf_cap = ParsedFile::new("src/main.rs", "rust");
+        apply_api_capability_rules(&cap_ext, &call_io, &mut pf_cap);
+        assert_eq!(pf_cap.nodes.len(), 1);
+        assert_eq!(pf_cap.nodes[0].kind, NodeKind::Capability);
 
         // WHATWG `new URL('predict', url)` + Fetch `RequestInit { method: 'POST' }`
         let fetch_ext = DeclarativeExtension {

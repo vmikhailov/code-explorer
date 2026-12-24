@@ -1118,11 +1118,17 @@ fn collect_manifestless_git_repo_snapshots_from_snaps(
     out
 }
 
-fn has_version_suffix_segment(rel_dir: &str) -> bool {
+fn has_dotted_version_suffix_segment(rel_dir: &str) -> bool {
     let leaf = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
-    leaf.split(['-', '_'])
-        .skip(1)
-        .any(|seg| seg.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+    leaf.split(['-', '_']).skip(1).any(|seg| {
+        seg.bytes().next().is_some_and(|b| b.is_ascii_digit()) && seg.contains('.')
+    })
+}
+
+fn is_verified_vendor_or_build_dir(rel_dir: &str) -> bool {
+    rel_dir
+        .split('/')
+        .any(|seg| !seg.is_empty() && crate::options::is_default_ignored_dir(seg))
 }
 
 fn promote_manifestless_and_clean_vendor_subdirs(
@@ -1167,7 +1173,8 @@ fn promote_manifestless_and_clean_vendor_subdirs(
         return;
     }
 
-    let mut suppress_prefixes: Vec<String> = Vec::new();
+    let mut suppress_vendor_dirs: rustc_hash::FxHashSet<String> =
+        rustc_hash::FxHashSet::default();
     let mut new_snaps: Vec<ManifestSnapshot> = Vec::new();
 
     for (top, files) in &code_by_top {
@@ -1195,38 +1202,43 @@ fn promote_manifestless_and_clean_vendor_subdirs(
             .map(|s| s.rel_dir.clone())
             .collect();
 
+        let path_under_dir = |rp: &str, nd: &str| -> bool {
+            rp.as_bytes()
+                .get(..nd.len())
+                .is_some_and(|pref| pref.eq_ignore_ascii_case(nd.as_bytes()))
+                && rp.as_bytes().get(nd.len()) == Some(&b'/')
+        };
+        let is_vendor_nested = |nd: &str| -> bool {
+            let is_source_manifest = snapshots
+                .iter()
+                .any(|s| s.rel_dir == *nd && parsers.manifest_is_also_source(&s.rel_path));
+            if is_source_manifest {
+                return false;
+            }
+            let inner = nd.get(top.len() + 1..).unwrap_or("");
+            let nd_has_code = files.iter().any(|(rp, _)| path_under_dir(rp, nd));
+            is_verified_vendor_or_build_dir(nd)
+                || !nd_has_code
+                || has_dotted_version_suffix_segment(inner)
+        };
+        for nd in &nested_dirs {
+            if is_vendor_nested(nd) {
+                suppress_vendor_dirs.insert(nd.to_ascii_lowercase());
+            }
+        }
+
         let should_promote = if nested_dirs.is_empty() {
             true
         } else {
-            let path_under_dir = |rp: &str, nd: &str| -> bool {
-                rp.as_bytes()
-                    .get(..nd.len())
-                    .is_some_and(|pref| pref.eq_ignore_ascii_case(nd.as_bytes()))
-                    && rp.as_bytes().get(nd.len()) == Some(&b'/')
-            };
             let has_unowned_code = files
                 .iter()
                 .any(|(rp, _)| !nested_dirs.iter().any(|nd| path_under_dir(rp, nd)));
-            let all_nested_are_vendor_or_reqs = nested_dirs.iter().all(|nd| {
-                let is_source_manifest = snapshots
-                    .iter()
-                    .any(|s| s.rel_dir == *nd && parsers.manifest_is_also_source(&s.rel_path));
-                if is_source_manifest {
-                    return false;
-                }
-                let inner = nd.get(top.len() + 1..).unwrap_or("");
-                let inner_depth = inner.split('/').count();
-                let nd_has_code = files.iter().any(|(rp, _)| path_under_dir(rp, nd));
-                inner_depth >= 2 || !nd_has_code || has_version_suffix_segment(inner)
-            });
-            has_unowned_code && all_nested_are_vendor_or_reqs
+            let all_nested_are_vendor = nested_dirs.iter().all(|nd| is_vendor_nested(nd));
+            has_unowned_code && all_nested_are_vendor
         };
 
         if !should_promote {
             continue;
-        }
-        if !nested_dirs.is_empty() {
-            suppress_prefixes.push(top_prefix);
         }
 
         let mut lang_counts: FxHashMap<&'static str, usize> = FxHashMap::default();
@@ -1261,11 +1273,117 @@ fn promote_manifestless_and_clean_vendor_subdirs(
         }
     }
 
-    if !suppress_prefixes.is_empty() {
-        snapshots.retain(|s| {
-            let low = s.rel_dir.to_ascii_lowercase();
-            !suppress_prefixes.iter().any(|p| low.starts_with(p))
-        });
+    if !suppress_vendor_dirs.is_empty() {
+        snapshots.retain(|s| !suppress_vendor_dirs.contains(&s.rel_dir.to_ascii_lowercase()));
     }
     snapshots.extend(new_snaps);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_ontology::ArtifactRole;
+    use crate::snapshot::{ManifestKind, ParsedManifestData};
+
+    fn stub_snap(rel_path: &str, rel_dir: &str, name: &str) -> ManifestSnapshot {
+        ManifestSnapshot {
+            parser_id: "js.npm".to_owned(),
+            rel_path: rel_path.to_owned(),
+            rel_dir: rel_dir.to_owned(),
+            content_hash: String::new(),
+            declarations: vec![ParsedManifestData {
+                kind: ManifestKind::Project,
+                name: name.to_owned(),
+                package_name: None,
+                ecosystem: "js".to_owned(),
+                project_type: "npm".to_owned(),
+                role: NodeKind::Project,
+                is_test: false,
+                is_aggregator: false,
+                extends: None,
+                dependencies: Vec::new(),
+                project_refs: Vec::new(),
+                properties: Vec::new(),
+                excluded_paths: Vec::new(),
+            }],
+        }
+    }
+
+    fn stub_file(rel_path: &str, is_manifest: bool) -> DiscoveredFile {
+        let rel_dir = rel_path
+            .rsplit_once('/')
+            .map(|(d, _)| d.to_owned())
+            .unwrap_or_default();
+        let file_name = rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(rel_path)
+            .to_owned();
+        let extension = file_name.rsplit_once('.').map(|(_, e)| e.to_owned());
+        DiscoveredFile {
+            rel_path: rel_path.to_owned(),
+            rel_dir,
+            file_name,
+            extension,
+            size_bytes: 128,
+            mtime_utc: String::new(),
+            is_manifest,
+            is_oversized: false,
+            artifact_role: ArtifactRole::Source,
+            cached_hash: None,
+        }
+    }
+
+    struct DummyTsFileParser;
+    impl ce_parser_sdk::FileParser for DummyTsFileParser {
+        fn id(&self) -> ce_parser_sdk::ParserId {
+            ce_parser_sdk::ParserId("typescript")
+        }
+        fn extensions(&self) -> &'static [&'static str] {
+            &["ts", "js"]
+        }
+        fn parse_to_uast(
+            &self,
+            _ctx: &ParseContext<'_>,
+        ) -> ce_parser_sdk::ParseResult<(UastArena, ce_uast::NodeId)> {
+            let mut arena = UastArena::new();
+            let root = arena.alloc(TextSpan::default(), NodePayload::Document { children: NodeRange::EMPTY });
+            Ok((arena, root))
+        }
+    }
+
+    #[test]
+    fn promote_manifestless_preserves_nested_concrete_manifests_and_only_prunes_verified_vendor_dirs() {
+        let mut discovery = DiscoveryResult::default();
+        discovery.files = vec![
+            stub_file("backend/root_helper.ts", false),
+            stub_file("backend/services/billing/package.json", true),
+            stub_file("backend/services/billing/index.ts", false),
+            stub_file("backend/node_modules/left-pad/package.json", true),
+            stub_file("backend/node_modules/left-pad/index.js", false),
+            stub_file("frontend/web/main.ts", false),
+        ];
+        let mut parsers = ParserRegistry::new();
+        parsers.register_file_parser(DummyTsFileParser);
+        let mut snapshots = vec![
+            stub_snap("backend/services/billing/package.json", "backend/services/billing", "billing"),
+            stub_snap("backend/node_modules/left-pad/package.json", "backend/node_modules/left-pad", "left-pad"),
+        ];
+
+        promote_manifestless_and_clean_vendor_subdirs(&discovery, &parsers, &mut snapshots);
+
+        let dirs: Vec<&str> = snapshots.iter().map(|s| s.rel_dir.as_str()).collect();
+        assert!(
+            dirs.contains(&"backend/services/billing"),
+            "concrete nested manifest at inner_depth >= 2 must NOT be demoted/removed: {dirs:?}"
+        );
+        assert!(
+            !dirs.contains(&"backend/node_modules/left-pad"),
+            "verified vendor dir manifest must be pruned: {dirs:?}"
+        );
+        assert!(
+            dirs.contains(&"frontend"),
+            "manifestless top dir without nested manifests should still promote: {dirs:?}"
+        );
+    }
 }

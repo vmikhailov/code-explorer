@@ -362,6 +362,7 @@ pub fn enrich_file_layer4(
     let mut l4 = Layer4FilePayload::default();
     let profile = semantics.semantic_profile();
     let sem = &l3.semantics;
+    let non_runtime = is_non_runtime_semantic_file(ctx);
 
     let mut db_hints = FileDbHints {
         imports: sem.imports.clone(),
@@ -369,23 +370,59 @@ pub fn enrich_file_layer4(
     };
 
     apply_top_level_entrypoint(ctx, l3, sem, &mut l4);
-    apply_decorator_endpoints(ctx, l3, sem, semantics.extension_rules(), &mut l4);
-    apply_entity_set_tables(ctx, sem, profile, &mut l4, &mut db_hints);
+    if !non_runtime {
+        apply_decorator_endpoints(ctx, l3, sem, semantics.extension_rules(), &mut l4);
+        apply_entity_set_tables(ctx, sem, profile, &mut l4, &mut db_hints);
+    }
     semantics.apply_uast_hook(arena, root, ctx, l3, &mut l4);
-    apply_sql_sites(ctx, l3, sem, &mut l4, &mut db_hints);
-    apply_call_semantics(ctx, sem, profile, semantics.extension_rules(), &mut l4, &mut db_hints);
-    apply_config_kv_semantics(ctx, l3, &mut l4);
+    if !non_runtime {
+        apply_sql_sites(ctx, l3, sem, &mut l4, &mut db_hints);
+        apply_call_semantics(ctx, sem, profile, semantics.extension_rules(), &mut l4, &mut db_hints);
+        apply_config_kv_semantics(ctx, l3, &mut l4);
+    } else {
+        strip_non_runtime_l4_nodes(&mut l4);
+    }
 
-    if db_hints.has_entity
-        || db_hints.has_sql_literal
-        || db_hints.has_sql_call
-        || !db_hints.declared_schemas.is_empty()
-        || !db_hints.sql_schemas.is_empty()
+    if !non_runtime
+        && (db_hints.has_entity
+            || db_hints.has_sql_literal
+            || db_hints.has_sql_call
+            || !db_hints.declared_schemas.is_empty()
+            || !db_hints.sql_schemas.is_empty())
     {
         l4.db_hints = Some(db_hints);
     }
 
     l4
+}
+
+fn is_non_runtime_semantic_file(ctx: &SemanticFileContext<'_>) -> bool {
+    let proj_low = ctx.project_key.to_ascii_lowercase();
+    ctx.is_test
+        || ce_semantics::lexicon::is_generic_test_dir(ctx.rel_path)
+        || ce_semantics::lexicon::is_docs_or_example_dir(ctx.rel_path)
+        || ce_semantics::lexicon::is_docs_script_or_config_project(ctx.rel_path, &proj_low)
+        || ce_semantics::lexicon::is_build_script_file(ctx.rel_path)
+}
+
+fn strip_non_runtime_l4_nodes(l4: &mut Layer4FilePayload) {
+    filter_l4_nodes_by(l4, |n| {
+        matches!(
+            &n.data,
+            NodeData::Database(_)
+                | NodeData::Table(_)
+                | NodeData::ExternalService(_)
+                | NodeData::ApiInUse(_)
+                | NodeData::Topic(_)
+                | NodeData::Cache(_)
+                | NodeData::Job(_)
+                | NodeData::CloudResource(_)
+                | NodeData::Query(_)
+                | NodeData::DataSet(_)
+                | NodeData::Endpoint(_)
+                | NodeData::Ingress(_)
+        )
+    });
 }
 
 fn push_l4_node(l4: &mut Layer4FilePayload, node: GraphNode) -> u32 {
@@ -400,7 +437,11 @@ fn apply_top_level_entrypoint(
     sem: &CachedFileSemantics,
     l4: &mut Layer4FilePayload,
 ) {
-    if ctx.is_test || ce_semantics::lexicon::is_build_script_file(ctx.rel_path) {
+    if ctx.is_test
+        || ce_semantics::lexicon::is_build_script_file(ctx.rel_path)
+        || ce_semantics::lexicon::is_generic_test_dir(ctx.rel_path)
+        || ce_semantics::lexicon::is_docs_or_example_dir(ctx.rel_path)
+    {
         return;
     }
     for (i, node) in l3.nodes.iter().enumerate() {
@@ -537,6 +578,11 @@ fn apply_decorator_endpoints(
             .and_then(|a| a.string_value.as_deref())
             .or_else(|| method_route_override.get(&dec.target).map(String::as_str))
             .unwrap_or("");
+        if method_route.trim().starts_with('-')
+            || ce_semantics::lexicon::is_mime_type_route(method_route)
+        {
+            continue;
+        }
         let norm = normalize_route(prefix, method_route);
         let (request_type, response_type) = extract_handler_payload_types(l3, dec.target);
         let ep_id = ids::endpoint_id(ctx.project_key, rule.verb.as_str(), &norm);
@@ -711,7 +757,11 @@ fn apply_sql_sites(
     l4: &mut Layer4FilePayload,
     db_hints: &mut FileDbHints,
 ) {
-    if ctx.is_test || ce_semantics::lexicon::is_build_script_file(ctx.rel_path) {
+    if ctx.is_test
+        || ce_semantics::lexicon::is_build_script_file(ctx.rel_path)
+        || ce_semantics::lexicon::is_generic_test_dir(ctx.rel_path)
+        || ce_semantics::lexicon::is_docs_or_example_dir(ctx.rel_path)
+    {
         return;
     }
     for sql in &sem.sql_sites {
@@ -1142,7 +1192,10 @@ fn emit_call_rule_action(
             route_arg,
             framework,
         } => {
-            if let Some(raw) = call.args.get(route_arg).and_then(|a| a.string_value.as_deref()) {
+            if let Some(raw) = call.args.get(route_arg).and_then(|a| a.string_value.as_deref())
+                && !raw.trim().starts_with('-')
+                && !ce_semantics::lexicon::is_mime_type_route(raw)
+            {
                 let norm = normalize_route("", raw);
                 let ep_id = ids::endpoint_id(ctx.project_key, verb.as_str(), &norm);
                 let idx = push_l4_node(
@@ -1405,7 +1458,9 @@ pub(crate) fn apply_config_kv_semantics(
     l3: &Layer3FilePayload,
     l4: &mut Layer4FilePayload,
 ) {
-    if ce_semantics::lexicon::is_podman_compose_manifest(ctx.file_name) {
+    if ce_semantics::lexicon::is_podman_compose_manifest(ctx.file_name)
+        || is_non_runtime_semantic_file(ctx)
+    {
         return;
     }
     for entry in &l3.config_kv {
@@ -1544,7 +1599,7 @@ fn is_loopback_host_allowed_for_non_probe(
     port: Option<u16>,
     protocol: EndpointProtocol,
 ) -> bool {
-    let is_local_name = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    let is_local_name = ce_semantics::lexicon::is_loopback_host(host);
     if !is_local_name {
         return false;
     }
@@ -1593,6 +1648,11 @@ pub(crate) fn is_valid_external_service_target(
         return false;
     }
     if let Some(uri) = ce_semantics::uri::parse_uri(trimmed) {
+        if ce_semantics::lexicon::is_non_service_domain(uri.host)
+            || ce_semantics::lexicon::is_meta_url_host(uri.host)
+        {
+            return is_loopback_host_allowed_for_non_probe(uri.host, uri.path, uri.port, protocol);
+        }
         if ce_semantics::ast_common::is_valid_external_service_host(uri.host) {
             return true;
         }
@@ -1615,6 +1675,14 @@ pub(crate) fn is_valid_external_service_target(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(host_part);
+    if ce_semantics::lexicon::is_non_service_domain(candidate)
+        || ce_semantics::lexicon::is_meta_url_host(candidate)
+        || ce_semantics::lexicon::is_non_service_domain(host_part)
+        || ce_semantics::lexicon::is_meta_url_host(host_part)
+    {
+        return protocol == EndpointProtocol::Message
+            && is_loopback_host_allowed_for_non_probe(host_part, "", port_num, protocol);
+    }
     if ce_semantics::ast_common::is_valid_external_service_host(candidate)
         && ce_semantics::ast_common::is_valid_external_service_host(host_part)
     {
@@ -1660,7 +1728,7 @@ pub fn apply_custom_detectors_layer4(
     l3: &Layer3FilePayload,
     l4: &mut Layer4FilePayload,
 ) {
-    if detectors.is_empty() {
+    if detectors.is_empty() || is_non_runtime_semantic_file(ctx) {
         return;
     }
     for spec in detectors {
@@ -1683,19 +1751,24 @@ fn is_default_topic_placeholder(chan: &str) -> bool {
 /// `SnapshotNodeRef::Layer4(idx)` references so no edge or unresolved ref shifts
 /// onto an unrelated node.
 pub fn filter_placeholder_topics(placeholders: &[String], l4: &mut Layer4FilePayload) {
-    let mut removed_ids: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
-    let mut remap: Vec<Option<u32>> = Vec::with_capacity(l4.nodes.len());
-    let mut next_idx: u32 = 0;
-
-    for n in &l4.nodes {
-        let remove = if let NodeData::Topic(tp) = &n.data {
+    filter_l4_nodes_by(l4, |n| {
+        if let NodeData::Topic(tp) = &n.data {
             let chan = tp.channel.as_deref().unwrap_or(&n.name);
             is_default_topic_placeholder(chan)
                 || placeholders.iter().any(|p| p.eq_ignore_ascii_case(chan))
         } else {
             false
-        };
-        if remove {
+        }
+    });
+}
+
+fn filter_l4_nodes_by(l4: &mut Layer4FilePayload, should_remove: impl Fn(&GraphNode) -> bool) {
+    let mut removed_ids: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut remap: Vec<Option<u32>> = Vec::with_capacity(l4.nodes.len());
+    let mut next_idx: u32 = 0;
+
+    for n in &l4.nodes {
+        if should_remove(n) {
             removed_ids.insert(n.id.clone());
             remap.push(None);
         } else {

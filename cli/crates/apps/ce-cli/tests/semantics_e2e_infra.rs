@@ -567,20 +567,26 @@ server {
         nginx_delta.nodes
     );
     assert!(
-        nginx_delta
+        !nginx_delta
             .nodes
             .iter()
-            .any(|n| n.kind() == NodeKind::ExternalService && n.name == "orders-svc"),
-        "expected resolved upstream ExternalService orders-svc; got {:?}",
+            .any(|n| n.kind() == NodeKind::ExternalService),
+        "internal nginx upstream aliases must NOT emit phantom ExternalService nodes; got {:?}",
         nginx_delta.nodes
     );
     assert!(
-        nginx_delta
-            .edges
-            .iter()
-            .any(|e| e.kind == RelationshipKind::ServiceCall),
-        "expected Ingress -[:SERVICE_CALL]-> ExternalService edge; got {:?}",
-        nginx_delta.edges
+        nginx_delta.unresolved_refs.iter().any(|u| {
+            u.kind == RelationshipKind::Exposes && u.target_name == "orders-svc"
+        }),
+        "expected internal upstream Exposes ref to orders-svc; got {:?}",
+        nginx_delta.unresolved_refs
+    );
+    assert!(
+        nginx_delta.unresolved_refs.iter().any(|u| {
+            u.kind == RelationshipKind::Exposes && u.target_name == "billing-svc"
+        }),
+        "expected internal upstream Exposes ref to billing-svc; got {:?}",
+        nginx_delta.unresolved_refs
     );
 
     let haproxy = r#"
@@ -603,12 +609,19 @@ backend auth_be
         ha_delta.nodes
     );
     assert!(
-        ha_delta
+        !ha_delta
             .nodes
             .iter()
-            .any(|n| n.kind() == NodeKind::ExternalService && n.name == "auth-svc"),
-        "expected HAProxy upstream auth-svc; got {:?}",
+            .any(|n| n.kind() == NodeKind::ExternalService),
+        "internal HAProxy upstream must NOT emit phantom ExternalService; got {:?}",
         ha_delta.nodes
+    );
+    assert!(
+        ha_delta.unresolved_refs.iter().any(|u| {
+            u.kind == RelationshipKind::Exposes && u.target_name == "auth-svc"
+        }),
+        "expected HAProxy upstream Exposes ref to auth-svc; got {:?}",
+        ha_delta.unresolved_refs
     );
 
     let envoy = r#"
@@ -649,12 +662,19 @@ static_resources:
         envoy_delta.nodes
     );
     assert!(
-        envoy_delta
+        !envoy_delta
             .nodes
             .iter()
-            .any(|n| n.kind() == NodeKind::ExternalService && n.name == "catalog-svc"),
-        "expected Envoy upstream catalog-svc; got {:?}",
+            .any(|n| n.kind() == NodeKind::ExternalService),
+        "internal Envoy upstream must NOT emit phantom ExternalService; got {:?}",
         envoy_delta.nodes
+    );
+    assert!(
+        envoy_delta.unresolved_refs.iter().any(|u| {
+            u.kind == RelationshipKind::Exposes && u.target_name == "catalog-svc"
+        }),
+        "expected Envoy upstream Exposes ref to catalog-svc; got {:?}",
+        envoy_delta.unresolved_refs
     );
 
     let traefik = r#"
@@ -677,12 +697,19 @@ static_resources:
         tr_delta.nodes
     );
     assert!(
-        tr_delta
+        !tr_delta
             .nodes
             .iter()
-            .any(|n| n.kind() == NodeKind::ExternalService && n.name == "orders-backend"),
-        "expected Traefik upstream orders-backend; got {:?}",
+            .any(|n| n.kind() == NodeKind::ExternalService),
+        "internal Traefik upstream must NOT emit phantom ExternalService; got {:?}",
         tr_delta.nodes
+    );
+    assert!(
+        tr_delta.unresolved_refs.iter().any(|u| {
+            u.kind == RelationshipKind::Exposes && u.target_name == "orders-backend"
+        }),
+        "expected Traefik upstream Exposes ref to orders-backend; got {:?}",
+        tr_delta.unresolved_refs
     );
 }
 

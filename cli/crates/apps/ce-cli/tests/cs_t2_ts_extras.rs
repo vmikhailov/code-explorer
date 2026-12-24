@@ -998,8 +998,8 @@ fn test_cypress_navigation_and_requests() {
         r#"
 describe("Checkout Workflow", () => {
     it("completes order", () => {
-        cy.visit("https://shop.example.com/checkout");
-        cy.request("POST", "https://api.example.com/v1/orders");
+        cy.visit("https://shop.acme-svc.io/checkout");
+        cy.request("POST", "https://api.acme-svc.io/v1/orders");
     });
 });
 "#,
@@ -1028,16 +1028,13 @@ describe("Checkout Workflow", () => {
         "MATCH ()-[r:SERVICE_CALL|CALLS_ENDPOINT]->(es:ExternalService) RETURN lower(es.name), coalesce(r.url, coalesce(es.target, ''))",
     );
     assert!(
-        calls
-            .iter()
-            .any(|(h, u)| h == "shop.example.com" && u.contains("shop.example.com/checkout")),
-        "expected ExternalService call to shop.example.com/checkout; got {calls:?}"
+        calls.is_empty(),
+        "Cypress E2E test suite (.cy.ts) must NOT emit phantom ExternalService nodes; got {calls:?}"
     );
+    let suites = query_strings(&store, "MATCH (t:TestSuite) RETURN t.name");
     assert!(
-        calls
-            .iter()
-            .any(|(h, u)| h == "api.example.com" && u.contains("api.example.com/v1/orders")),
-        "expected ExternalService call to api.example.com/v1/orders; got {calls:?}"
+        suites.iter().any(|s| s == "cypress-e2e"),
+        "expected TestSuite node cypress-e2e; got {suites:?}"
     );
 }
 
@@ -1055,8 +1052,8 @@ import { test, expect } from '@playwright/test';
 
 test.describe("Admin Portal", () => {
     test("navigates and verifies telemetry", async ({ page, request }) => {
-        await page.goto("https://portal.example.com/dashboard");
-        await request.get("https://api.example.com/health");
+        await page.goto("https://portal.acme-svc.io/dashboard");
+        await request.get("https://api.acme-svc.io/health");
     });
 });
 "#,
@@ -1085,16 +1082,13 @@ test.describe("Admin Portal", () => {
         "MATCH ()-[r:SERVICE_CALL|CALLS_ENDPOINT]->(es:ExternalService) RETURN lower(es.name), coalesce(r.url, coalesce(es.target, ''))",
     );
     assert!(
-        calls
-            .iter()
-            .any(|(h, u)| h == "portal.example.com" && u.contains("portal.example.com/dashboard")),
-        "expected ExternalService call to portal.example.com/dashboard; got {calls:?}"
+        calls.is_empty(),
+        "Playwright E2E test suite (.spec.ts) must NOT emit phantom ExternalService nodes; got {calls:?}"
     );
+    let suites = query_strings(&store, "MATCH (t:TestSuite) RETURN t.name");
     assert!(
-        calls
-            .iter()
-            .any(|(h, u)| h == "api.example.com" && u.contains("api.example.com/health")),
-        "expected ExternalService call to api.example.com/health; got {calls:?}"
+        suites.iter().any(|s| s == "pw-e2e"),
+        "expected TestSuite node pw-e2e; got {suites:?}"
     );
 }
 

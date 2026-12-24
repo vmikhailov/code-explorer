@@ -69,6 +69,11 @@ impl FileParser for ReverseProxyParser {
         ]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         detect_proxy_kind(rel_path).is_some()
     }
@@ -87,7 +92,36 @@ impl FileParser for ReverseProxyParser {
     }
 }
 
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    let hb = haystack.as_bytes();
+    hb.len() >= needle_lower.len()
+        && hb
+            .windows(needle_lower.len())
+            .any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+#[inline]
+fn ends_with_ascii_ci(s: &str, suffix_lower: &[u8]) -> bool {
+    let sb = s.as_bytes();
+    sb.len() >= suffix_lower.len()
+        && sb[sb.len() - suffix_lower.len()..].eq_ignore_ascii_case(suffix_lower)
+}
+
 fn detect_proxy_kind(rel_path: &str) -> Option<ProxyKind> {
+    // Fast zero-alloc reject for unrelated source/asset extensions unless under sites-{available,enabled}.
+    let fname_raw = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    let has_proxy_ext = ends_with_ascii_ci(fname_raw, b".conf")
+        || ends_with_ascii_ci(fname_raw, b".cfg")
+        || ends_with_ascii_ci(fname_raw, b".nginx")
+        || ends_with_ascii_ci(fname_raw, b".yaml")
+        || ends_with_ascii_ci(fname_raw, b".yml")
+        || ends_with_ascii_ci(fname_raw, b".toml");
+    if !has_proxy_ext
+        && !contains_ascii_ci(rel_path, b"sites-available")
+        && !contains_ascii_ci(rel_path, b"sites-enabled")
+    {
+        return None;
+    }
     let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
     let fname = lower.rsplit('/').next().unwrap_or(&lower);
     let is_yaml = fname.ends_with(".yaml") || fname.ends_with(".yml");

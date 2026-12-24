@@ -26,7 +26,7 @@ fn common_platform_registers_all_file_parser_ids() {
     assert!(FILE_PARSER_IDS.contains(&http_file::ID));
     assert!(FILE_PARSER_IDS.contains(&kql::ID));
     assert!(FILE_PARSER_IDS.contains(&wsdl::ID));
-    assert_eq!(FILE_PARSER_IDS.len(), 21);
+    assert_eq!(FILE_PARSER_IDS.len(), 26);
 }
 
 #[test]

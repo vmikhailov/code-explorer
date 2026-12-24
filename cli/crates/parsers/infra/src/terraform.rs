@@ -87,10 +87,12 @@ impl ProjectParser for TerraformProjectParser {
             let hcl = hcl_parser::parse_hcl(ctx.source);
             let locals = collect_manifest_locals(&hcl);
             let mut parent_refs_seen: Vec<String> = Vec::new();
+            let mut has_root_tf_config = false;
 
             for block in &hcl.blocks {
                 match block.header.as_str() {
                     "terraform" => {
+                        has_root_tf_config = true;
                         let bspan = li.span_for_line(block.start_line);
                         if let Some(rv) = block
                             .find_attribute("required_version")
@@ -236,11 +238,18 @@ impl ProjectParser for TerraformProjectParser {
                             }
                         }
                     }
+                    "provider" | "backend" => {
+                        has_root_tf_config = true;
+                    }
                     "test" | "mock_provider" | "run" => {
                         is_test = true;
                     }
                     _ => {}
                 }
+            }
+
+            if has_root_tf_config {
+                push_build_prop(&mut arena, &mut props, doc_span, "has_root_tf_config", "true");
             }
 
             // Extract `read_terragrunt_config(...)` cross-config path references from all blocks/attrs.

@@ -261,7 +261,7 @@ mod tests {
             KnownUnparsedExtensions::classify("drawio"),
             Some(UnparsedExtensionCategory::Diagrams)
         );
-        for ext in "html sum ruleset jsonl sarif patch tsv zip tiff mov avi mkv flac war pro api plist stderr cnf def manifest extension mockmaker symbolprocessorprovider mf entitlements test expected golden benchmark test_slow asciidoc xlf csr eml"
+        for ext in "html sum ruleset jsonl sarif patch tsv zip tiff mov avi mkv flac war pro api plist stderr cnf def manifest extension mockmaker symbolprocessorprovider mf entitlements test expected golden benchmark test_slow asciidoc xlf csr eml stmt run txtar zsh-theme schema"
             .split_whitespace()
         {
             assert!(KnownUnparsedExtensions::is_known(ext), "missing ext {ext}");

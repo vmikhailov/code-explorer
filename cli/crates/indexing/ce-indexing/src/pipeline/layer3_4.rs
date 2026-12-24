@@ -185,261 +185,354 @@ pub fn run_layers_3_and_4(
         });
     }
 
-    // Cap each parallel wave-chunk to ~2,048 files so small projects saturate all CPU cores
-    // while peak `FileSnapshot` RAM stays strictly bounded and released after every chunk.
-    const WAVE_CHUNK_FILE_BUDGET: usize = 2048;
+    // Cap each parallel wave-chunk / sub-batch to 1,024 files so small and large projects
+    // overlap Rayon parsing with incremental graph merging (bounded channel backpressure) while
+    // keeping peak `FileSnapshot` RAM strictly bounded.
+    const WAVE_CHUNK_FILE_BUDGET: usize = 1024;
 
-    for wave in project_waves {
-        let mut cursor = 0usize;
-        while cursor < wave.len() {
-            let chunk_start = cursor;
-            let mut chunk_files = 0usize;
-            while cursor < wave.len() {
-                let fcount = files_by_project[wave[cursor]].len();
-                if cursor > chunk_start && chunk_files + fcount > WAVE_CHUNK_FILE_BUDGET {
-                    break;
-                }
-                chunk_files += fcount;
-                cursor += 1;
-            }
-            let chunk = &wave[chunk_start..cursor];
+    enum MergeWork {
+        Owned(Vec<FileWorkOutcome>),
+        Unowned(Vec<FileWorkOutcome>),
+    }
 
-            if chunk.len() == 1 {
-                let proj_idx = chunk[0];
-                let proj_name = ownership.get(proj_idx).name.clone();
-                let proj_files = &files_by_project[proj_idx];
-                let proj_file_count = proj_files.len();
-                let file_word = if proj_file_count == 1 { "file" } else { "files" };
-                if proj_file_count == 0 {
-                    emit_project_milestone(proj_name.as_str(), 0);
-                    continue;
-                }
-                let proj_done = AtomicUsize::new(0);
-                let proj_name_ref = proj_name.as_str();
-                let proj_num_hint = completed_projects_hint.load(Ordering::Relaxed) + 1;
-                let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
-                    let outcome = process_one_file(
-                        options,
-                        discovery,
-                        df,
-                        parsers,
-                        semantics,
-                        ownership,
-                        has_projects,
-                        run_l4,
-                    );
-                    let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                    let done_in_proj = proj_done.fetch_add(1, Ordering::Relaxed) + 1;
-                    if total_files > 0 {
-                        let frac = done_files as f32 / total_files as f32;
-                        tracker.report_subprogress(
-                            ProgressPhase::Layer3_4,
-                            frac,
-                            Some(proj_name_ref),
-                            proj_num_hint,
-                            total_projects,
-                            || {
-                                format!(
-                                    "Scanning project {proj_num_hint}/{total_projects}: {proj_name_ref} ({done_in_proj}/{proj_file_count} {file_word})..."
-                                )
-                            },
-                        );
-                    }
-                    outcome
-                };
-                let mut proj_outcomes: Vec<FileWorkOutcome> = if proj_file_count == 1 {
-                    vec![parse_one(&proj_files[0])]
-                } else {
-                    proj_files.par_iter().map(parse_one).collect()
-                };
-                proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
-                emit_project_milestone(proj_name_ref, proj_file_count);
-                merge_outcomes_batch(
-                    proj_outcomes,
-                    ownership,
-                    run_l4,
-                    syntax_struct,
-                    semantic_struct,
-                    graph,
-                    scratch,
-                    stats,
-                    &mut registry_entries,
-                    &mut issue_seq,
-                );
-            } else {
-                // Multiple independent projects in the same topological wave: parse projects
-                // and their files concurrently across Rayon workers, then merge in deterministic
-                // wave order and drop all `FileSnapshot`s before the next chunk.
-                let chunk_results: Vec<Vec<FileWorkOutcome>> = chunk
-                    .par_iter()
-                    .map(|&proj_idx| {
-                        let proj_name = ownership.get(proj_idx).name.as_str();
-                        let proj_files = &files_by_project[proj_idx];
-                        let proj_file_count = proj_files.len();
-                        let file_word = if proj_file_count == 1 { "file" } else { "files" };
-
-                        let mut proj_outcomes: Vec<FileWorkOutcome> = if proj_file_count == 0 {
-                            Vec::new()
-                        } else if proj_file_count == 1 {
-                            let out = process_one_file(
-                                options,
-                                discovery,
-                                proj_files[0],
-                                parsers,
-                                semantics,
-                                ownership,
-                                has_projects,
-                                run_l4,
-                            );
-                            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                            if total_files > 0 {
-                                let frac = done_files as f32 / total_files as f32;
-                                tracker.report_subprogress(
-                                    ProgressPhase::Layer3_4,
-                                    frac,
-                                    Some(proj_name),
-                                    completed_projects_hint.load(Ordering::Relaxed) + 1,
-                                    total_projects,
-                                    || {
-                                        format!(
-                                            "Scanning project {proj_name} (1/1 {file_word})..."
-                                        )
-                                    },
-                                );
+    let ownership_ref: &OwnershipIndex = &*ownership;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<MergeWork>(3);
+    std::thread::scope(|s| {
+        s.spawn({
+            let tx = tx;
+            let ownership = ownership_ref;
+            let files_by_project = &files_by_project;
+            let project_waves = &project_waves;
+            let tracker = tracker;
+            let parsed_counter = &parsed_counter;
+            let completed_projects_hint = &completed_projects_hint;
+            let emit_project_milestone = &emit_project_milestone;
+            let mut unowned_files = unowned_files;
+            move || {
+                for wave in project_waves {
+                    let mut cursor = 0usize;
+                    while cursor < wave.len() {
+                        let chunk_start = cursor;
+                        let mut chunk_files = 0usize;
+                        while cursor < wave.len() {
+                            let fcount = files_by_project[wave[cursor]].len();
+                            if cursor > chunk_start && chunk_files + fcount > WAVE_CHUNK_FILE_BUDGET
+                            {
+                                break;
                             }
-                            vec![out]
-                        } else {
+                            chunk_files += fcount;
+                            cursor += 1;
+                        }
+                        let chunk = &wave[chunk_start..cursor];
+
+                        if chunk.len() == 1 {
+                            let proj_idx = chunk[0];
+                            let proj_name = ownership.get(proj_idx).name.clone();
+                            let proj_files = &files_by_project[proj_idx];
+                            let proj_file_count = proj_files.len();
+                            let file_word = if proj_file_count == 1 { "file" } else { "files" };
+                            if proj_file_count == 0 {
+                                emit_project_milestone(proj_name.as_str(), 0);
+                                continue;
+                            }
                             let proj_done = AtomicUsize::new(0);
-                            proj_files
-                                .par_iter()
-                                .map(|df| {
-                                    let out = process_one_file(
-                                        options,
-                                        discovery,
-                                        df,
-                                        parsers,
-                                        semantics,
-                                        ownership,
-                                        has_projects,
-                                        run_l4,
+                            let proj_name_ref = proj_name.as_str();
+                            let proj_num_hint =
+                                completed_projects_hint.load(Ordering::Relaxed) + 1;
+                            let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
+                                let outcome = process_one_file(
+                                    options,
+                                    discovery,
+                                    df,
+                                    parsers,
+                                    semantics,
+                                    ownership,
+                                    has_projects,
+                                    run_l4,
+                                );
+                                let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                let done_in_proj = proj_done.fetch_add(1, Ordering::Relaxed) + 1;
+                                if total_files > 0 {
+                                    let frac = done_files as f32 / total_files as f32;
+                                    tracker.report_subprogress(
+                                        ProgressPhase::Layer3_4,
+                                        frac,
+                                        Some(proj_name_ref),
+                                        proj_num_hint,
+                                        total_projects,
+                                        || {
+                                            format!(
+                                                "Scanning project {proj_num_hint}/{total_projects}: {proj_name_ref} ({done_in_proj}/{proj_file_count} {file_word})..."
+                                            )
+                                        },
                                     );
-                                    let done_files =
-                                        parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                                    let done_in_proj =
-                                        proj_done.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if total_files > 0 {
-                                        let frac = done_files as f32 / total_files as f32;
-                                        tracker.report_subprogress(
-                                            ProgressPhase::Layer3_4,
-                                            frac,
-                                            Some(proj_name),
-                                            completed_projects_hint.load(Ordering::Relaxed) + 1,
-                                            total_projects,
-                                            || {
-                                                format!(
-                                                    "Scanning project {proj_name} ({done_in_proj}/{proj_file_count} {file_word})..."
-                                                )
-                                            },
+                                }
+                                outcome
+                            };
+
+                            if proj_file_count <= WAVE_CHUNK_FILE_BUDGET {
+                                let mut proj_outcomes: Vec<FileWorkOutcome> =
+                                    if proj_file_count == 1 {
+                                        vec![parse_one(&proj_files[0])]
+                                    } else {
+                                        proj_files.par_iter().map(parse_one).collect()
+                                    };
+                                proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                                emit_project_milestone(proj_name_ref, proj_file_count);
+                                let _ = tx.send(MergeWork::Owned(proj_outcomes));
+                            } else {
+                                // Stream huge single projects in deterministic `rel_path` slices
+                                // so merging overlaps Rayon parsing instead of blocking until EOF.
+                                let mut rel_sorted = proj_files.clone();
+                                rel_sorted.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+                                for slice in rel_sorted.chunks(WAVE_CHUNK_FILE_BUDGET) {
+                                    let mut lpt_slice = slice.to_vec();
+                                    lpt_slice.sort_by(|a, b| {
+                                        let a_large = a.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+                                        let b_large = b.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+                                        b_large
+                                            .cmp(&a_large)
+                                            .then_with(|| {
+                                                if a_large {
+                                                    b.size_bytes.cmp(&a.size_bytes)
+                                                } else {
+                                                    std::cmp::Ordering::Equal
+                                                }
+                                            })
+                                            .then_with(|| a.rel_path.cmp(&b.rel_path))
+                                    });
+                                    let mut sub_outcomes: Vec<FileWorkOutcome> =
+                                        lpt_slice.par_iter().map(parse_one).collect();
+                                    sub_outcomes
+                                        .sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                                    let _ = tx.send(MergeWork::Owned(sub_outcomes));
+                                }
+                                emit_project_milestone(proj_name_ref, proj_file_count);
+                            }
+                        } else {
+                            let chunk_results: Vec<Vec<FileWorkOutcome>> = chunk
+                                .par_iter()
+                                .map(|&proj_idx| {
+                                    let proj_name = ownership.get(proj_idx).name.as_str();
+                                    let proj_files = &files_by_project[proj_idx];
+                                    let proj_file_count = proj_files.len();
+                                    let file_word =
+                                        if proj_file_count == 1 { "file" } else { "files" };
+
+                                    let mut proj_outcomes: Vec<FileWorkOutcome> = if proj_file_count
+                                        == 0
+                                    {
+                                        Vec::new()
+                                    } else if proj_file_count == 1 {
+                                        let out = process_one_file(
+                                            options,
+                                            discovery,
+                                            proj_files[0],
+                                            parsers,
+                                            semantics,
+                                            ownership,
+                                            has_projects,
+                                            run_l4,
                                         );
-                                    }
-                                    out
+                                        let done_files =
+                                            parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                        if total_files > 0 {
+                                            let frac = done_files as f32 / total_files as f32;
+                                            tracker.report_subprogress(
+                                                ProgressPhase::Layer3_4,
+                                                frac,
+                                                Some(proj_name),
+                                                completed_projects_hint.load(Ordering::Relaxed) + 1,
+                                                total_projects,
+                                                || {
+                                                    format!(
+                                                        "Scanning project {proj_name} (1/1 {file_word})..."
+                                                    )
+                                                },
+                                            );
+                                        }
+                                        vec![out]
+                                    } else {
+                                        let proj_done = AtomicUsize::new(0);
+                                        proj_files
+                                            .par_iter()
+                                            .map(|df| {
+                                                let out = process_one_file(
+                                                    options,
+                                                    discovery,
+                                                    df,
+                                                    parsers,
+                                                    semantics,
+                                                    ownership,
+                                                    has_projects,
+                                                    run_l4,
+                                                );
+                                                let done_files = parsed_counter
+                                                    .fetch_add(1, Ordering::Relaxed)
+                                                    + 1;
+                                                let done_in_proj =
+                                                    proj_done.fetch_add(1, Ordering::Relaxed) + 1;
+                                                if total_files > 0 {
+                                                    let frac =
+                                                        done_files as f32 / total_files as f32;
+                                                    tracker.report_subprogress(
+                                                        ProgressPhase::Layer3_4,
+                                                        frac,
+                                                        Some(proj_name),
+                                                        completed_projects_hint
+                                                            .load(Ordering::Relaxed)
+                                                            + 1,
+                                                        total_projects,
+                                                        || {
+                                                            format!(
+                                                                "Scanning project {proj_name} ({done_in_proj}/{proj_file_count} {file_word})..."
+                                                            )
+                                                        },
+                                                    );
+                                                }
+                                                out
+                                            })
+                                            .collect()
+                                    };
+
+                                    proj_outcomes
+                                        .sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                                    emit_project_milestone(proj_name, proj_file_count);
+                                    proj_outcomes
                                 })
-                                .collect()
-                        };
+                                .collect();
 
-                        proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
-                        emit_project_milestone(proj_name, proj_file_count);
-                        proj_outcomes
-                    })
-                    .collect();
+                            for proj_outcomes in chunk_results {
+                                if !proj_outcomes.is_empty() {
+                                    let _ = tx.send(MergeWork::Owned(proj_outcomes));
+                                }
+                            }
+                        }
+                    }
+                }
 
-                for proj_outcomes in chunk_results {
-                    if !proj_outcomes.is_empty() {
-                        merge_outcomes_batch(
-                            proj_outcomes,
-                            ownership,
-                            run_l4,
-                            syntax_struct,
-                            semantic_struct,
-                            graph,
-                            scratch,
-                            stats,
-                            &mut registry_entries,
-                            &mut issue_seq,
+                if !unowned_files.is_empty() {
+                    let unowned_count = unowned_files.len();
+                    let file_word = if unowned_count == 1 { "file" } else { "files" };
+                    if total_projects == 0 {
+                        tracker.report_milestone(
+                            ProgressPhase::Layer3_4,
+                            0.0,
+                            None,
+                            0,
+                            unowned_count,
+                            format!("Scanning workspace ({unowned_count} {file_word})..."),
                         );
+                    }
+                    let unowned_done = AtomicUsize::new(0);
+                    let parse_unowned = |df: &&DiscoveredFile| -> FileWorkOutcome {
+                        let outcome = process_one_file(
+                            options,
+                            discovery,
+                            df,
+                            parsers,
+                            semantics,
+                            ownership,
+                            has_projects,
+                            run_l4,
+                        );
+                        let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let done_here = unowned_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if total_files > 0 {
+                            let frac = done_files as f32 / total_files as f32;
+                            tracker.report_subprogress(
+                                ProgressPhase::Layer3_4,
+                                frac,
+                                None,
+                                done_here,
+                                unowned_count,
+                                || {
+                                    format!(
+                                        "Scanning workspace ({done_here}/{unowned_count} {file_word})..."
+                                    )
+                                },
+                            );
+                        }
+                        outcome
+                    };
+
+                    if unowned_count <= WAVE_CHUNK_FILE_BUDGET {
+                        unowned_files.sort_by(|a, b| {
+                            b.size_bytes
+                                .cmp(&a.size_bytes)
+                                .then_with(|| a.rel_path.cmp(&b.rel_path))
+                        });
+                        let mut unowned_outcomes: Vec<FileWorkOutcome> = if unowned_count == 1 {
+                            vec![parse_unowned(&unowned_files[0])]
+                        } else {
+                            unowned_files.par_iter().map(parse_unowned).collect()
+                        };
+                        unowned_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                        let _ = tx.send(MergeWork::Unowned(unowned_outcomes));
+                    } else {
+                        unowned_files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+                        for slice in unowned_files.chunks(WAVE_CHUNK_FILE_BUDGET) {
+                            let mut lpt_slice = slice.to_vec();
+                            lpt_slice.sort_by(|a, b| {
+                                let a_large = a.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+                                let b_large = b.size_bytes >= LPT_LARGE_FILE_THRESHOLD_BYTES;
+                                b_large
+                                    .cmp(&a_large)
+                                    .then_with(|| {
+                                        if a_large {
+                                            b.size_bytes.cmp(&a.size_bytes)
+                                        } else {
+                                            std::cmp::Ordering::Equal
+                                        }
+                                    })
+                                    .then_with(|| a.rel_path.cmp(&b.rel_path))
+                            });
+                            let mut sub_outcomes: Vec<FileWorkOutcome> =
+                                lpt_slice.par_iter().map(parse_unowned).collect();
+                            sub_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                            let _ = tx.send(MergeWork::Unowned(sub_outcomes));
+                        }
                     }
                 }
             }
-        }
-    }
-
-    if !unowned_files.is_empty() {
-        unowned_files.sort_by(|a, b| {
-            b.size_bytes
-                .cmp(&a.size_bytes)
-                .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
-        let unowned_count = unowned_files.len();
-        let file_word = if unowned_count == 1 { "file" } else { "files" };
-        if total_projects == 0 {
-            tracker.report_milestone(
-                ProgressPhase::Layer3_4,
-                0.0,
-                None,
-                0,
-                unowned_count,
-                format!("Scanning workspace ({unowned_count} {file_word})..."),
-            );
-        }
-        let unowned_done = AtomicUsize::new(0);
-        let parse_unowned = |df: &&DiscoveredFile| -> FileWorkOutcome {
-            let outcome = process_one_file(
-                options,
-                discovery,
-                df,
-                parsers,
-                semantics,
-                ownership,
-                has_projects,
-                run_l4,
-            );
-            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-            let done_here = unowned_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if total_files > 0 {
-                let frac = done_files as f32 / total_files as f32;
-                tracker.report_subprogress(
-                    ProgressPhase::Layer3_4,
-                    frac,
-                    None,
-                    done_here,
-                    unowned_count,
-                    || format!("Scanning workspace ({done_here}/{unowned_count} {file_word})..."),
-                );
-            }
-            outcome
-        };
 
-        let mut unowned_outcomes: Vec<FileWorkOutcome> = if unowned_count == 1 {
-            vec![parse_unowned(&unowned_files[0])]
-        } else {
-            unowned_files.par_iter().map(parse_unowned).collect()
-        };
-        unowned_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
-        let parsed_before_unowned = stats.files_parsed;
-        merge_outcomes_batch(
-            unowned_outcomes,
-            ownership,
-            run_l4,
-            syntax_struct,
-            semantic_struct,
-            graph,
-            scratch,
-            stats,
-            &mut registry_entries,
-            &mut issue_seq,
-        );
-        stats.unowned_files_parsed = stats.files_parsed.saturating_sub(parsed_before_unowned);
-    }
+        while let Ok(work) = rx.recv() {
+            match work {
+                MergeWork::Owned(outcomes) => {
+                    merge_outcomes_batch(
+                        outcomes,
+                        ownership_ref,
+                        run_l4,
+                        syntax_struct,
+                        semantic_struct,
+                        graph,
+                        scratch,
+                        stats,
+                        &mut registry_entries,
+                        &mut issue_seq,
+                    );
+                }
+                MergeWork::Unowned(outcomes) => {
+                    let parsed_before = stats.files_parsed;
+                    merge_outcomes_batch(
+                        outcomes,
+                        ownership_ref,
+                        run_l4,
+                        syntax_struct,
+                        semantic_struct,
+                        graph,
+                        scratch,
+                        stats,
+                        &mut registry_entries,
+                        &mut issue_seq,
+                    );
+                    stats.unowned_files_parsed +=
+                        stats.files_parsed.saturating_sub(parsed_before);
+                }
+            }
+        }
+    });
 
     // Promote large pure-library Rust crates (`src/lib.rs` >= 1500 LOC) to `architectural_subsystem`.
     let rust_lib_locs: Vec<(NodeIdx, u32)> = graph
@@ -1063,6 +1156,7 @@ fn merge_file_snapshot(
                         | ce_ontology::NodeKind::Ingress
                         | ce_ontology::NodeKind::ExternalService
                         | ce_ontology::NodeKind::ApiInUse
+                        | ce_ontology::NodeKind::Capability
                         | ce_ontology::NodeKind::Database
                         | ce_ontology::NodeKind::Table
                         | ce_ontology::NodeKind::Procedure
@@ -1099,6 +1193,7 @@ fn merge_file_snapshot(
                     | ce_ontology::NodeKind::CloudService
                     | ce_ontology::NodeKind::CloudResource
                     | ce_ontology::NodeKind::ApiInUse
+                    | ce_ontology::NodeKind::Capability
                     | ce_ontology::NodeKind::Topic
                     | ce_ontology::NodeKind::Message
                     | ce_ontology::NodeKind::Cache
@@ -1216,7 +1311,9 @@ fn merge_file_snapshot(
                 if edge.kind == RelationshipKind::PersistedIn && from_kind == NodeKind::File {
                     continue;
                 }
-                if edge.kind == RelationshipKind::Calls && to_kind == NodeKind::ApiInUse {
+                if edge.kind == RelationshipKind::Calls
+                    && (to_kind == NodeKind::ApiInUse || to_kind == ce_ontology::NodeKind::Capability)
+                {
                     graph.add_edge(to, from, RelationshipKind::AccessedBy, edge.data.clone());
                     graph.add_edge(from, to, edge.kind, edge.data);
                     continue;

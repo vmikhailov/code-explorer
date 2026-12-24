@@ -31,6 +31,16 @@ impl FileParser for OpenApiParser {
         &[]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["yaml", "yml", "json"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         is_openapi_path(rel_path)
     }

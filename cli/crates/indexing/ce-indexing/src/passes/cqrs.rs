@@ -86,7 +86,9 @@ impl GraphPass for CqrsPass {
             let (lang, skip) = match ctx.graph.data(type_idx) {
                 NodeData::Type(tp) => (
                     tp.language.as_deref().unwrap_or(""),
-                    tp.is_test || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation),
+                    tp.is_test
+                        || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation)
+                        || is_test_node(ctx.graph, type_idx),
                 ),
                 _ => ("", true),
             };
@@ -181,7 +183,8 @@ impl GraphPass for CqrsPass {
                 NodeData::Type(tp)
                     if !tp.is_test
                         && !tp.attributes.is_empty()
-                        && !matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation) =>
+                        && !matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation)
+                        && !is_test_node(ctx.graph, type_idx) =>
                 {
                     (
                         tp.language.as_deref().unwrap_or("").to_owned(),
@@ -241,12 +244,17 @@ impl GraphPass for CqrsPass {
             }
             let (skip, type_name) = match ctx.graph.data(type_idx) {
                 NodeData::Type(tp) => (
-                    tp.is_test || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation),
+                    tp.is_test
+                        || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation)
+                        || is_test_node(ctx.graph, type_idx),
                     ctx.graph.node(type_idx).name.clone(),
                 ),
                 _ => (true, String::new()),
             };
-            if skip || strip_handler_suffix(&type_name).is_none() {
+            let Some(handler_stem) = strip_handler_suffix(&type_name) else {
+                continue;
+            };
+            if skip {
                 continue;
             }
             let Some(primary_fn) = find_standard_handler_method(ctx.graph, type_idx, &type_methods)
@@ -260,8 +268,15 @@ impl GraphPass for CqrsPass {
                 continue;
             };
             if is_likely_type_param(&short_msg, &declared_types)
-                || classify_role_from_tokens(&short_msg).is_none()
+                || is_non_bus_dto_name(&short_msg)
+                || !has_terminal_cqrs_role_token(&short_msg)
             {
+                continue;
+            }
+            let stem_matches_msg = handler_stem.len() >= 3
+                && short_msg.to_ascii_lowercase().starts_with(&handler_stem.to_ascii_lowercase());
+            let handler_has_cqrs_role = classify_role_from_tokens(&type_name).is_some();
+            if !stem_matches_msg && !handler_has_cqrs_role {
                 continue;
             }
             let (role, rel) = resolve_message_role(
@@ -286,7 +301,10 @@ impl GraphPass for CqrsPass {
         let all_fns = ctx.graph.collect_kind(NodeKind::Function);
         for fn_idx in all_fns {
             let (lang, attrs) = match ctx.graph.data(fn_idx) {
-                NodeData::Function(fp) if !fp.is_test && !fp.attributes.is_empty() => (
+                NodeData::Function(fp)
+                    if !fp.is_test
+                        && !fp.attributes.is_empty()
+                        && !is_test_node(ctx.graph, fn_idx) => (
                     fp.language.as_deref().unwrap_or("").to_owned(),
                     fp.attributes.clone(),
                 ),
@@ -352,7 +370,7 @@ impl GraphPass for CqrsPass {
                     NodeData::Function(fp) => (fp.language.as_deref().unwrap_or(""), fp.is_test),
                     _ => ("", false),
                 };
-                if is_test {
+                if is_test || is_test_node(ctx.graph, cs.caller) {
                     continue;
                 }
                 let profile = ctx.semantics.profile_for_language(lang);
@@ -615,7 +633,8 @@ fn emit_message_and_handler(
     if is_cqrs_marker_type(
         short_msg,
         ce_semantics::typed_bridge::default_vocab::CQRS_MARKER_TYPES,
-    ) {
+    ) || is_non_bus_dto_name(short_msg)
+    {
         return;
     }
     let owner_src = msg_type_idx.unwrap_or(handler_target);
@@ -2565,8 +2584,37 @@ fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
                     })
         })
         || graph.owner_project(idx).is_some_and(|p| {
-            matches!(graph.data(p), NodeData::Project(pp) if pp.is_test)
+            let pnode = graph.node(p);
+            let ppath = pnode.path.as_deref().unwrap_or("");
+            let pname_low = pnode.name.to_ascii_lowercase();
+            ce_semantics::lexicon::is_docs_script_or_config_project(ppath, &pname_low)
+                || matches!(
+                    graph.data(p),
+                    NodeData::Project(pp)
+                        if pp.is_test
+                            || matches!(
+                                ce_ontology::domain_enums::ProjectRole::from_label(&pp.role),
+                                Some(
+                                    ce_ontology::domain_enums::ProjectRole::Docs
+                                        | ce_ontology::domain_enums::ProjectRole::Infra
+                                        | ce_ontology::domain_enums::ProjectRole::Script
+                                        | ce_ontology::domain_enums::ProjectRole::TestSuite
+                                )
+                            )
+                )
         })
+}
+
+#[inline]
+fn is_non_bus_dto_name(name: &str) -> bool {
+    ce_semantics::lexicon::is_non_bus_dto_name(name)
+}
+
+fn has_terminal_cqrs_role_token(name: &str) -> bool {
+    let words = split_ident_words(name);
+    words
+        .last()
+        .is_some_and(|last| ce_semantics::lexicon::classify_cqrs_role_token(last).is_some())
 }
 
 fn matches_handler_base(short_head: &str, handler_bases: &[&str]) -> bool {
@@ -3677,6 +3725,78 @@ mod tests {
         assert!(
             g.get_by_id(&ids::topic_id("fake-non-broker")).is_none(),
             "DI decorator on non-broker parameter type must NOT materialize a Topic"
+        );
+    }
+
+    #[test]
+    fn suppresses_command_params_dtos_and_non_runtime_projects() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (dto_ty, _) = g.add_node_or_get(GraphNode::new(
+            "sym:lsp:Type:ExecuteCommandParams",
+            "ExecuteCommandParams",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        let (h_ty, _) = g.add_node_or_get(GraphNode::new(
+            "sym:lsp:Type:ExecuteCommandHandler",
+            "ExecuteCommandHandler",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        let (h_fn, _) = g.add_node_or_get(GraphNode::new(
+            "sym:lsp:Fn:Handle",
+            "Handle",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(h_ty, h_fn, RelationshipKind::HasMethod, EdgeData::None);
+        scratch.fn_params.push(FnParamSignal {
+            function: h_fn,
+            position: 0,
+            name: "params".into(),
+            data_type: Some("ExecuteCommandParams".into()),
+            nature: None,
+        });
+        let _ = dto_ty;
+
+        let (docs_proj, _) = g.add_node_or_get(GraphNode::new(
+            "proj:docs",
+            "docs-site",
+            NodeData::Project(ce_ontology::ProjectProps {
+                role: "Docs".into(),
+                ..Default::default()
+            }),
+        ));
+        let (docs_h, _) = g.add_node_or_get(GraphNode::new(
+            "sym:docs:Type:SampleOrderHandler",
+            "SampleOrderHandler",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(docs_h, None, Some(docs_proj), 0);
+        scratch.type_hints.insert(
+            docs_h,
+            TypeScratchHints {
+                base_types: vec!["IRequestHandler<SampleOrderCommand, bool>".into()],
+                ..Default::default()
+            },
+        );
+
+        run_pass(&mut g, &mut scratch);
+
+        assert!(
+            g.collect_kind(NodeKind::Message).is_empty(),
+            "non-bus ExecuteCommandParams DTO and Docs project must NOT emit Message nodes"
         );
     }
 }

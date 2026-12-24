@@ -503,6 +503,19 @@ ends_with | .db | sqlite
 prefix | sqlserver:// | sqlserver
 contains | initial catalog= | sqlserver
 contains | server= | sqlserver
+prefix | h2: | h2
+prefix | hsqldb: | hsqldb
+prefix | oracle: | oracle
+prefix | db2: | db2
+prefix | cockroachdb:// | cockroachdb
+prefix | cockroach:// | cockroachdb
+prefix | neo4j:// | neo4j
+prefix | neo4j+s:// | neo4j
+prefix | bolt:// | neo4j
+prefix | bolt+s:// | neo4j
+prefix | cassandra:// | cassandra
+prefix | yugabyte:// | yugabytedb
+prefix | yugabytedb:// | yugabytedb
 
 [db_package_engines]
 exact pg postgresql
@@ -545,13 +558,51 @@ exact ioredis redis
 exact node-redis redis
 exact go-redis redis
 contains redis redis
+exact com.h2database:h2 h2
+exact h2 h2
+contains h2database h2
+exact org.hsqldb:hsqldb hsqldb
+exact hsqldb hsqldb
+exact lmdb lmdb
+exact lmdb-js lmdb
+exact heed lmdb
+exact oracledb oracle
+exact cx_oracle oracle
+contains oracle.manageddataaccess oracle
+contains ojdbc oracle
+exact ibm_db db2
+exact ibm-db db2
+contains db2jcc db2
+exact cockroachdb cockroachdb
+exact neo4j neo4j
+exact neo4j-driver neo4j
+contains neo4j neo4j
+exact cassandra-driver cassandra
+exact gocql cassandra
+contains datastax cassandra
+exact yugabyte yugabytedb
+exact chromadb chromadb
+exact chromadb-default-embed chromadb
+exact @chroma-core/chromadb chromadb
+exact qdrant-client qdrant
+exact @qdrant/js-client-rest qdrant
+exact pymilvus milvus
+exact @zilliz/milvus2-sdk-node milvus
+exact weaviate-client weaviate
+exact weaviate-ts-client weaviate
+exact pinecone pinecone
+exact pinecone-client pinecone
+exact @pinecone-database/pinecone pinecone
+exact pyvespa vespa
+exact mapdb mapdb
+exact org.mapdb:mapdb mapdb
 
 [generic_orm_db_names]
 typeorm sequelize prisma drizzle knex kysely mikro-orm objection
 entityframework efcore dapper hibernate nhibernate nhibernate/linq2db linq2db jpa jooq sqlalchemy
 django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine mybatis exposed jdbi peewee
 diesel-db pooled-db jdbc-db orm-db sql-db sqlx-db gorm-db ef-db knex-db
-sea-orm-db go-datastore jpa-db jdbi-db database sqlkata/repodb doctrine-db ef-core
+sea-orm-db go-datastore jpa-db jdbi-db sqlkata/repodb doctrine-db ef-core
 
 [field_sensitivity]
 contains password secret
@@ -870,7 +921,7 @@ eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
 remove expire delete evict
 
 [generic_test_dirs]
-test tests __tests__ testing itests testfixtures test_fixtures test-fixtures tests_cfg testdata testassets test-assets test_assets testharness test-harness test_harness test-utils test_utils testutils testutil test_suite testsuite tests-integration tests_integration testbackends bugfixes testimages test-images test_images perf performance benchmarkapps benchmark-apps e2e fixtures _fixtures fixture bench benchmark benchmarks benches regress baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests fuzztest afl fuzz fuzzers
+test tests __tests__ testing itests testfixtures test_fixtures test-fixtures tests_cfg testdata testassets test-assets test_assets testharness test-harness test_harness test-utils test_utils testutils testutil test_suite testsuite tests-integration tests_integration testbackends bugfixes testimages test-images test_images perf performance benchmarkapps benchmark-apps e2e fixtures _fixtures fixture bench benchmark benchmarks benches regress baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests fuzztest afl fuzz fuzzers commontest jvmtest jstest nativetest androidtest appletest iostest linuxtest macostest mingwtest wasmjstest wasmwastest
 
 [generic_test_dir_suffixes]
 .tests .test -tests -test _tests _test -testsuite .testsuite .unittests .integrationtests .benchmarks -benchmarks .benchmark -benchmark
@@ -916,6 +967,13 @@ mongo = mongodb
 mongodb = mongodb
 mysql = mysql
 mariadb = mysql
+h2database = h2
+hsql = hsqldb
+oracledb = oracle
+ibmdb2 = db2
+cockroach = cockroachdb
+yugabyte = yugabytedb
+chroma = chromadb
 
 [primitive_message_noise]
 int uint long ulong short byte sbyte float double decimal bool boolean string str char object any void unit never unknown bytes i32 i64 u32 u64 usize isize f32 f64 list map set collection iterable publisher subscriber tmessage tevent tcommand trequest tresponse
@@ -964,3 +1022,66 @@ task valuetask lazy option result arc rc box refcell mutex rwlock weak nullable 
 
 [non_datastore_receiver_types]
 httpclient ihttpclientfactory restclient irestclient ilookupclient
+
+[non_service_domains]
+raw.githubusercontent.com gist.github.com avatars.githubusercontent.com user-images.githubusercontent.com objects.githubusercontent.com gitlab.com bitbucket.org codeberg.org test.com localhost 127.0.0.1 0.0.0.0 ::1 localhost.localstack.cloud via.placeholder.com picsum.photos jsonplaceholder.typicode.com reqres.in npmjs.com www.npmjs.com registry.npmjs.org pypi.org files.pythonhosted.org crates.io pkg.go.dev proxy.golang.org mvnrepository.com repo1.maven.org nuget.org api.nuget.org rubygems.org packagist.org hub.docker.com docs.rs readthedocs.io readthedocs.org
+
+[non_service_exact_domains]
+github.com example.com example.org example.net
+
+[meta_url_hosts]
+schema.org json-schema.org w3.org www.w3.org xmlns.com schemas.microsoft.com schemas.xmlsoap.org purl.org dublincore.org spdx.org creativecommons.org opensource.org apache.org www.apache.org gnu.org www.gnu.org ietf.org tools.ietf.org datatracker.ietf.org rfc-editor.org unicode.org shields.io img.shields.io badge.fury.io codecov.io coveralls.io developer.mozilla.org en.wikipedia.org wikipedia.org stackoverflow.com
+
+[sql_reserved_words]
+select from where insert update delete create alter drop truncate table view index column columns schema database join inner left right full outer cross natural union intersect except having limit offset fetch values into set as on using and or not in is null true false case when then else end begin commit rollback transaction savepoint grant revoke deny primary foreign key unique check constraint default references cascade restrict exists between like ilike similar distinct all any some with recursive over partition window rows range groups preceding following unbounded current row dual lateral unnest pivot unpivot qualify returning conflict do nothing merge matched explain analyze vacuum pragma attach detach reindex replace temp temporary if while loop for foreach declare cursor open close procedure function trigger sequence domain type enum extension cast convert coalesce nullif greatest least count sum avg min max varchar nvarchar char nchar text clob blob integer int bigint smallint tinyint numeric decimal float double real boolean bool date time timestamp timestamptz datetime interval uuid json jsonb xml bytea array struct int64 float64 bignumeric
+
+[non_table_identifiers]
+escapepath escape_path escapeid escape_id sysdatabases sysobjects syscolumns systables global_name information_schema pg_catalog pg_class pg_tables pg_namespace pg_attribute sqlite_master sqlite_schema sqlite_temp_master sqlite_sequence msys foo bar baz qux dummy sample_table test_table your_table table_name tablename table1 table2 tbl tbl1 col col1 row_num rownum rowid oid ctid xmin xmax all_tables user_tables dba_tables all_tab_columns user_tab_columns dba_tab_columns querybuilder query_builder sqlbuilder sql_builder resultset result_set datasource data_source connection connections knex_migrations knex_migrations_lock prisma_migrations _prisma_migrations drizzle_migrations __drizzle_migrations sequelize_meta sequelizemeta typeorm_metadata doctrine_migration_versions phinxlog goose_db_version sqlx_migrations _sqlx_migrations refinery_schema_history
+
+[infra_ecosystems]
+terraform terragrunt ansible pulumi helm bicep cloudformation cdk kubernetes k8s kustomize nomad packer vagrant hcl
+
+[infra_packages]
+pulumi @pulumi/pulumi @pulumi/aws @pulumi/gcp @pulumi/azure @pulumi/azure-native @pulumi/kubernetes aws-cdk-lib @aws-cdk/core cdktf @cdktf/provider-aws ansible ansible-core
+
+[docs_ecosystems]
+docs mkdocs docusaurus sphinx vitepress vuepress hugo jekyll asciidoc antora mintlify mdbook d2 markdown
+
+[docs_packages]
+@mintlify/cli mintlify docusaurus @docusaurus/core @docusaurus/preset-classic vitepress vuepress mkdocs mkdocs-material sphinx @mdx-js/mdx @mdx-js/react nextra @astrojs/starlight fumadocs fumadocs-core fumadocs-ui docsify mdbook antora
+
+[docs_project_affixes]
+-docs _docs .docs docs- docs_
+
+[script_ecosystems]
+shell bash zsh fish powershell pwsh make makefile just taskfile batch cmd
+
+[script_dirs]
+scripts script repo-scripts bin-scripts hack dev-scripts
+
+[worker_frameworks]
+celery dramatiq huey rq arq taskiq bull bullmq agenda bree pg-boss graphile-worker temporal @temporalio/worker @nestjs/bullmq @nestjs/bull sidekiq resque delayed_job good_job solid_queue faktory machinery asynq river go.temporal.io/sdk hangfire quartz masstransit rebus nservicebus wolverine spring-batch spring-kafka spring-amqp spring-rabbit tokio-cron-scheduler apscheduler apalis
+
+[app_frameworks]
+react-dom next nuxt @nuxt/kit vue svelte @sveltejs/kit solid-js @angular/core angular remix @remix-run/react astro gatsby qwik electron @tauri-apps/api tauri flutter react-native expo capacitor @ionic/react @ionic/angular vite @vitejs/plugin-react @vitejs/plugin-vue swiftui uikit appkit jetpack-compose javafx avalonia maui wpf winui
+
+[vendor_dir_names]
+vendor third_party thirdparty 3rdparty node_modules bower_components jspm_packages __pycache__ .venv venv .tox .pytest_cache .mypy_cache target obj bin dist build out .gradle .idea .vs .git .hg .svn .terraform .terragrunt-cache .next .nuxt .svelte-kit .output
+
+[rollback_migration_markers]
+down.sql .down.sql _down.sql -down.sql .down.ts .down.js rollback.sql .rollback.sql undo.sql .undo.sql /revert/ /rollback/ /rollbacks/ /down/
+
+[docs_or_example_dirs]
+docs doc documentation docsite docs_src snippets examples _examples _example demos playground playgrounds tutorials walkthroughs guide guides handbook wiki
+
+[non_bus_dto_suffixes]
+params param parameters args arguments options opts config cfg settings request response dto payload metadata
+
+[static_sdk_service_labels]
+stripe auth-oidc cloudflare-api aws azure
+
+[library_packaging_kinds]
+package-export library-export lib library sharedlibrary classlibrary rlib cdylib staticlib proc-macro
+
+[declarative_schema_markers]
+prisma sql ddl schema.prisma .prisma .sql

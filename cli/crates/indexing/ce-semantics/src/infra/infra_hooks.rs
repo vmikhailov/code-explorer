@@ -1490,12 +1490,12 @@ fn emit_proxy_target_links(
                 .with_line(line),
         );
         for srv in servers {
-            let (s_scheme, s_host) = split_proxy_target(srv, scheme);
+            let (_, s_host) = split_proxy_target(srv, scheme);
             if s_host.is_empty() || s_host.starts_with('$') {
                 continue;
             }
-            add_proxy_external_service(
-                ing_id, file_path, srv, s_scheme, s_host, protocol, line, pf, seen_nodes, seen_edges,
+            pf.add_unresolved(
+                UnresolvedRef::new(ing_id, s_host, RelationshipKind::Exposes).with_line(line),
             );
         }
     } else {
@@ -1519,6 +1519,20 @@ fn add_proxy_external_service(
     seen_nodes: &mut FxHashSet<String>,
     seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
 ) {
+    let bare = host_only.trim_matches(|c| matches!(c, '[' | ']'));
+    if !host_only.contains('.')
+        || bare.parse::<std::net::IpAddr>().is_ok()
+        || crate::lexicon::is_non_service_domain(host_only)
+        || crate::lexicon::is_meta_url_host(host_only)
+        || crate::lexicon::is_private_or_local_dev_host(host_only)
+        || crate::lexicon::is_loopback_host(host_only)
+        || crate::lexicon::is_generic_host_token(host_only)
+    {
+        pf.add_unresolved(
+            UnresolvedRef::new(ing_id, host_only, RelationshipKind::Exposes).with_line(line),
+        );
+        return;
+    }
     let ext_id = ids::external_service_id(scheme, host_only);
     if seen_nodes.insert(ext_id.clone()) {
         pf.add_node(

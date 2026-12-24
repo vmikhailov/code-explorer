@@ -130,8 +130,42 @@ fn strip_rust_generics(raw: &str) -> &str {
     }
 }
 
+fn strip_rust_type_prefixes(mut s: &str) -> &str {
+    loop {
+        let prev = s;
+        s = s.trim();
+        if let Some(rest) = s.strip_prefix('&') {
+            s = rest.trim_start();
+            // Strip optional lifetime `'a` or `'_` after `&`
+            if let Some(after_quote) = s.strip_prefix('\'') {
+                let len = after_quote
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                s = after_quote[len..].trim_start();
+            }
+            if let Some(rest) = s.strip_prefix("mut ") {
+                s = rest;
+            }
+        } else if let Some(rest) = s.strip_prefix("*const ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("*mut ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("dyn ") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("mut ") {
+            s = rest;
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s.trim()
+}
+
 fn rust_short_name(raw: &str) -> &str {
-    let clean = strip_rust_generics(raw);
+    let stripped = strip_rust_type_prefixes(raw);
+    let clean = strip_rust_generics(stripped);
     clean.rsplit("::").next().unwrap_or(clean).trim()
 }
 
@@ -1900,6 +1934,48 @@ fn collect_token_tree_literals(
     }
 }
 
+fn is_rust_macro_call_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "if" | "else"
+            | "while"
+            | "for"
+            | "loop"
+            | "match"
+            | "fn"
+            | "pub"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "type"
+            | "use"
+            | "mod"
+            | "where"
+            | "return"
+            | "let"
+            | "in"
+            | "as"
+            | "ref"
+            | "mut"
+            | "move"
+            | "async"
+            | "unsafe"
+            | "const"
+            | "static"
+            | "extern"
+            | "break"
+            | "continue"
+            | "crate"
+            | "self"
+            | "super"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+    )
+}
+
 fn collect_macro_token_tree_args(
     arena: &mut UastArena,
     tt: Node<'_>,
@@ -1908,14 +1984,140 @@ fn collect_macro_token_tree_args(
     top_level: bool,
     arg_ids: &mut Vec<NodeId>,
 ) {
+    let mut children: Vec<Node<'_>> = Vec::new();
     let mut cursor = tt.walk();
     if !cursor.goto_first_child() {
         return;
     }
     loop {
         let c = cursor.node();
+        if !is_rust_comment(c.kind_id(), k) {
+            children.push(c);
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+
+    let mut i = 0usize;
+    while i < children.len() {
+        let c = children[i];
         let cid = c.kind_id();
         if cid == k.token_tree {
+            let tt_raw = node_text_trimmed(c, source);
+            if tt_raw.starts_with('(') && i > 0 {
+                // Skip optional turbofish `::<...>` immediately before `(`.
+                let mut fn_idx = i - 1;
+                if node_text_trimmed(children[fn_idx], source) == ">" {
+                    let mut angle_depth = 0i32;
+                    let mut scan = fn_idx;
+                    let mut found_turbo = None;
+                    loop {
+                        let tok = node_text_trimmed(children[scan], source);
+                        if tok == ">" {
+                            angle_depth += 1;
+                        } else if tok == "<" {
+                            angle_depth -= 1;
+                            if angle_depth == 0
+                                && scan >= 2
+                                && node_text_trimmed(children[scan - 1], source) == "::"
+                            {
+                                found_turbo = Some(scan - 2);
+                                break;
+                            }
+                        }
+                        if scan == 0 {
+                            break;
+                        }
+                        scan -= 1;
+                    }
+                    if let Some(ti) = found_turbo {
+                        fn_idx = ti;
+                    }
+                }
+                let prev = children[fn_idx];
+                let prev_id = prev.kind_id();
+                let is_ident = prev_id == k.identifier || prev_id == k.field_identifier;
+                let adjacent = prev.end_byte() == c.start_byte() || fn_idx < i - 1;
+                let preceded_by_fn_kw =
+                    fn_idx >= 1 && node_text_trimmed(children[fn_idx - 1], source) == "fn";
+                let mname = node_text_trimmed(prev, source);
+                if is_ident
+                    && adjacent
+                    && !preceded_by_fn_kw
+                    && !mname.is_empty()
+                    && !is_rust_macro_call_keyword(mname)
+                {
+                    let (call_kind, receiver) = if fn_idx >= 2
+                        && node_text_trimmed(children[fn_idx - 1], source) == "."
+                    {
+                        let dot_start = children[fn_idx - 1].start_byte();
+                        let mut rstart = fn_idx - 2;
+                        while rstart > 0 {
+                            if children[rstart].kind_id() == k.token_tree
+                                && node_text_trimmed(children[rstart], source).starts_with('(')
+                            {
+                                rstart -= 1;
+                            } else if rstart >= 2
+                                && node_text_trimmed(children[rstart - 1], source) == "."
+                            {
+                                rstart -= 2;
+                            } else {
+                                break;
+                            }
+                        }
+                        let start_byte = children[rstart].start_byte();
+                        let recv_slice = if start_byte < dot_start {
+                            SourceSlice::new(start_byte, dot_start)
+                        } else {
+                            SourceSlice::EMPTY
+                        };
+                        (CallSyntaxKind::Method, recv_slice)
+                    } else if fn_idx >= 2
+                        && node_text_trimmed(children[fn_idx - 1], source) == "::"
+                    {
+                        let sep_start = children[fn_idx - 1].start_byte();
+                        let mut rstart = fn_idx - 2;
+                        while rstart >= 2
+                            && node_text_trimmed(children[rstart - 1], source) == "::"
+                        {
+                            rstart -= 2;
+                        }
+                        let start_byte = children[rstart].start_byte();
+                        let recv_slice = if start_byte < sep_start {
+                            SourceSlice::new(start_byte, sep_start)
+                        } else {
+                            SourceSlice::EMPTY
+                        };
+                        (CallSyntaxKind::Function, recv_slice)
+                    } else {
+                        (CallSyntaxKind::Function, SourceSlice::EMPTY)
+                    };
+                    let mut inner_args = Vec::new();
+                    collect_macro_token_tree_args(arena, c, source, k, false, &mut inner_args);
+                    let arguments = arena.push_children(&inner_args);
+                    let call_id = arena.alloc(
+                        ts_node_span(prev),
+                        NodePayload::CallExpression {
+                            kind: call_kind,
+                            semantics: CallValueSemantics::None,
+                            callee: None,
+                            receiver,
+                            method: ts_node_slice(prev),
+                            arguments,
+                        },
+                    );
+                    arg_ids.push(arena.alloc(
+                        ts_node_span(prev),
+                        NodePayload::Argument {
+                            name: SourceSlice::EMPTY,
+                            expression: Some(call_id),
+                        },
+                    ));
+                    i += 1;
+                    continue;
+                }
+            }
             collect_macro_token_tree_args(arena, c, source, k, false, arg_ids);
         } else if cid == k.string_literal
             || cid == k.raw_string_literal
@@ -1931,9 +2133,7 @@ fn collect_macro_token_tree_args(
                 },
             ));
         }
-        if !cursor.goto_next_sibling() {
-            break;
-        }
+        i += 1;
     }
 }
 
@@ -2149,5 +2349,50 @@ async fn handler(self: Pin<&mut Self>, ctx: Ctx, Path(slug): Path<String>, mut r
         );
         assert_eq!(param_names, vec!["self", "ctx", "", "req"]);
         assert!(has_param_pattern, "destructured parameter must populate pattern");
+    }
+
+    #[test]
+    fn ref_mut_impl_target_strips_prefixes_and_macro_token_tree_extracts_calls() {
+        let src = r#"
+pub struct Deserializer<R>(R);
+
+impl<'de, 'a, R> MyTrait for &'a mut Deserializer<R> {
+    fn deserialize_any(self) {
+        let _ = tri!(self.parse_whitespace());
+        let _ = tri!(self.read.parse_str(&mut self.buf));
+        check_recursion! {
+            self.eat_char();
+            let _ = SeqAccess::new(self);
+        }
+    }
+}
+"#;
+        let (arena, root) = parse_rust_to_uast(src).expect("parse Rust");
+        let mut impl_targets = Vec::new();
+        let mut calls: Vec<(String, String)> = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::ImplDeclaration { target_type, .. } => {
+                        impl_targets.push(arena.slice_trimmed(*target_type, src).to_owned());
+                    }
+                    NodePayload::CallExpression {
+                        receiver, method, ..
+                    } => {
+                        calls.push((
+                            arena.slice_trimmed(*receiver, src).to_owned(),
+                            arena.slice_trimmed(*method, src).to_owned(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert_eq!(impl_targets, vec!["Deserializer"]);
+        assert!(calls.contains(&("self".into(), "parse_whitespace".into())), "calls={calls:?}");
+        assert!(calls.contains(&("self.read".into(), "parse_str".into())), "calls={calls:?}");
+        assert!(calls.contains(&("self".into(), "eat_char".into())), "calls={calls:?}");
+        assert!(calls.contains(&("SeqAccess".into(), "new".into())), "calls={calls:?}");
     }
 }

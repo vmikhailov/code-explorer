@@ -427,6 +427,12 @@ impl<'a> ReceiverTypeIndex<'a> {
             FxHashMap::with_capacity_and_hasher(l3.var_bindings.len(), Default::default());
         let mut global_vars: FxHashMap<&'a str, (usize, &'a str)> = FxHashMap::default();
         for (idx, v) in l3.var_bindings.iter().enumerate() {
+            // Only real type names belong in `ReceiverTypeIndex` — skip call-return markers
+            // (`client.Topic()`, `_factory.CreateClient()`), index markers (`arr[]`), and
+            // dotted field aliases so Layer 4 receiver-name trackers stay intact.
+            if v.type_name.contains('(') || v.type_name.contains('[') {
+                continue;
+            }
             let short = v
                 .type_name
                 .split('<')
@@ -453,16 +459,31 @@ impl<'a> ReceiverTypeIndex<'a> {
 
     #[inline]
     fn resolve(&self, enclosing: LocalNodeIdx, recv: &str) -> Option<&'a str> {
-        let head = recv.split('.').next().unwrap_or(recv).trim();
-        if head.is_empty() {
+        let trimmed = recv.trim();
+        let key = if let Some(rest) = trimmed
+            .strip_prefix("this.")
+            .or_else(|| trimmed.strip_prefix("self."))
+        {
+            if rest.contains('.') {
+                return None;
+            }
+            rest.trim()
+        } else if trimmed.contains('.') {
+            // Dotted field chain (e.g. `s.client`): attaching the outer struct type (`s`'s type)
+            // onto `s.client` corrupts the leaf field name (`client`) needed by downstream hooks.
+            return None;
+        } else {
+            trimmed
+        };
+        if key.is_empty() {
             return None;
         }
-        if let Some(&ty) = self.param_types.get(&(enclosing, head)) {
+        if let Some(&ty) = self.param_types.get(&(enclosing, key)) {
             return Some(ty);
         }
         match (
-            self.scoped_vars.get(&(enclosing, head)),
-            self.global_vars.get(head),
+            self.scoped_vars.get(&(enclosing, key)),
+            self.global_vars.get(key),
         ) {
             (Some(&(i1, t1)), Some(&(i2, t2))) => Some(if i1 <= i2 { t1 } else { t2 }),
             (Some(&(_, t)), None) | (None, Some(&(_, t))) => Some(t),
@@ -749,7 +770,9 @@ fn canonicalize_l4_node(ctx: &SemanticFileContext<'_>, node: &mut GraphNode) {
     if let Some(cid) = new_id {
         node.id = cid;
     }
-    if node.file_path.is_none() && !matches!(node.data, NodeData::ApiInUse(_)) {
+    if node.file_path.is_none()
+        && !matches!(node.data, NodeData::ApiInUse(_) | NodeData::Capability(_))
+    {
         node.file_path = Some(ctx.rel_path.to_owned());
     }
 }

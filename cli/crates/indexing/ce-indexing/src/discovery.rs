@@ -176,16 +176,21 @@ pub fn discover_workspace_with_progress(
 
     // Map non-default ecosystem ignore_dirs -> manifest filename patterns that own them so we prune
     // matching project-local directories during `WalkBuilder::filter_entry` without descending.
-    let (scoped_rules, bin_source_manifests, bin_ignore_manifests) =
+    let (scoped_rules, scoped_rules_map, bin_source_manifests, bin_ignore_manifests) =
         build_ignore_dir_rules(parsers);
     let parent_entries_cache: std::sync::Arc<Mutex<FxHashMap<PathBuf, Vec<String>>>> =
         std::sync::Arc::new(Mutex::new(FxHashMap::default()));
     let mut initial_libman_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     collect_libman_destinations(root, &mut initial_libman_dirs);
     let has_libman_exclusions = std::sync::Arc::new(AtomicBool::new(!initial_libman_dirs.is_empty()));
+    let found_nested_libman = std::sync::Arc::new(AtomicBool::new(false));
     let libman_excluded_dirs: std::sync::Arc<Mutex<BTreeSet<PathBuf>>> =
         std::sync::Arc::new(Mutex::new(initial_libman_dirs));
+    let has_worktrees = std::sync::Arc::new(AtomicBool::new(false));
+    let worktree_dirs: std::sync::Arc<Mutex<BTreeSet<PathBuf>>> =
+        std::sync::Arc::new(Mutex::new(BTreeSet::new()));
     let scoped_rules = std::sync::Arc::new(scoped_rules);
+    let scoped_rules_map = std::sync::Arc::new(scoped_rules_map);
     let bin_source_manifests = std::sync::Arc::new(bin_source_manifests);
     let bin_ignore_manifests = std::sync::Arc::new(bin_ignore_manifests);
 
@@ -198,11 +203,14 @@ pub fn discover_workspace_with_progress(
     let git_roots_for_filter = std::sync::Arc::clone(&discovered_git_roots);
     let parent_cache_for_filter = std::sync::Arc::clone(&parent_entries_cache);
     let has_libman_for_filter = std::sync::Arc::clone(&has_libman_exclusions);
+    let found_nested_libman_for_filter = std::sync::Arc::clone(&found_nested_libman);
     let libman_for_filter = std::sync::Arc::clone(&libman_excluded_dirs);
-    let scoped_rules_for_filter = std::sync::Arc::clone(&scoped_rules);
+    let has_worktrees_for_filter = std::sync::Arc::clone(&has_worktrees);
+    let worktrees_for_filter = std::sync::Arc::clone(&worktree_dirs);
+    let scoped_map_for_filter = std::sync::Arc::clone(&scoped_rules_map);
     let bin_source_for_filter = std::sync::Arc::clone(&bin_source_manifests);
     let bin_ignore_for_filter = std::sync::Arc::clone(&bin_ignore_manifests);
-    builder.threads(rayon::current_num_threads().clamp(1, 8));
+    builder.threads(bounded_walk_threads());
     builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
@@ -212,18 +220,39 @@ pub fn discover_workspace_with_progress(
             return true;
         };
         if name.eq_ignore_ascii_case(".git") {
-            if is_dir
+            if is_dir {
+                if let Some(parent) = entry.path().parent()
+                    && let Ok(mut guard) = git_roots_for_filter.lock()
+                {
+                    guard.insert(parent.to_path_buf());
+                }
+            } else if is_linked_git_worktree_file(entry.path())
                 && let Some(parent) = entry.path().parent()
-                && let Ok(mut guard) = git_roots_for_filter.lock()
+                && let Ok(mut guard) = worktrees_for_filter.lock()
             {
                 guard.insert(parent.to_path_buf());
+                has_worktrees_for_filter.store(true, Ordering::Release);
             }
             return false;
         }
         if !is_dir {
+            if name.eq_ignore_ascii_case("libman.json")
+                && let Some(parent) = entry.path().parent()
+                && let Ok(mut libman_guard) = libman_for_filter.lock()
+            {
+                let before = libman_guard.len();
+                collect_libman_destinations(parent, &mut libman_guard);
+                if libman_guard.len() > before {
+                    has_libman_for_filter.store(true, Ordering::Release);
+                    found_nested_libman_for_filter.store(true, Ordering::Release);
+                }
+            }
             return true;
         }
-        if is_linked_git_worktree(entry.path()) {
+        if has_worktrees_for_filter.load(Ordering::Relaxed)
+            && let Ok(wt_guard) = worktrees_for_filter.lock()
+            && wt_guard.contains(entry.path())
+        {
             return false;
         }
         if crate::options::DEFAULT_IGNORE_DIRS
@@ -256,18 +285,8 @@ pub fn discover_workspace_with_progress(
         {
             return false;
         }
-        if entry.path().join("libman.json").is_file()
-            && let Ok(mut libman_guard) = libman_for_filter.lock()
-        {
-            let before = libman_guard.len();
-            collect_libman_destinations(entry.path(), &mut libman_guard);
-            if libman_guard.len() > before {
-                has_libman_for_filter.store(true, Ordering::Relaxed);
-            }
-        }
-        if let Some((_, patterns)) = scoped_rules_for_filter
-            .iter()
-            .find(|(ig, _)| ig.eq_ignore_ascii_case(name))
+        if !scoped_map_for_filter.is_empty()
+            && let Some(patterns) = lookup_scoped_rule(&scoped_map_for_filter, name)
             && let Some(parent) = entry.path().parent()
             && dir_contains_any_manifest(parent, patterns, &parent_cache_for_filter)
         {
@@ -332,6 +351,17 @@ pub fn discover_workspace_with_progress(
             ignore_files: Vec::new(),
             merged: merged_ref,
         };
+        let mut config_cache: FxHashMap<String, bool> = FxHashMap::default();
+        let check_known_config = |cache: &mut FxHashMap<String, bool>, name: &str| -> bool {
+            if let Some(&res) = cache.get(name) {
+                return res;
+            }
+            let res = parsers.is_known_config_file(name);
+            if cache.len() < 4096 {
+                cache.insert(name.to_owned(), res);
+            }
+            res
+        };
 
         Box::new(move |entry_res| {
             let Ok(entry) = entry_res else {
@@ -343,13 +373,6 @@ pub fn discover_workspace_with_progress(
             let Some(ft) = entry.file_type() else {
                 return ignore::WalkState::Continue;
             };
-            let Ok(stripped) = entry.path().strip_prefix(root) else {
-                return ignore::WalkState::Continue;
-            };
-            let rel_path = normalize_rel_path(&stripped.to_string_lossy());
-            if rel_path.is_empty() {
-                return ignore::WalkState::Continue;
-            }
             let cur_entries = entries_ref.fetch_add(1, Ordering::Relaxed) + 1;
             let is_dir = ft.is_dir();
             if is_dir {
@@ -380,9 +403,6 @@ pub fn discover_workspace_with_progress(
                     },
                 );
             }
-            if !exclude_ref.is_empty() && matches_exclude_pattern(&rel_path, &exclude_ref) {
-                return ignore::WalkState::Continue;
-            }
             if is_dir {
                 // Only materialize folders that contain at least one kept file (matches ce1 `FinalizeNonEmptyFolders`).
                 return ignore::WalkState::Continue;
@@ -390,43 +410,109 @@ pub fn discover_workspace_with_progress(
             if !ft.is_file() {
                 return ignore::WalkState::Continue;
             }
-            let file_name = rel_path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&rel_path)
-                .to_owned();
-            if options.respect_gitignore && is_vcs_ignore_file(&file_name) {
+            let Some(raw_name) = entry.file_name().to_str() else {
+                return ignore::WalkState::Continue;
+            };
+            if options.respect_gitignore && is_vcs_ignore_file(raw_name) {
                 flusher.ignore_files.push(entry.path().to_path_buf());
             }
-            let extension = file_name
-                .rsplit_once('.')
-                .map(|(_, ext)| ext.to_ascii_lowercase());
-            let is_manifest = parsers.match_manifest_parser(&rel_path).is_some();
-            if is_manifest {
-                manifests_ref.fetch_add(1, Ordering::Relaxed);
-            }
-            let matched_parser = parsers.resolve_file_parser(&rel_path, None);
-            if !is_manifest
-                && matched_parser
-                    .as_ref()
-                    .is_some_and(|p| parsers.should_skip_file(&rel_path, p.as_ref()))
-            {
-                return ignore::WalkState::Continue;
-            }
-            let matched_parser_id = matched_parser.map(|p| p.id().as_str());
-            let is_project_config = parsers.is_known_config_file(&file_name)
-                || extension.as_deref().is_some_and(|e| e == "ini");
-            if !should_index_discovered_file(
-                &rel_path,
-                &file_name,
-                extension.as_deref(),
-                matched_parser_id,
-                is_manifest,
-                is_project_config,
-            ) {
+
+            let is_manifest = parsers.match_manifest_parser(raw_name).is_some();
+            if !is_manifest && KnownUnparsedExtensions::is_lockfile(raw_name) {
                 return ignore::WalkState::Continue;
             }
 
+            let raw_ext = raw_name.rsplit_once('.').map(|(_, ext)| ext);
+            if !is_manifest
+                && let Some(ext) = raw_ext
+                && is_skippable_asset_or_tail_ext(ext)
+                && !check_known_config(&mut config_cache, raw_name)
+            {
+                return ignore::WalkState::Continue;
+            }
+
+            let Ok(stripped) = entry.path().strip_prefix(root) else {
+                return ignore::WalkState::Continue;
+            };
+            let rel_path = normalize_rel_path(&stripped.to_string_lossy());
+            if rel_path.is_empty() {
+                return ignore::WalkState::Continue;
+            }
+            if !exclude_ref.is_empty() && matches_exclude_pattern(&rel_path, &exclude_ref) {
+                return ignore::WalkState::Continue;
+            }
+
+            let extension = raw_ext.map(|ext| ext.to_ascii_lowercase());
+            if is_manifest {
+                manifests_ref.fetch_add(1, Ordering::Relaxed);
+            } else {
+                if let Some(ref ext) = extension
+                    && KnownUnparsedExtensions::is_documentation(ext)
+                {
+                    if let Some(p) = parsers
+                        .get_by_extension(ext)
+                        .filter(|p| p.id().as_str() == "markdown")
+                    {
+                        if parsers.should_skip_file(&rel_path, p.as_ref()) {
+                            return ignore::WalkState::Continue;
+                        }
+                        let is_project_config = check_known_config(&mut config_cache, raw_name);
+                        if !should_index_discovered_file(
+                            &rel_path,
+                            raw_name,
+                            Some(ext.as_str()),
+                            Some("markdown"),
+                            false,
+                            is_project_config,
+                        ) {
+                            return ignore::WalkState::Continue;
+                        }
+                    } else {
+                        let is_project_config = check_known_config(&mut config_cache, raw_name);
+                        if !should_index_discovered_file(
+                            &rel_path,
+                            raw_name,
+                            Some(ext.as_str()),
+                            None,
+                            false,
+                            is_project_config,
+                        ) {
+                            return ignore::WalkState::Continue;
+                        }
+                    }
+                } else {
+                    let matched_parser = parsers.resolve_file_parser(&rel_path, None);
+                    if matched_parser
+                        .as_ref()
+                        .is_some_and(|p| parsers.should_skip_file(&rel_path, p.as_ref()))
+                    {
+                        return ignore::WalkState::Continue;
+                    }
+                    let matched_parser_id = matched_parser.map(|p| p.id().as_str());
+                    let needs_config_check = !matched_parser_id.is_some_and(|pid| {
+                        pid != "json"
+                            && pid != "markdown"
+                            && !extension.as_deref().is_some_and(|e| {
+                                e == "lock" || e == "map" || KnownUnparsedExtensions::is_asset(e)
+                            })
+                    });
+                    let is_project_config = needs_config_check
+                        && (check_known_config(&mut config_cache, raw_name)
+                            || extension.as_deref().is_some_and(|e| e == "ini"));
+                    if !should_index_discovered_file(
+                        &rel_path,
+                        raw_name,
+                        extension.as_deref(),
+                        matched_parser_id,
+                        false,
+                        is_project_config,
+                    ) {
+                        return ignore::WalkState::Continue;
+                    }
+                }
+            }
+
+            let file_name = raw_name.to_owned();
             let Ok(meta) = entry.metadata() else {
                 return ignore::WalkState::Continue;
             };
@@ -482,6 +568,54 @@ pub fn discover_workspace_with_progress(
         seen_files: BTreeSet::new(),
         ignore_files: Vec::new(),
     });
+    if has_worktrees.load(Ordering::Relaxed) || found_nested_libman.load(Ordering::Relaxed) {
+        let mut excluded_rel_prefixes: Vec<String> = Vec::new();
+        if has_worktrees.load(Ordering::Relaxed)
+            && let Ok(wt_guard) = worktree_dirs.lock()
+        {
+            for p in wt_guard.iter() {
+                if let Ok(stripped) = p.strip_prefix(root) {
+                    let rel = normalize_rel_path(&stripped.to_string_lossy());
+                    if !rel.is_empty() {
+                        excluded_rel_prefixes.push(rel);
+                    }
+                }
+            }
+        }
+        if found_nested_libman.load(Ordering::Relaxed)
+            && let Ok(lm_guard) = libman_excluded_dirs.lock()
+        {
+            for p in lm_guard.iter() {
+                if let Ok(stripped) = p.strip_prefix(root) {
+                    let rel = normalize_rel_path(&stripped.to_string_lossy());
+                    if !rel.is_empty() {
+                        excluded_rel_prefixes.push(rel);
+                    }
+                }
+            }
+        }
+        if !excluded_rel_prefixes.is_empty() {
+            let before_len = files.len();
+            files.retain(|f| {
+                let keep = !excluded_rel_prefixes.iter().any(|pref| {
+                    f.rel_path == *pref
+                        || f.rel_path
+                            .strip_prefix(pref.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                });
+                if !keep {
+                    seen_files.remove(&f.rel_path);
+                }
+                keep
+            });
+            if files.len() != before_len {
+                folder_set.clear();
+                for f in &files {
+                    insert_ancestor_folders(&mut folder_set, &f.rel_dir);
+                }
+            }
+        }
+    }
     ignore_files.sort();
     let dirs_seen = dirs_seen.load(Ordering::Relaxed);
 
@@ -662,11 +796,51 @@ pub fn sha256_normalized_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[inline]
+fn bounded_walk_threads() -> usize {
+    if let Ok(raw) = std::env::var("CE_DISCOVERY_THREADS")
+        && let Ok(n) = raw.trim().parse::<usize>()
+        && n >= 1
+    {
+        return n.min(16);
+    }
+    rayon::current_num_threads().clamp(1, 8)
+}
+
+#[inline]
+fn is_skippable_asset_or_tail_ext(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("lock")
+        || ext.eq_ignore_ascii_case("map")
+        || KnownUnparsedExtensions::is_asset(ext)
+}
+
+#[inline]
+fn lookup_scoped_rule<'a>(
+    map: &'a FxHashMap<String, Vec<&'static str>>,
+    name: &str,
+) -> Option<&'a Vec<&'static str>> {
+    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return map.get(name);
+    }
+    if name.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(low) = std::str::from_utf8(&buf[..name.len()]) {
+            return map.get(low);
+        }
+    }
+    let low = name.to_ascii_lowercase();
+    map.get(&low)
+}
+
 #[allow(clippy::type_complexity)]
 fn build_ignore_dir_rules(
     parsers: &ParserRegistry,
 ) -> (
     Vec<(&'static str, Vec<&'static str>)>,
+    FxHashMap<String, Vec<&'static str>>,
     Vec<&'static str>,
     Vec<&'static str>,
 ) {
@@ -709,7 +883,12 @@ fn build_ignore_dir_rules(
             }
         }
     }
-    (scoped_rules, bin_source_manifests, bin_ignore_manifests)
+    let mut scoped_map: FxHashMap<String, Vec<&'static str>> =
+        FxHashMap::with_capacity_and_hasher(scoped_rules.len(), Default::default());
+    for (ig, pats) in &scoped_rules {
+        scoped_map.insert(ig.to_ascii_lowercase(), pats.clone());
+    }
+    (scoped_rules, scoped_map, bin_source_manifests, bin_ignore_manifests)
 }
 
 fn should_keep_source_bin_dir(
@@ -800,12 +979,8 @@ fn file_matches_normalized_sha256_streaming(path: &Path, expected_hex: &str) -> 
     actual.eq_ignore_ascii_case(expected_hex)
 }
 
-fn is_linked_git_worktree(dir: &Path) -> bool {
-    let dot_git = dir.join(".git");
-    if !dot_git.is_file() {
-        return false;
-    }
-    let Ok(raw) = std::fs::read_to_string(&dot_git) else {
+fn is_linked_git_worktree_file(dot_git: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dot_git) else {
         return false;
     };
     if let Some(rest) = raw.trim().strip_prefix("gitdir:") {
@@ -813,6 +988,11 @@ fn is_linked_git_worktree(dir: &Path) -> bool {
         return target.contains("/worktrees/");
     }
     false
+}
+
+fn is_linked_git_worktree(dir: &Path) -> bool {
+    let dot_git = dir.join(".git");
+    dot_git.is_file() && is_linked_git_worktree_file(&dot_git)
 }
 
 fn collect_libman_destinations(base_dir: &Path, out: &mut BTreeSet<PathBuf>) {
@@ -1165,7 +1345,7 @@ pub fn scan_unindexed_extensions(
     let exclude_for_filter = std::sync::Arc::clone(&exclude_patterns);
     let root_for_filter = root.to_path_buf();
 
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let threads = bounded_walk_threads();
     let mut builder = WalkBuilder::new(root);
     builder
         .threads(threads)
@@ -1409,17 +1589,24 @@ fn dir_contains_any_manifest(
 
 #[inline]
 fn matches_manifest_pattern(fname_lower: &str, pattern: &str) -> bool {
-    let pat = pattern.to_ascii_lowercase();
-    if let Some(suffix) = pat.strip_prefix('*') {
+    if let Some(suffix) = pattern.strip_prefix('*') {
         if let Some(mid) = suffix.strip_suffix('*') {
-            fname_lower.contains(mid)
+            if !mid.bytes().any(|b| b.is_ascii_uppercase()) {
+                fname_lower.contains(mid)
+            } else {
+                fname_lower.contains(&mid.to_ascii_lowercase())
+            }
         } else {
-            fname_lower.ends_with(suffix)
+            let s = suffix.as_bytes();
+            let f = fname_lower.as_bytes();
+            f.len() >= s.len() && f[f.len() - s.len()..].eq_ignore_ascii_case(s)
         }
-    } else if let Some(prefix) = pat.strip_suffix('*') {
-        fname_lower.starts_with(prefix)
+    } else if let Some(prefix) = pattern.strip_suffix('*') {
+        let p = prefix.as_bytes();
+        let f = fname_lower.as_bytes();
+        f.len() >= p.len() && f[..p.len()].eq_ignore_ascii_case(p)
     } else {
-        fname_lower == pat
+        fname_lower.eq_ignore_ascii_case(pattern)
     }
 }
 

@@ -17,7 +17,7 @@ use crate::error::{Result, StorageError};
 use crate::migration::{check_needs_migration, migrate_database_file, MIGRATION_BUSY_TIMEOUT};
 use crate::schema::{
     create_compact_fts, create_v7_indices_with_progress, create_v7_tables, CURRENT_SCHEMA_VERSION,
-    META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
+    META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY, MMAP_SIZE,
 };
 use crate::types::{NodeKindStats, RelationshipKindStats, Taxonomy, TaxonomyTriple};
 
@@ -461,63 +461,99 @@ fn write_into_connection(
 
     tx.commit()?;
 
+    // Keep index sort B-trees in memory and memory-map pages during index + FTS5 build,
+    // then unconditionally restore `temp_store = FILE` and `mmap_size = 0` even on `?` error.
     let t_idx = Instant::now();
-    let t_sql_idx = Instant::now();
-    if let Some(cb) = on_progress {
-        let on_idx = |idx_frac: f32, _idx_name: &str| {
-            let clamped = idx_frac.clamp(0.0, 1.0);
-            let frac = 0.32 + clamped * 0.50;
-            let pct = (clamped * 100.0).round() as u32;
-            if pct < 100 {
-                cb(frac, &format!("Building SQLite indices ({pct}%)..."), false);
-            }
-        };
-        create_v7_indices_with_progress(conn, Some(&on_idx))?;
-        let sql_idx_ms = t_sql_idx.elapsed().as_millis() as u64;
-        cb(
-            0.82,
-            &format!(
-                "Built {} SQLite indices in {sql_idx_ms}ms.",
-                crate::schema::V7_INDEX_COUNT
-            ),
-            true,
-        );
-    } else {
-        create_v7_indices_with_progress(conn, None)?;
-    }
-    let t_fts = Instant::now();
-    create_compact_fts(conn)?;
-    let mut fts_indexed = 0usize;
-    {
-        let total_nodes = nodes.len();
-        let fts_tx = conn.transaction()?;
-        {
-            let mut stmt_fts = fts_tx.prepare_cached(
-                "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, ?2)",
-            )?;
-            for (i, node) in nodes.iter().enumerate() {
-                if let Some(cb) = on_progress
-                    && total_nodes > 0
-                    && i > 0
-                    && (i & 0x7FF) == 0
-                {
-                    let local_frac = i as f32 / total_nodes as f32;
-                    let pct = (local_frac * 100.0).round() as u32;
-                    cb(
-                        0.83 + local_frac * 0.12,
-                        &format!("Indexing searchable identifiers ({pct}%)..."),
-                        false,
-                    );
+    conn.execute_batch(&format!(
+        "PRAGMA temp_store = MEMORY;\nPRAGMA mmap_size = {MMAP_SIZE};"
+    ))?;
+    let idx_fts_res = (|| -> Result<(u64, usize)> {
+        let t_sql_idx = Instant::now();
+        if let Some(cb) = on_progress {
+            let on_idx = |idx_frac: f32, _idx_name: &str| {
+                let clamped = idx_frac.clamp(0.0, 1.0);
+                let frac = 0.32 + clamped * 0.50;
+                let pct = (clamped * 100.0).round() as u32;
+                if pct < 100 {
+                    cb(frac, &format!("Building SQLite indices ({pct}%)..."), false);
                 }
-                if !node.name.is_empty() && is_fts_indexed_kind(node.kind) {
-                    stmt_fts.execute(params![node.nid, node.name])?;
-                    fts_indexed += 1;
-                }
-            }
+            };
+            create_v7_indices_with_progress(conn, Some(&on_idx))?;
+            let sql_idx_ms = t_sql_idx.elapsed().as_millis() as u64;
+            cb(
+                0.82,
+                &format!(
+                    "Built {} SQLite indices in {sql_idx_ms}ms.",
+                    crate::schema::V7_INDEX_COUNT
+                ),
+                true,
+            );
+        } else {
+            create_v7_indices_with_progress(conn, None)?;
         }
-        fts_tx.commit()?;
-    }
-    let fts_ms = t_fts.elapsed().as_millis() as u64;
+        let t_fts = Instant::now();
+        create_compact_fts(conn)?;
+        let mut fts_indexed = 0usize;
+        {
+            const FTS_BATCH_ROWS: usize = 200;
+            let mut batch_sql =
+                String::from("INSERT INTO identifier_fts (rowid, full_name) VALUES ");
+            for idx in 0..FTS_BATCH_ROWS {
+                if idx > 0 {
+                    batch_sql.push(',');
+                }
+                let p1 = idx * 2 + 1;
+                let p2 = p1 + 1;
+                batch_sql.push_str(&format!("(?{p1},?{p2})"));
+            }
+
+            let total_nodes = nodes.len();
+            let fts_tx = conn.transaction()?;
+            {
+                let mut stmt_batch = fts_tx.prepare_cached(&batch_sql)?;
+                let mut stmt_fts = fts_tx.prepare_cached(
+                    "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, ?2)",
+                )?;
+                let mut batch: Vec<(i64, &str)> = Vec::with_capacity(FTS_BATCH_ROWS);
+                for (i, node) in nodes.iter().enumerate() {
+                    if let Some(cb) = on_progress
+                        && total_nodes > 0
+                        && i > 0
+                        && (i & 0x7FF) == 0
+                    {
+                        let local_frac = i as f32 / total_nodes as f32;
+                        let pct = (local_frac * 100.0).round() as u32;
+                        cb(
+                            0.83 + local_frac * 0.12,
+                            &format!("Indexing searchable identifiers ({pct}%)..."),
+                            false,
+                        );
+                    }
+                    if !node.name.is_empty() && is_fts_indexed_kind(node.kind) {
+                        batch.push((node.nid, node.name));
+                        fts_indexed += 1;
+                        if batch.len() == FTS_BATCH_ROWS {
+                            stmt_batch.execute(rusqlite::params_from_iter(batch.iter().flat_map(
+                                |(nid, name)| {
+                                    [nid as &dyn rusqlite::ToSql, name as &dyn rusqlite::ToSql]
+                                },
+                            )))?;
+                            batch.clear();
+                        }
+                    }
+                }
+                for &(nid, name) in &batch {
+                    stmt_fts.execute(params![nid, name])?;
+                }
+            }
+            fts_tx.commit()?;
+        }
+        let fts_ms = t_fts.elapsed().as_millis() as u64;
+        Ok((fts_ms, fts_indexed))
+    })();
+    let restore_res = conn.execute_batch("PRAGMA temp_store = FILE;\nPRAGMA mmap_size = 0;");
+    let (fts_ms, fts_indexed) = idx_fts_res?;
+    restore_res?;
     if let Some(cb) = on_progress {
         cb(
             0.95,

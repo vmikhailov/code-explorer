@@ -439,20 +439,24 @@ public class PlannerSyncJob {
     );
 
     let apis = query_strings(&store, "MATCH (a:ApiInUse) RETURN a.name");
+    let caches = query_strings(&store, "MATCH (c:Cache) RETURN c.name");
     let dbs = query_strings(&store, "MATCH (d:Database) RETURN d.name");
     let tables = query_strings(&store, "MATCH (t:Table) RETURN t.name");
     assert!(
-        apis.iter().any(|n| n.contains("Async"))
-            || query_strings(&store, "MATCH (ep:EntryPoint) RETURN ep.name")
-                .iter()
-                .any(|n| n.contains("loadGrid")),
-        "expected @Async semantic marker for loadGrid, apis={apis:?}, entrypoints={entrypoints:?}"
+        !apis.iter().any(|n| n.contains("Async") || n.contains("Cacheable") || n.contains("CacheEvict")),
+        "Spring internal @Async/@Cacheable annotations must not emit ApiInUse, apis={apis:?}"
     );
     assert!(
-        apis.iter().any(|n| n.contains("Cacheable"))
+        query_strings(&store, "MATCH (ep:EntryPoint) RETURN ep.name")
+            .iter()
+            .any(|n| n.contains("loadGrid")),
+        "expected @Async EntryPoint marker for loadGrid, entrypoints={entrypoints:?}"
+    );
+    assert!(
+        caches.iter().any(|n| n.contains("planner-grid"))
             || dbs.iter().any(|n| n.contains("planner-grid") || n.contains("cache"))
             || tables.iter().any(|n| n.contains("planner-grid")),
-        "expected @Cacheable/@CacheEvict semantic sink, apis={apis:?}, dbs={dbs:?}, tables={tables:?}"
+        "expected @Cacheable/@CacheEvict semantic sink, caches={caches:?}, dbs={dbs:?}, tables={tables:?}"
     );
 }
 
@@ -1004,17 +1008,21 @@ fn test_android_manifest_parser_extracts_metadata_and_deep_links() {
         "expected non-launcher FileProvider EntryPoint, got: {entrypoints:?}"
     );
 
-    // Note: `EndpointProps` (`ce-ontology/src/node_data.rs`) stores deep-link URI scheme inside
-    // `route` (e.g. `"hearai://*"`) with canonical `protocol = "DEEPLINK"`.
+    // Android VIEW intent filters are recorded as EntryPoint (`kind = "deep_link"`),
+    // not as HTTP/service Endpoint nodes.
     let endpoints = query_pairs(
         &store,
         "MATCH (ep:Endpoint) RETURN coalesce(ep.protocol, ''), coalesce(ep.route, '')",
     );
     assert!(
-        endpoints
+        endpoints.is_empty(),
+        "Android VIEW intent filters must not emit Endpoint nodes, got: {endpoints:?}"
+    );
+    assert!(
+        entrypoints
             .iter()
-            .any(|(proto, route)| proto == "DEEPLINK" && route.starts_with("hearai://")),
-        "expected DEEPLINK endpoint for hearai, got: {endpoints:?}"
+            .any(|(n, c, _)| c == "deep_link" && n.starts_with("hearai://")),
+        "expected deep_link EntryPoint for hearai, got: {entrypoints:?}"
     );
 }
 
@@ -1050,9 +1058,16 @@ fn test_android_manifest_file_parser_produces_semantic_nodes() {
         &store,
         "MATCH (ep:Endpoint) RETURN coalesce(ep.protocol, ''), coalesce(ep.route, '')",
     );
-    assert_eq!(endpoints.len(), 1, "expected 1 deep link endpoint, got: {endpoints:?}");
-    assert_eq!(endpoints[0].0, "DEEPLINK");
-    assert!(endpoints[0].1.contains("hearai://"), "got: {:?}", endpoints[0]);
+    assert!(
+        endpoints.is_empty(),
+        "Android VIEW intent filter must not emit Endpoint nodes, got: {endpoints:?}"
+    );
+    assert!(
+        entrypoints
+            .iter()
+            .any(|(n, c)| c == "deep_link" && n.contains("hearai://")),
+        "expected deep_link EntryPoint for hearai, got: {entrypoints:?}"
+    );
 }
 
 #[test]

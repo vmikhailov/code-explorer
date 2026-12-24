@@ -8,7 +8,7 @@
 
 use ce_ontology::{NodeKind, RelationshipKind, TargetRefKind};
 use ce_parser_sdk::ParserId;
-use ce_uast::{MemberSyntaxKind, NodeId, NodePayload, NodeRange, UastArena};
+use ce_uast::{NodeId, NodePayload, NodeRange, UastArena};
 use rustc_hash::FxHashSet;
 
 use crate::ast_common::{emit_external_service_call, emit_unresolved_external_service_call};
@@ -889,101 +889,13 @@ impl LanguageSemantics for SolidityLangSemantics {
 
     fn apply_uast_semantics<'a>(
         &self,
-        arena: &UastArena,
-        root: NodeId,
-        ctx: &SemanticFileContext<'a>,
-        out: &mut UastExtractOutput<'a>,
+        _arena: &UastArena,
+        _root: NodeId,
+        _ctx: &SemanticFileContext<'a>,
+        _out: &mut UastExtractOutput<'a>,
     ) {
-        let src = ctx.source;
-        let project_name = ctx.project_name.unwrap_or(ctx.file_path);
-        let mut seen_nodes: FxHashSet<String> =
-            out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
-        let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
-            .parsed
-            .edges
-            .iter()
-            .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
-            .collect();
-
-        arena.walk_preorder_pruning(root, |id| {
-            let Some(node) = arena.get(id) else {
-                return false;
-            };
-            if let NodePayload::TypeDeclaration { name, members, .. } = &node.payload {
-                let cname = arena.slice_trimmed(*name, src);
-                for &mid in arena.children_of(*members) {
-                    let Some(mn) = arena.get(mid) else { continue };
-                    let (msl, _) = mn.span.line_range_1based();
-                    match &mn.payload {
-                        NodePayload::FunctionDeclaration {
-                            name: fname,
-                            annotations,
-                            ..
-                        } => {
-                            if has_ann_ci(arena, *annotations, src, "sol:external") {
-                                let fn_name = arena.slice_trimmed(*fname, src);
-                                let route = format!("/{cname}/{fn_name}");
-                                let ep_id = ids::endpoint_id(project_name, "RPC", &route);
-                                if seen_nodes.insert(ep_id.clone()) {
-                                    out.parsed.add_node(
-                                        ExtractedNode::new(
-                                            &ep_id,
-                                            NodeKind::Endpoint,
-                                            format!("RPC {route}"),
-                                        )
-                                        .with_path(ctx.file_path)
-                                        .with_file_path(ctx.file_path)
-                                        .with_language("solidity")
-                                        .with_line_range(msl, msl)
-                                        .with_prop("protocol", "RPC")
-                                        .with_prop("http_method", "RPC")
-                                        .with_prop("route", route.as_str()),
-                                    );
-                                }
-                                let fn_id =
-                                    ids::function_id(ctx.file_path, &format!("{cname}.{fn_name}"));
-                                add_edge_once(
-                                    &mut out.parsed,
-                                    &mut seen_edges,
-                                    &fn_id,
-                                    &ep_id,
-                                    RelationshipKind::Exposes,
-                                );
-                            }
-                        }
-                        NodePayload::MemberDeclaration {
-                            kind: MemberSyntaxKind::Event,
-                            name: ev_name,
-                            ..
-                        } => {
-                            let ev = arena.slice_trimmed(*ev_name, src);
-                            let topic_name = format!("{cname}.{ev}");
-                            let top_id = ids::topic_id("evm", &topic_name);
-                            if seen_nodes.insert(top_id.clone()) {
-                                out.parsed.add_node(
-                                    ExtractedNode::new(&top_id, NodeKind::Topic, &topic_name)
-                                        .with_path(ctx.file_path)
-                                        .with_file_path(ctx.file_path)
-                                        .with_language("solidity")
-                                        .with_line_range(msl, msl)
-                                        .with_prop("broker", "evm"),
-                                );
-                            }
-                            let type_id = ids::type_id(ctx.file_path, cname);
-                            add_edge_once(
-                                &mut out.parsed,
-                                &mut seen_edges,
-                                &type_id,
-                                &top_id,
-                                RelationshipKind::PublishesTo,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            true
-        });
+        // Solidity `external` contract methods and `event` declarations are on-chain ABI/EVM
+        // constructs, not HTTP/RPC `Endpoint`s or broker `Topic`s.
     }
 }
 

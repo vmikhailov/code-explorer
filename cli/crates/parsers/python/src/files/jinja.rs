@@ -20,6 +20,16 @@ impl FileParser for JinjaParser {
         &["j2", "jinja", "jinja2", "liquid", "tera", "mako"]
     }
 
+    #[inline]
+    fn has_path_matcher(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[inline]
+    fn path_matcher_extensions(&self) -> &'static [&'static str] {
+        &["html", "htm"]
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
         let fname = lower.rsplit('/').next().unwrap_or(&lower);
