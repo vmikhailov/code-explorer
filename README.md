@@ -50,7 +50,7 @@ Most code-graph tools bog down on large repositories, pull heavy embedding model
 - **`< 1 second`** — standard services and frameworks
 - **`~4 seconds`** — half-million-line codebases, with sub-second updates on edits
 - **`~30 seconds`** — **2.5M-line** monorepos (25K files, full architecture + SQL + queues), where other tools take minutes
-- **`< 10 ms` queries · `~12 MB` RAM** — instant MCP startup with no background daemon, runtime, or file-count limits
+- **`< 10 ms`** — instant MCP queries and startup, with no background daemon, model downloads, or file-count limits
 
 → **[Benchmark: 8 open-source AI code graphs compared at scale](https://code-explorer.app/blog/engineering/benchmarking-ai-code-graphs)**
 
