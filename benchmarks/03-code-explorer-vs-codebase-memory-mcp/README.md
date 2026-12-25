@@ -1,20 +1,20 @@
 # Case Study 03: Comparative Evaluation of `CodeExplorer` (`ce`) vs `codebase-memory-mcp` (`CBM`)
 
-> **Scope & Impartiality Disclosure**: This benchmark evaluates two open-source Model Context Protocol (MCP) codebase graph engines—**`CodeExplorer` (`ce` `v2.3.1`, Native Rust)** and **`codebase-memory-mcp` (`CBM` `v0.13.0`)**—across two open-source TypeScript/polyglot monorepos (`twentyhq/twenty` at `24,527` tracked files / `~2.49M` LOC and `immich-app/immich` at `3,205` tracked files / `~461k` LOC).
+> **Scope & Impartiality Disclosure**: This benchmark evaluates two open-source Model Context Protocol (MCP) codebase graph engines — **`CodeExplorer` (`ce` `v2.5.10`, Native Rust)** and **`codebase-memory-mcp` (`CBM` `v0.13.0`)** — across two open-source TypeScript/polyglot monorepos (`twentyhq/twenty` at `24,527` tracked files / `~2.49M` LOC and `immich-app/immich` at `3,205` tracked files / `~461k` LOC), plus the independent 7-language compiler/runtime call-graph oracle in [Case Study 13](../13-eight-engine-and-7lang-oracle/README.md).
 >
-> Because the two tools target different abstraction depths—**`CBM`** is a fast, lightweight **Layer 1–3 structural AST & call-graph indexer**, whereas **`ce`** runs a **Layer 1–5 semantic and global architectural ontology pipeline** (including ORM tables, SQL/repository read/write lineage, message queue topology, and monorepo sub-project boundaries)—a single flat score across all categories would be methodologically unfair to `CBM`. We therefore separate the evaluation into three distinct parts:
-> 1. **Part 1 — Head-to-Head on Common Ground (`C1`, `C2`, `C6`, `C7` + Cold Indexing Speed & Footprint):** Direct competition strictly on capabilities supported by both tools (`130` deterministically sampled ground-truth items).
+> Because the two tools target different abstraction depths — **`CBM`** is a fast, lightweight **Layer 1–3 structural AST & call-graph indexer**, whereas **`ce`** runs a **Layer 1–5 semantic and global architectural ontology pipeline** (including ORM tables, SQL/repository read/write lineage, message queue topology, and monorepo sub-project boundaries) — a single flat score across all categories would be methodologically unfair to `CBM`. We therefore separate the evaluation into three distinct parts:
+> 1. **Part 1 — Head-to-Head on Common Ground (`C1`, `C2`, `C6`, `C7` + Cold Indexing Speed, Footprint & 7-Language Compiler Oracle):** Direct competition strictly on capabilities supported by both tools (`130` deterministically sampled ground-truth items on `twenty`/`immich`, plus `4,390` compiler-verified direct calls across 7 languages in Case Study 13).
 > 2. **Part 2 — Extended L4/L5 Architectural Capabilities (`C3`, `C4`, `C5`, `C8`, `C9`, `C10`, `C11`):** Standalone evaluation of `ce` on architectural and data-lineage categories (`241` ground-truth items) that `CBM` does not model by design.
-> 3. **Part 3 — MCP Server Tool Surface, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools exposed to AI agents (`19` consolidated tools in `ce v2` vs `17` in `CBM`), cold startup, single-shot warm JSON-RPC round-trip latency, and response payload ergonomics.
+> 3. **Part 3 — MCP Server Tool Surface, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools exposed to AI agents (`21` tools in `ce v2.5.10` vs `17` in `CBM`), cold startup, single-shot warm JSON-RPC round-trip latency, and response payload ergonomics.
 >
-> **Transparency Note on v2 Architecture & Re-Run:** Both engines were re-evaluated sequentially on an idle Windows workstation (`1.7–5.5%` baseline CPU) using their latest native releases—**`ce v2.3.1`** (`graph.db` v9) and **`CBM v0.13.0`** (official `windows-amd64` release binary)—against the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Historical `.NET v1.75.0` and `CBM v0.12.1` runs remain preserved in git history for reference. All `ce v2.3.1` results use strictly generic, zero-hack static analysis (inherited-field receiver resolution, ECMAScript `<Type>.name` reflection, interprocedural broker-wrapper propagation, `SetMetadata`/`Reflector` metadata-flow consumer discovery, DI token-factory resolution, demand-driven backward provenance slicing for URLs & HTTP client `baseURL` factories, server-uniqueness hostless route matching, external `ImportedType` base resolution, and a canonical `ArbitraryInternetResource` node for confirmed runtime-dynamic HTTP calls hidden from default architecture maps).
+> **Transparency Note on `v2.5.10` Update & Archived Artifacts:** Headline indexing, footprint, 371-item recall, and 7-language compiler-oracle tables below reflect **`ce v2.5.10`** against **`CBM v0.13.0`** on the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Starting in `v2.5.10`, `ce` intentionally omits 8 purely dynamic `fetch(url)` / `fetch(...args)` sites rather than emitting synthetic fallback `ExternalService` nodes, putting `C2` at `10/18` (`122/130` = `93.8%` common L1–L3). Detailed historical `v2.3.1` warm-MCP and phase breakdown logs remain archived in `./results/` (and raw `v2.5.10` 8-engine / 7-language JSONs are published in [Case Study 13](../13-eight-engine-and-7lang-oracle/results/)).
 
 ---
 
 ## 1. Experimental Setup & Methodology
 
 ### 1.1 Tools Under Test
-- **`ce` (`code-explorer` native binary)**: `v2.3.1` (Native Rust, 5-layer AST & architectural ontology pipeline, SQLite `graph.db` v9 backend, `19` consolidated MCP tools).
+- **`ce` (`code-explorer` native binary)**: `v2.5.10` (Native Rust, 5-layer AST & architectural ontology pipeline, SQLite `graph.db` backend, `21` MCP tools; earlier `v2.3.1` warm-MCP logs preserved in `results/`).
 - **`CBM` (`codebase-memory-mcp`)**: `v0.13.0` (`windows-amd64` native Go/CGo binary, Tree-sitter + SQLite graph backend, `17` MCP tools).
 
 ### 1.2 Target Repositories (Pinned Commits)
@@ -32,16 +32,14 @@
 
 ## 2. Executive Summary
 
-| Benchmark Dimension | **`ce` (`v2.3.1`, Rust)** | **`CBM` (`v0.13.0`)** | Objective Assessment |
+| Benchmark Dimension | **`ce` (`v2.5.10`, Rust)** | **`CBM` (`v0.13.0`)** | Objective Assessment |
 | :--- | :---: | :---: | :--- |
-| **Cold Indexing Speed (`twenty` + `immich`)** | **`41.2 s`** (`0.69 min`) | `108.0 s` (`1.80 min`) | **`ce` is faster on BOTH repos**: **`3.34×` faster on `immich`** (`4.77 s` vs `15.91 s`) and **`2.53×` faster on `twenty`** (`36.38 s` vs `92.11 s`) |
-| **Peak RAM / DB Size (`twenty`)** | **`1,994 MB` / `450 MB`** | `2,352 MB` / `739 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`449.7 MB` vs `738.7 MB` on `twenty`**, **`67.2 MB` vs `225.1 MB` on `immich` — 3.3× smaller**) |
-| **Part 1: Head-to-Head Matched (`C1, C2, C6, C7`)** | **130 / 130** | 65 / 130 | Direct competition on Endpoints, Outbound HTTP, Call Graph, and Inheritance (`CBM` rose from `49/130` in `v0.12.1` to `65/130` in `v0.13.0`) |
-| **Part 1: Head-to-Head Micro-Recall (`0–100`)** | **100** | 50 | **`immich`: `100` vs `58`** (`66/66` vs `38/66`); **`twenty`: `100` vs `42`** (`64/64` vs `27/64`) |
-| **Part 1: Head-to-Head Macro-Recall (`0–100`)** | **100** | 47 | Unweighted average across the 8 head-to-head evaluations |
-| **Part 1: Category Wins / Ties / Losses (of 8)** | **8 W / 0 T / 0 L** | 0 W / 0 T / 8 L | `ce` wins all 8 head-to-head categories (`100` recall across every category, `0` losses) |
-| **Part 2: `ce` L4/L5 Ontology Recall (`C3–C5, C8–C11`)** | **97.5** (`235 / 241`) | *Not modeled (L1–L3 only)* | **`96.8%` on `twenty` (`120/124`)** and **`98.3%` on `immich` (`115/117`)** via generic zero-hack static analysis (metadata-reflection discovery, broker-wrapper & DI-token propagation) |
-| **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.4–12.1 ms`, `10.4–12.9 ms` cold init) | **17 tools** (`25.5–266.2 ms`, `3,411–3,434 ms` cold init) | **`ce` wins every benchmarked MCP operation on both repos**: `get_architecture_map` (`9.4–22×`), `get_taxonomy` (`12–41×`), `find_symbol` (`16–23×`), `get_callers` (`9–11×`, 1 turn), `get_file_outline` (`13–22×`), and Cypher (`22–36×`) |
+| **Cold Indexing Speed (`twenty` + `immich`)** | **`36.0 s`** (`0.60 min`) | `108.0 s` (`1.80 min`) | **`ce` is faster on BOTH repos**: **`4.30×` faster on `immich`** (`3.70 s` vs `15.91 s`) and **`2.85×` faster on `twenty`** (`32.33 s` vs `92.11 s`; Lite parity ref `15.83 s` = `5.8×`) |
+| **Peak RAM / DB Size (`twenty`)** | **`1,968 MB` / `446.6 MB`** | `2,352 MB` / `738.7 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`446.6 MB` vs `738.7 MB` on `twenty`**, **`65.5 MB` vs `225.1 MB` on `immich` — `3.44×` smaller**) |
+| **7-Language Compiler Oracle (`Case 13`)** | **`93.8%` Macro F1** (`92.6%` R / `93.5%` P, `317` FP) | `75.9%` Macro F1 (`71.0%` R / `77.7%` P, `1,011` FP) | **`ce` wins 7/7 languages (+17.9 pts Macro F1)** with **`3.2×` fewer false positives** (`4,063` vs `3,119` direct TP) |
+| **Part 1: Head-to-Head Matched (`C1, C2, C6, C7`)** | **122 / 130 (`93.8%`)** | 65 / 130 (`50.0%`) | **`ce` wins 8/8 categories** (`immich`: `64/66` vs `38/66`; `twenty`: `58/64` vs `27/64`; `ce` omits 8 purely dynamic `fetch(url)`/`fetch(...args)` sites) |
+| **Part 2: `ce` L4/L5 Ontology Scope (`C3–C5, C8–C11`)** | **96.7%** (`233 / 241`) | *Not modeled (L1–L3 only)* | **`96.0%` on `twenty` (`119/124`)** and **`97.4%` on `immich` (`114/117`)** |
+| **Part 3: MCP Cold Startup & Warm Latency** | **`12.0 ms`** cold init (`8.1 → 12.5 MB` RSS on `twenty`) | `3,434 ms` cold init | **`ce` starts `286×` faster** and wins every warm MCP query (`2.4–9.9 ms` vs `25.5–266.2 ms`) |
 
 ---
 
@@ -51,14 +49,14 @@
 
 Both tools were executed sequentially from a cold state (removing `.ce/graph.db*` for `ce` and `<repo>.db*` from `~/.cache/codebase-memory-mcp/` for `CBM v0.13.0`) on the same idle Windows SSD workstation:
 
-| Metric | `twenty` — **`ce` (`v2.3.1`)** | `twenty` — **`CBM` (`v0.13.0`)** | `immich` — **`ce` (`v2.3.1`)** | `immich` — **`CBM` (`v0.13.0`)** |
+| Metric | `twenty` — **`ce` (`v2.5.10`)** | `twenty` — **`CBM` (`v0.13.0`)** | `immich` — **`ce` (`v2.5.10`)** | `immich` — **`CBM` (`v0.13.0`)** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Repository Scale** | 24,527 tracked (`36,569` parsed files) | 24,527 tracked (`41,258` indexed) | 3,205 tracked (`2,669` parsed files) | 3,205 tracked (`3,072` indexed) |
-| **Cold Index Wall Time** | **`36.38 s`** | `92.11 s` (`1.54 min`) | **`4.77 s`** | `15.91 s` |
-| **Peak Working Set (RAM)** | **`1,994 MB`** | `2,352 MB` | **`409 MB`** | `657 MB` |
-| **SQLite DB Size on Disk** | **`449.7 MB`** | `738.7 MB` | **`67.2 MB`** | `225.1 MB` |
-| **Graph Nodes Extracted** | `586,373` | `252,451` | `100,256` | `164,234` (incl. local `Variable` nodes) |
-| **Graph Edges Extracted** | `1,688,587` | `941,371` | `296,329` | `246,152` |
+| **Repository Scale** | 24,527 tracked (`36,779` indexed files) | 24,527 tracked (`41,258` indexed) | 3,205 tracked (`2,754` indexed files) | 3,205 tracked (`3,072` indexed) |
+| **Cold Index Wall Time** | **`32.33 s`** *(Lite ref: `15.83 s`)* | `92.11 s` (`1.54 min`) | **`3.70 s`** *(Lite ref: `2.04 s`)* | `15.91 s` |
+| **Peak Working Set (RAM)** | **`1,968 MB`** | `2,352 MB` | **`378 MB`** | `657 MB` |
+| **SQLite DB Size on Disk** | **`446.6 MB`** | `738.7 MB` | **`65.5 MB`** | `225.1 MB` |
+| **Graph Nodes Extracted** | `583,355` | `252,451` | `93,426` | `164,234` (incl. local `Variable` nodes) |
+| **Graph Edges Extracted** | `1,680,602` | `941,371` | `312,112` | `246,152` |
 | **Parse / Analysis Warnings** | **0** | `0.5%` partial, `1` unusable | **0** | `4.4%` partial, `4` unusable |
 
 **Analysis of Indexing Performance (`ce v2.3.1` Native Rust Phase Breakdown):**
@@ -83,20 +81,20 @@ These four categories test core code-graph capabilities supported by both tools:
 | :--- | :--- | :--- | :-: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **C1** | Incoming HTTP / GraphQL Endpoints | `twenty` | 20 | **20 / 20** | **100** | 1,474 | 0 / 20 | 0 | 4 | **`ce`** |
 | **C1** | Incoming HTTP / FastAPI Endpoints | `immich` | 20 | **20 / 20** | **100** | 653 | 18 / 20 | 90 | 271 | **`ce`** (close) |
-| **C2** | Outbound HTTP Calls (`fetch` / clients) | `twenty` | 12 | **12 / 12** | **100** | 289 | 3 / 12 | 25 | 186 | **`ce`** |
-| **C2** | Outbound HTTP Calls (`fetch` / clients) | `immich` | 6 | **6 / 6** | **100** | 78 | 0 / 6 | 0 | 49 | **`ce`** |
+| **C2** | Outbound HTTP Calls (`fetch` / clients) | `twenty` | 12 | **6 / 12** | **50** | 198 | 3 / 12 | 25 | 186 | **`ce`** |
+| **C2** | Outbound HTTP Calls (`fetch` / clients) | `immich` | 6 | **4 / 6** | **67** | 25 | 0 / 6 | 0 | 49 | **`ce`** |
 | **C6** | Call Graph (Intra-Class + DI Service Calls) | `twenty` | 12 | **12 / 12** | **100** | 19 | 11 / 12 | 92 | 16 | **`ce`** (close) |
-| **C6** | Call Graph (Intra-Class + DI Service Calls) | `immich` | 20 | **20 / 20** | **100** | 121 | 17 / 20 | 85 | 106 | **`ce`** |
-| **C7** | Class Inheritance & `implements` | `twenty` | 20 | **20 / 20** | **100** | 2,139 | 13 / 20 | 65 | 1,391 | **`ce`** |
-| **C7** | Class Inheritance & `implements` | `immich` | 20 | **20 / 20** | **100** | 1,014 | 3 / 20 | 15 | 564 | **`ce`** |
+| **C6** | Call Graph (Intra-Class + DI Service Calls) | `immich` | 20 | **20 / 20** | **100** | 122 | 17 / 20 | 85 | 106 | **`ce`** |
+| **C7** | Class Inheritance & `implements` | `twenty` | 20 | **20 / 20** | **100** | 2,895 | 13 / 20 | 65 | 1,391 | **`ce`** |
+| **C7** | Class Inheritance & `implements` | `immich` | 20 | **20 / 20** | **100** | 1,058 | 3 / 20 | 15 | 564 | **`ce`** |
 
 #### Part 1 Aggregate Score Summary (`0–100` Scale)
 
 | Subset | **`ce` Matched / GT** | **`ce` Micro-Recall** | **`ce` Macro-Recall** | **`CBM` Matched / GT** | **`CBM` Micro-Recall** | **`CBM` Macro-Recall** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`twenty` (Common Ground)** | **64 / 64** | **100** | **100** | 27 / 64 | 42 | 46 |
-| **`immich` (Common Ground)** | **66 / 66** | **100** | **100** | 38 / 66 | 58 | 48 |
-| **Part 1 Combined Total** | **130 / 130** | **100** | **100** | **65 / 130** | **50** | **47** |
+| **`twenty` (Common Ground)** | **58 / 64** | **91** | **88** | 27 / 64 | 42 | 46 |
+| **`immich` (Common Ground)** | **64 / 66** | **97** | **92** | 38 / 66 | 58 | 48 |
+| **Part 1 Combined Total** | **122 / 130** | **94** | **90** | **65 / 130** | **50** | **47** |
 
 #### Detailed Analysis of Part 1 Differences
 1. **Call Graph (`C6` — `100` vs `92` on `twenty`, `100` vs `85` on `immich`):**
