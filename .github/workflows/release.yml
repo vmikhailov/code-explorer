@@ -371,6 +371,33 @@ jobs:
             echo "Successfully updated vmikhailov/code-explorer-plugin to v${VERSION}."
           fi
 
+      - name: Sync Website Repo Version & Ontology
+        if: needs.resolve-tag.outputs.is_prerelease != 'true'
+        continue-on-error: true
+        env:
+          SITE_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN || secrets.GH_PAT }}
+          VERSION: ${{ needs.resolve-tag.outputs.version }}
+          SRC_REPO: ${{ github.workspace }}
+        run: |
+          if [ -z "$SITE_TOKEN" ]; then
+            echo "::warning::SITE_TOKEN is not configured; skipping vmikhailov/code-explorer-site version sync."
+            exit 0
+          fi
+
+          git clone "https://x-access-token:${SITE_TOKEN}@github.com/vmikhailov/code-explorer-site.git" /tmp/code-explorer-site
+          cd /tmp/code-explorer-site
+          node scripts/sync-upstream.mjs --from "$SRC_REPO" --version "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "vmikhailov/code-explorer-site is already at v${VERSION}."
+          else
+            git commit -m "chore(release): sync website version & ontology to v${VERSION}"
+            git push origin main
+            echo "Successfully updated vmikhailov/code-explorer-site to v${VERSION}."
+          fi
+
   package-and-publish-extension:
     name: Package & Publish 6 Platform VSIX Packages
     needs: [resolve-tag, build-matrix, create-release]
