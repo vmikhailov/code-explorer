@@ -1,0 +1,242 @@
+{
+  "ce": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.22
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 0.83
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 0.2
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 0.3
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 0.43
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 0.34
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 0.16
+    }
+  },
+  "cbm": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 8.51
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 7.75
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 7.98
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 8.29
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 7.97
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 7.48
+    }
+  },
+  "spannercg": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 5.25
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 2.57
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 2.75
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 4.69
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 3.64
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 1.98
+    }
+  },
+  "repowise": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 51.7
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 22.58
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 29.57
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 43.83
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 40.48
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 21.84
+    }
+  },
+  "crg": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 28.13
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 4.24
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 9.54
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 19.84
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 10.44
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 7.13
+    }
+  },
+  "graphify": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 12.36
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 3.56
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 6.35
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 8.87
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 5.06
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 5.98
+    }
+  },
+  "gortex": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.0
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 11.45
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 5.01
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 7.78
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 11.11
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 8.13
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 4.48
+    }
+  },
+  "ce_lite": {
+    "go": {
+      "rc": 0,
+      "wall_s": 0.16
+    },
+    "typescript": {
+      "rc": 0,
+      "wall_s": 0.59
+    },
+    "rust": {
+      "rc": 0,
+      "wall_s": 0.18
+    },
+    "csharp": {
+      "rc": 0,
+      "wall_s": 0.26
+    },
+    "java": {
+      "rc": 0,
+      "wall_s": 0.33
+    },
+    "kotlin": {
+      "rc": 0,
+      "wall_s": 0.3
+    },
+    "python": {
+      "rc": 0,
+      "wall_s": 0.13
+    }
+  }
+}

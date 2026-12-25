@@ -1,0 +1,4900 @@
+{
+  "languages": {
+    "go": {
+      "repo": "gin",
+      "oracle_kind": "go/types",
+      "prod_files": 53,
+      "direct_gt": 473,
+      "valid_prec": 589,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.22,
+          "emitted": 542,
+          "tp_direct": 473,
+          "tp_all": 531,
+          "fp": 11,
+          "fn": 0,
+          "recall_pct": 100.0,
+          "precision_pct": 98.0,
+          "f1_pct": 99.0,
+          "sample_fp": [
+            [
+              "context.go",
+              "Status",
+              "response_writer.go",
+              "WriteHeader"
+            ],
+            [
+              "context.go",
+              "Stream",
+              "response_writer.go",
+              "CloseNotify"
+            ],
+            [
+              "context.go",
+              "Stream",
+              "response_writer.go",
+              "Flush"
+            ],
+            [
+              "gin.go",
+              "serveError",
+              "response_writer.go",
+              "Write"
+            ],
+            [
+              "ginS/gins.go",
+              "<module_init>",
+              "gin.go",
+              "Default"
+            ],
+            [
+              "logger.go",
+              "<module_init>",
+              "logger.go",
+              "IsOutputColor"
+            ]
+          ],
+          "sample_fn": []
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.16,
+          "emitted": 542,
+          "tp_direct": 473,
+          "tp_all": 531,
+          "fp": 11,
+          "fn": 0,
+          "recall_pct": 100.0,
+          "precision_pct": 98.0,
+          "f1_pct": 99.0,
+          "sample_fp": [
+            [
+              "context.go",
+              "Status",
+              "response_writer.go",
+              "WriteHeader"
+            ],
+            [
+              "context.go",
+              "Stream",
+              "response_writer.go",
+              "CloseNotify"
+            ],
+            [
+              "context.go",
+              "Stream",
+              "response_writer.go",
+              "Flush"
+            ],
+            [
+              "gin.go",
+              "serveError",
+              "response_writer.go",
+              "Write"
+            ],
+            [
+              "ginS/gins.go",
+              "<module_init>",
+              "gin.go",
+              "Default"
+            ],
+            [
+              "logger.go",
+              "<module_init>",
+              "logger.go",
+              "IsOutputColor"
+            ]
+          ],
+          "sample_fn": []
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 0.0,
+          "emitted": 531,
+          "tp_direct": 438,
+          "tp_all": 480,
+          "fp": 51,
+          "fn": 35,
+          "recall_pct": 92.6,
+          "precision_pct": 90.4,
+          "f1_pct": 91.5,
+          "sample_fp": [
+            [
+              "binding/form_mapping.go",
+              "mapFormByTag",
+              "binding/form_mapping.go",
+              "formSource"
+            ],
+            [
+              "binding/form_mapping.go",
+              "mapping",
+              "gin.go",
+              "New"
+            ],
+            [
+              "binding/form_mapping.go",
+              "setWithProperType",
+              "gin.go",
+              "New"
+            ],
+            [
+              "binding/header.go",
+              "mapHeader",
+              "binding/header.go",
+              "headerSource"
+            ],
+            [
+              "binding/json.go",
+              "Bind",
+              "gin.go",
+              "New"
+            ],
+            [
+              "context.go",
+              "ClientIP",
+              "context.go",
+              "Context"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "binding/default_validator.go",
+              "ValidateStruct",
+              "binding/default_validator.go",
+              "ValidateStruct"
+            ],
+            [
+              "binding/form_mapping.go",
+              "mapping",
+              "binding/form_mapping.go",
+              "mapping"
+            ],
+            [
+              "binding/form_mapping.go",
+              "setWithProperType",
+              "binding/form_mapping.go",
+              "setWithProperType"
+            ],
+            [
+              "errors.go",
+              "ByType",
+              "errors.go",
+              "IsType"
+            ],
+            [
+              "gin.go",
+              "handleHTTPRequest",
+              "tree.go",
+              "getValue"
+            ],
+            [
+              "gin.go",
+              "iterate",
+              "gin.go",
+              "iterate"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 0.0,
+          "emitted": 665,
+          "tp_direct": 430,
+          "tp_all": 476,
+          "fp": 189,
+          "fn": 43,
+          "recall_pct": 90.9,
+          "precision_pct": 71.6,
+          "f1_pct": 80.1,
+          "sample_fp": [
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/bson.go",
+              "Bind"
+            ],
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/form.go",
+              "Bind"
+            ],
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/header.go",
+              "Bind"
+            ],
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/json.go",
+              "Bind"
+            ],
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/msgpack.go",
+              "Bind"
+            ],
+            [
+              "binding/binding.go",
+              "Bind",
+              "binding/plain.go",
+              "Bind"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "binding/bson.go",
+              "Bind",
+              "binding/bson.go",
+              "BindBody"
+            ],
+            [
+              "binding/default_validator.go",
+              "ValidateStruct",
+              "binding/default_validator.go",
+              "ValidateStruct"
+            ],
+            [
+              "binding/protobuf.go",
+              "Bind",
+              "binding/protobuf.go",
+              "BindBody"
+            ],
+            [
+              "errors.go",
+              "Errors",
+              "errors.go",
+              "Error"
+            ],
+            [
+              "errors.go",
+              "JSON",
+              "errors.go",
+              "JSON"
+            ],
+            [
+              "errors.go",
+              "JSON",
+              "errors.go",
+              "Last"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 0.0,
+          "emitted": 605,
+          "tp_direct": 458,
+          "tp_all": 502,
+          "fp": 103,
+          "fn": 15,
+          "recall_pct": 96.8,
+          "precision_pct": 83.0,
+          "f1_pct": 89.4,
+          "sample_fp": [
+            [
+              "binding/form_mapping.go",
+              "ErrConvertMapStringSlice",
+              "gin.go",
+              "New"
+            ],
+            [
+              "binding/form_mapping.go",
+              "ErrConvertToMapString",
+              "gin.go",
+              "New"
+            ],
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/form_mapping.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/header.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/multipart_form_mapping.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "_",
+              "binding/form_mapping.go",
+              "formSource"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "auth.go",
+              "BasicAuthForProxy",
+              "auth.go",
+              "searchCredential"
+            ],
+            [
+              "auth.go",
+              "BasicAuthForRealm",
+              "auth.go",
+              "searchCredential"
+            ],
+            [
+              "context.go",
+              "Handler",
+              "gin.go",
+              "Last"
+            ],
+            [
+              "context.go",
+              "HandlerName",
+              "gin.go",
+              "Last"
+            ],
+            [
+              "context.go",
+              "Param",
+              "tree.go",
+              "ByName"
+            ],
+            [
+              "gin.go",
+              "ServeHTTP",
+              "context.go",
+              "reset"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 0.0,
+          "emitted": 363,
+          "tp_direct": 331,
+          "tp_all": 351,
+          "fp": 12,
+          "fn": 142,
+          "recall_pct": 70.0,
+          "precision_pct": 96.7,
+          "f1_pct": 81.2,
+          "sample_fp": [
+            [
+              "binding/form_mapping.go",
+              "go",
+              "binding/form_mapping.go",
+              "formSource"
+            ],
+            [
+              "binding/form_mapping.go",
+              "mapFormByTag",
+              "binding/form_mapping.go",
+              "formSource"
+            ],
+            [
+              "binding/header.go",
+              "go",
+              "binding/header.go",
+              "headerSource"
+            ],
+            [
+              "binding/header.go",
+              "mapHeader",
+              "binding/header.go",
+              "headerSource"
+            ],
+            [
+              "gin.go",
+              "redirectRequest",
+              "render/redirect.go",
+              "Redirect"
+            ],
+            [
+              "gin.go",
+              "redirectRequest",
+              "render/text.go",
+              "String"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "auth.go",
+              "processAccounts",
+              "utils.go",
+              "assert1"
+            ],
+            [
+              "binding/form.go",
+              "Bind",
+              "binding/binding.go",
+              "validate"
+            ],
+            [
+              "binding/form.go",
+              "Bind",
+              "binding/form_mapping.go",
+              "mapForm"
+            ],
+            [
+              "binding/form.go",
+              "Bind",
+              "binding/form_mapping.go",
+              "mappingByPtr"
+            ],
+            [
+              "binding/header.go",
+              "Bind",
+              "binding/binding.go",
+              "validate"
+            ],
+            [
+              "binding/header.go",
+              "TrySet",
+              "binding/form_mapping.go",
+              "setByForm"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 0.0,
+          "emitted": 431,
+          "tp_direct": 374,
+          "tp_all": 397,
+          "fp": 34,
+          "fn": 99,
+          "recall_pct": 79.1,
+          "precision_pct": 92.1,
+          "f1_pct": 85.1,
+          "sample_fp": [
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/form_mapping.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/header.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "TrySet",
+              "binding/multipart_form_mapping.go",
+              "TrySet"
+            ],
+            [
+              "binding/form_mapping.go",
+              "mapFormByTag",
+              "binding/form_mapping.go",
+              "formSource"
+            ],
+            [
+              "binding/header.go",
+              "mapHeader",
+              "binding/header.go",
+              "headerSource"
+            ],
+            [
+              "codec/json/api.go",
+              "Marshal",
+              "codec/json/json.go",
+              "Marshal"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "auth.go",
+              "BasicAuthForProxy",
+              "auth.go",
+              "searchCredential"
+            ],
+            [
+              "auth.go",
+              "BasicAuthForProxy",
+              "context.go",
+              "Set"
+            ],
+            [
+              "auth.go",
+              "BasicAuthForRealm",
+              "auth.go",
+              "searchCredential"
+            ],
+            [
+              "auth.go",
+              "BasicAuthForRealm",
+              "context.go",
+              "Set"
+            ],
+            [
+              "binding/default_validator.go",
+              "ValidateStruct",
+              "binding/default_validator.go",
+              "ValidateStruct"
+            ],
+            [
+              "binding/form.go",
+              "Bind",
+              "binding/binding.go",
+              "validate"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 0.0,
+          "emitted": 634,
+          "tp_direct": 473,
+          "tp_all": 514,
+          "fp": 120,
+          "fn": 0,
+          "recall_pct": 100.0,
+          "precision_pct": 81.1,
+          "f1_pct": 89.5,
+          "sample_fp": [
+            [
+              "binding/default_validator.go",
+              "Error",
+              "binding/default_validator.go",
+              "Error"
+            ],
+            [
+              "binding/plain.go",
+              "BindBody",
+              "codec/json/json.go",
+              "Unmarshal"
+            ],
+            [
+              "codec/json/json.go",
+              "Unmarshal",
+              "binding/plain.go",
+              "BindBody"
+            ],
+            [
+              "context.go",
+              "ClientIP",
+              "context.go",
+              "String"
+            ],
+            [
+              "context.go",
+              "ClientIP",
+              "context.go",
+              "Value"
+            ],
+            [
+              "context.go",
+              "Cookie",
+              "context.go",
+              "Cookie"
+            ]
+          ],
+          "sample_fn": []
+        }
+      }
+    },
+    "typescript": {
+      "repo": "hono",
+      "oracle_kind": "tsc",
+      "prod_files": 157,
+      "direct_gt": 819,
+      "valid_prec": 1008,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.83,
+          "emitted": 865,
+          "tp_direct": 791,
+          "tp_all": 812,
+          "fp": 53,
+          "fn": 28,
+          "recall_pct": 96.6,
+          "precision_pct": 93.9,
+          "f1_pct": 95.2,
+          "sample_fp": [
+            [
+              "src/compose.ts",
+              "dispatch",
+              "src/hono-base.ts",
+              "handler"
+            ],
+            [
+              "src/context.ts",
+              "#notFoundHandler",
+              "src/context.ts",
+              "createResponseInstance"
+            ],
+            [
+              "src/context.ts",
+              "#renderer",
+              "src/context.ts",
+              "html"
+            ],
+            [
+              "src/helper/accepts/accepts.ts",
+              "accepts",
+              "src/router/reg-exp-router/matcher.ts",
+              "match"
+            ],
+            [
+              "src/helper/css/common.ts",
+              "<module_init>",
+              "src/helper/css/common.ts",
+              "cssCommon"
+            ],
+            [
+              "src/helper/css/index.ts",
+              "<module_init>",
+              "src/helper/css/index.ts",
+              "createCssContext"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/context.ts",
+              "notFound",
+              "src/context.ts",
+              "createResponseInstance"
+            ],
+            [
+              "src/context.ts",
+              "render",
+              "src/context.ts",
+              "html"
+            ],
+            [
+              "src/helper/ssg/middleware.ts",
+              "ssgParams",
+              "src/context.ts",
+              "notFound"
+            ],
+            [
+              "src/helper/testing/index.ts",
+              "customFetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/hono-base.ts",
+              "constructor",
+              "src/hono-base.ts",
+              "#addRoute"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.59,
+          "emitted": 865,
+          "tp_direct": 791,
+          "tp_all": 812,
+          "fp": 53,
+          "fn": 28,
+          "recall_pct": 96.6,
+          "precision_pct": 93.9,
+          "f1_pct": 95.2,
+          "sample_fp": [
+            [
+              "src/compose.ts",
+              "dispatch",
+              "src/hono-base.ts",
+              "handler"
+            ],
+            [
+              "src/context.ts",
+              "#notFoundHandler",
+              "src/context.ts",
+              "createResponseInstance"
+            ],
+            [
+              "src/context.ts",
+              "#renderer",
+              "src/context.ts",
+              "html"
+            ],
+            [
+              "src/helper/accepts/accepts.ts",
+              "accepts",
+              "src/router/reg-exp-router/matcher.ts",
+              "match"
+            ],
+            [
+              "src/helper/css/common.ts",
+              "<module_init>",
+              "src/helper/css/common.ts",
+              "cssCommon"
+            ],
+            [
+              "src/helper/css/index.ts",
+              "<module_init>",
+              "src/helper/css/index.ts",
+              "createCssContext"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/context.ts",
+              "notFound",
+              "src/context.ts",
+              "createResponseInstance"
+            ],
+            [
+              "src/context.ts",
+              "render",
+              "src/context.ts",
+              "html"
+            ],
+            [
+              "src/helper/ssg/middleware.ts",
+              "ssgParams",
+              "src/context.ts",
+              "notFound"
+            ],
+            [
+              "src/helper/testing/index.ts",
+              "customFetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/hono-base.ts",
+              "constructor",
+              "src/hono-base.ts",
+              "#addRoute"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 8.51,
+          "emitted": 824,
+          "tp_direct": 700,
+          "tp_all": 703,
+          "fp": 121,
+          "fn": 119,
+          "recall_pct": 85.5,
+          "precision_pct": 85.3,
+          "f1_pct": 85.4,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/client/utils.ts",
+              "buildSearchParams"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "ClientRequestImpl"
+            ],
+            [
+              "src/client/fetch-result-please.ts",
+              "fetchRP",
+              "src/client/fetch-result-please.ts",
+              "DetailedError"
+            ],
+            [
+              "src/compose.ts",
+              "dispatch",
+              "src/hono-base.ts",
+              "onError"
+            ],
+            [
+              "src/context.ts",
+              "createResponseInstance",
+              "src/client/types.ts",
+              "Response"
+            ],
+            [
+              "src/context.ts",
+              "req",
+              "src/request.ts",
+              "HonoRequest"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/utils.ts",
+              "deepMerge",
+              "src/client/utils.ts",
+              "deepMerge"
+            ],
+            [
+              "src/compose.ts",
+              "dispatch",
+              "src/compose.ts",
+              "dispatch"
+            ],
+            [
+              "src/helper/accepts/accepts.ts",
+              "accepts",
+              "src/request.ts",
+              "header"
+            ],
+            [
+              "src/helper/cookie/index.ts",
+              "setCookie",
+              "src/context.ts",
+              "header"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 5.25,
+          "emitted": 1028,
+          "tp_direct": 628,
+          "tp_all": 648,
+          "fp": 380,
+          "fn": 191,
+          "recall_pct": 76.7,
+          "precision_pct": 63.0,
+          "f1_pct": 69.2,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "appendQueryParams",
+              "src/jsx/base.ts",
+              "toString"
+            ],
+            [
+              "src/client/client.ts",
+              "createProxy",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/client/utils.ts",
+              "buildSearchParams"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/context.ts",
+              "set"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/types.ts",
+              "webSocket"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/jsx/base.ts",
+              "toString"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "get",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "establishWebSocket"
+            ],
+            [
+              "src/context.ts",
+              "res",
+              "src/context.ts",
+              "#newResponse"
+            ],
+            [
+              "src/context.ts",
+              "res",
+              "src/context.ts",
+              "setDefaultContentType"
+            ],
+            [
+              "src/helper/accepts/accepts.ts",
+              "accepts",
+              "src/request.ts",
+              "header"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 51.7,
+          "emitted": 791,
+          "tp_direct": 595,
+          "tp_all": 597,
+          "fp": 194,
+          "fn": 224,
+          "recall_pct": 72.6,
+          "precision_pct": 75.5,
+          "f1_pct": 74.0,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "createProxy",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "ClientRequestImpl"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "deepMerge"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "mergePath"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "removeIndexString"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "get",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "establishWebSocket"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/utils.ts",
+              "deepMerge"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 28.13,
+          "emitted": 859,
+          "tp_direct": 691,
+          "tp_all": 695,
+          "fp": 164,
+          "fn": 128,
+          "recall_pct": 84.4,
+          "precision_pct": 80.9,
+          "f1_pct": 82.6,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "ClientRequestImpl"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "establishWebSocket"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "deepMerge"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "mergePath"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "establishWebSocket"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/utils.ts",
+              "deepMerge"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/utils.ts",
+              "mergePath"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 12.36,
+          "emitted": 873,
+          "tp_direct": 674,
+          "tp_all": 693,
+          "fp": 180,
+          "fn": 145,
+          "recall_pct": 82.3,
+          "precision_pct": 79.4,
+          "f1_pct": 80.8,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "ClientRequestImpl"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "deepMerge"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "mergePath"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/utils.ts",
+              "removeIndexString"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "get",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "establishWebSocket"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "fetch"
+            ],
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/utils.ts",
+              "deepMerge"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 11.45,
+          "emitted": 894,
+          "tp_direct": 709,
+          "tp_all": 719,
+          "fp": 175,
+          "fn": 110,
+          "recall_pct": 86.6,
+          "precision_pct": 80.4,
+          "f1_pct": 83.4,
+          "sample_fp": [
+            [
+              "src/client/client.ts",
+              "proxyCallback",
+              "src/client/client.ts",
+              "createProxy"
+            ],
+            [
+              "src/client/client.ts",
+              "ts",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "ts",
+              "src/client/utils.ts",
+              "buildSearchParams"
+            ],
+            [
+              "src/client/client.ts",
+              "ts",
+              "src/client/utils.ts",
+              "removeIndexString"
+            ],
+            [
+              "src/client/client.ts",
+              "ts",
+              "src/client/utils.ts",
+              "replaceUrlParam"
+            ],
+            [
+              "src/client/client.ts",
+              "ts",
+              "src/context.ts",
+              "set"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/client/client.ts",
+              "appendQueryParams"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/client/utils.ts",
+              "removeIndexString"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/client/utils.ts",
+              "replaceUrlParam"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/hono-base.ts",
+              "request"
+            ],
+            [
+              "src/client/client.ts",
+              "fetch",
+              "src/utils/cookie.ts",
+              "serialize"
+            ],
+            [
+              "src/client/client.ts",
+              "hc",
+              "src/client/client.ts",
+              "createProxy"
+            ]
+          ]
+        }
+      }
+    },
+    "rust": {
+      "repo": "serde_json",
+      "oracle_kind": "rustc-mir",
+      "prod_files": 37,
+      "direct_gt": 976,
+      "valid_prec": 1560,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.2,
+          "emitted": 1201,
+          "tp_direct": 818,
+          "tp_all": 1054,
+          "fp": 147,
+          "fn": 158,
+          "recall_pct": 83.8,
+          "precision_pct": 87.8,
+          "f1_pct": 85.7,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "<module_init>",
+              "src/de.rs",
+              "deserialize_number"
+            ],
+            [
+              "src/de.rs",
+              "<module_init>",
+              "src/de.rs",
+              "deserialize_numeric_key"
+            ],
+            [
+              "src/de.rs",
+              "next_element_seed",
+              "src/lib.rs",
+              "tri"
+            ],
+            [
+              "src/de.rs",
+              "next_key_seed",
+              "src/lib.rs",
+              "tri"
+            ],
+            [
+              "src/error.rs",
+              "from",
+              "src/io/core.rs",
+              "new"
+            ],
+            [
+              "src/error.rs",
+              "source",
+              "src/error.rs",
+              "source"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/read.rs",
+              "deref"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_char",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_identifier",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_ignored_any",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_map",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_newtype_struct",
+              "src/value/partial_eq.rs",
+              "eq"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.18,
+          "emitted": 1201,
+          "tp_direct": 818,
+          "tp_all": 1054,
+          "fp": 147,
+          "fn": 158,
+          "recall_pct": 83.8,
+          "precision_pct": 87.8,
+          "f1_pct": 85.7,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "<module_init>",
+              "src/de.rs",
+              "deserialize_number"
+            ],
+            [
+              "src/de.rs",
+              "<module_init>",
+              "src/de.rs",
+              "deserialize_numeric_key"
+            ],
+            [
+              "src/de.rs",
+              "next_element_seed",
+              "src/lib.rs",
+              "tri"
+            ],
+            [
+              "src/de.rs",
+              "next_key_seed",
+              "src/lib.rs",
+              "tri"
+            ],
+            [
+              "src/error.rs",
+              "from",
+              "src/io/core.rs",
+              "new"
+            ],
+            [
+              "src/error.rs",
+              "source",
+              "src/error.rs",
+              "source"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/read.rs",
+              "deref"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_char",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_identifier",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_ignored_any",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_map",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_newtype_struct",
+              "src/value/partial_eq.rs",
+              "eq"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 7.75,
+          "emitted": 1011,
+          "tp_direct": 644,
+          "tp_all": 731,
+          "fp": 280,
+          "fn": 332,
+          "recall_pct": 66.0,
+          "precision_pct": 72.3,
+          "f1_pct": 69.0,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/error.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/map.rs",
+              "clear"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/raw.rs",
+              "visit_borrowed_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/error.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bytes",
+              "src/error.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bytes",
+              "src/map.rs",
+              "clear"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "new"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_any_number"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_ident"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_whitespace"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/read.rs",
+              "parse_str"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 2.57,
+          "emitted": 1296,
+          "tp_direct": 538,
+          "tp_all": 624,
+          "fp": 672,
+          "fn": 438,
+          "recall_pct": 55.1,
+          "precision_pct": 48.1,
+          "f1_pct": 51.4,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/map.rs",
+              "clear"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/map.rs",
+              "visit_unit"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/number.rs",
+              "visit_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/raw.rs",
+              "visit_borrowed_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/ser.rs",
+              "Ok"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "new"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_any_number"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_ident"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_whitespace"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/read.rs",
+              "parse_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/de.rs",
+              "parse_ident"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 22.58,
+          "emitted": 886,
+          "tp_direct": 566,
+          "tp_all": 595,
+          "fp": 291,
+          "fn": 410,
+          "recall_pct": 58.0,
+          "precision_pct": 67.2,
+          "f1_pct": 62.2,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bytes",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_enum",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_map",
+              "src/de.rs",
+              "Err"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_number",
+              "src/de.rs",
+              "Err"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "eat_char"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "end_map"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "end_seq"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_any_number"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_ident"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 4.24,
+          "emitted": 471,
+          "tp_direct": 382,
+          "tp_all": 407,
+          "fp": 64,
+          "fn": 594,
+          "recall_pct": 39.1,
+          "precision_pct": 86.4,
+          "f1_pct": 53.9,
+          "sample_fp": [
+            [
+              "src/io/core.rs",
+              "write_all",
+              "src/io/core.rs",
+              "write"
+            ],
+            [
+              "src/lexical/algorithm.rs",
+              "fallback_path",
+              "src/lexical/algorithm.rs",
+              "moderate_path"
+            ],
+            [
+              "src/lexical/algorithm.rs",
+              "fallback_path",
+              "src/lexical/float.rs",
+              "into_float"
+            ],
+            [
+              "src/lexical/algorithm.rs",
+              "moderate_path",
+              "src/lexical/algorithm.rs",
+              "multiply_exponent_extended"
+            ],
+            [
+              "src/lexical/cached.rs",
+              "get_powers",
+              "src/lexical/cached_float80.rs",
+              "get_powers"
+            ],
+            [
+              "src/lexical/digit.rs",
+              "to_digit",
+              "src/lexical/digit.rs",
+              "to_digit"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "eat_char"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "end_map"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "end_seq"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "fix_position"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "new"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_any_number"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 3.56,
+          "emitted": 668,
+          "tp_direct": 477,
+          "tp_all": 545,
+          "fp": 123,
+          "fn": 499,
+          "recall_pct": 48.9,
+          "precision_pct": 81.6,
+          "f1_pct": 61.1,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "check_recursion!"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_enum",
+              "src/de.rs",
+              "check_recursion!"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_map",
+              "src/de.rs",
+              "check_recursion!"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_seq",
+              "src/de.rs",
+              "check_recursion!"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_struct",
+              "src/de.rs",
+              "check_recursion!"
+            ],
+            [
+              "src/de.rs",
+              "into_iter",
+              "src/de.rs",
+              "byte_offset"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "new"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_any_number"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_ident"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "parse_whitespace"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/read.rs",
+              "parse_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/de.rs",
+              "parse_ident"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 5.01,
+          "emitted": 1253,
+          "tp_direct": 754,
+          "tp_all": 812,
+          "fp": 441,
+          "fn": 222,
+          "recall_pct": 77.3,
+          "precision_pct": 64.8,
+          "f1_pct": 70.5,
+          "sample_fp": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_any"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_byte_buf"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_bytes"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_char"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_identifier"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/de.rs",
+              "deserialize_ignored_any"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/de.rs",
+              "deserialize_any",
+              "src/read.rs",
+              "parse_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/de.rs",
+              "peek"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/read.rs",
+              "deref"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bool",
+              "src/read.rs",
+              "parse_str"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_bytes",
+              "src/read.rs",
+              "parse_str_raw"
+            ],
+            [
+              "src/de.rs",
+              "deserialize_map",
+              "src/de.rs",
+              "deserialize_any"
+            ]
+          ]
+        }
+      }
+    },
+    "csharp": {
+      "repo": "fluentvalidation",
+      "oracle_kind": "roslyn",
+      "prod_files": 141,
+      "direct_gt": 336,
+      "valid_prec": 524,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.3,
+          "emitted": 396,
+          "tp_direct": 323,
+          "tp_all": 388,
+          "fp": 8,
+          "fn": 13,
+          "recall_pct": 96.1,
+          "precision_pct": 98.0,
+          "f1_pct": 97.0,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AssemblyScanner.cs",
+              "Execute",
+              "src/FluentValidation/DefaultValidatorOptions.cs",
+              "Where"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAndThrow",
+              "src/FluentValidation/IValidator.cs",
+              "Validate"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAndThrowAsync",
+              "src/FluentValidation/IValidator.cs",
+              "ValidateAsync"
+            ],
+            [
+              "src/FluentValidation/Internal/AccessorCache.cs",
+              "GetCachedAccessor",
+              "src/FluentValidation/Internal/ExtensionsInternal.cs",
+              "GetOrAdd"
+            ],
+            [
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "Condition",
+              "src/FluentValidation/IValidationContext.cs",
+              "GetFromNonGenericContext"
+            ],
+            [
+              "src/FluentValidation/Internal/RuleBase.cs",
+              "set",
+              "src/FluentValidation/Internal/ExtensionsInternal.cs",
+              "SplitPascalCase"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "ExclusiveBetween",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "GreaterThan",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "GreaterThanOrEqualTo",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "InclusiveBetween",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "LessThan",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "LessThanOrEqualTo",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.26,
+          "emitted": 396,
+          "tp_direct": 323,
+          "tp_all": 388,
+          "fp": 8,
+          "fn": 13,
+          "recall_pct": 96.1,
+          "precision_pct": 98.0,
+          "f1_pct": 97.0,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AssemblyScanner.cs",
+              "Execute",
+              "src/FluentValidation/DefaultValidatorOptions.cs",
+              "Where"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAndThrow",
+              "src/FluentValidation/IValidator.cs",
+              "Validate"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAndThrowAsync",
+              "src/FluentValidation/IValidator.cs",
+              "ValidateAsync"
+            ],
+            [
+              "src/FluentValidation/Internal/AccessorCache.cs",
+              "GetCachedAccessor",
+              "src/FluentValidation/Internal/ExtensionsInternal.cs",
+              "GetOrAdd"
+            ],
+            [
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "Condition",
+              "src/FluentValidation/IValidationContext.cs",
+              "GetFromNonGenericContext"
+            ],
+            [
+              "src/FluentValidation/Internal/RuleBase.cs",
+              "set",
+              "src/FluentValidation/Internal/ExtensionsInternal.cs",
+              "SplitPascalCase"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "ExclusiveBetween",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "GreaterThan",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "GreaterThanOrEqualTo",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "InclusiveBetween",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "LessThan",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "LessThanOrEqualTo",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "SetValidator"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 7.98,
+          "emitted": 453,
+          "tp_direct": 255,
+          "tp_all": 301,
+          "fp": 152,
+          "fn": 81,
+          "recall_pct": 75.9,
+          "precision_pct": 66.4,
+          "f1_pct": 70.9,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "CreateDescriptor",
+              "src/FluentValidation/ValidatorDescriptor.cs",
+              "ValidatorDescriptor"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RaiseValidationException",
+              "src/FluentValidation/ValidationException.cs",
+              "ValidationException"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "ConditionBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "UnlessAsync",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "AsyncConditionBuilder"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "Add"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "Add"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "Add"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleSet",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "OnItemAdded"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 2.75,
+          "emitted": 455,
+          "tp_direct": 253,
+          "tp_all": 325,
+          "fp": 130,
+          "fn": 83,
+          "recall_pct": 75.3,
+          "precision_pct": 71.4,
+          "f1_pct": 73.3,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AssemblyScanner.cs",
+              "Execute",
+              "src/FluentValidation/DefaultValidatorOptions.cs",
+              "Where"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "Validate",
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "Validate"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAsync",
+              "src/FluentValidation/DefaultValidatorExtensions_Validate.cs",
+              "ValidateAsync"
+            ],
+            [
+              "src/FluentValidation/IValidationRule.cs",
+              "AddAsyncValidator",
+              "src/FluentValidation/Internal/RuleBase.cs",
+              "AddAsyncValidator"
+            ],
+            [
+              "src/FluentValidation/IValidationRule.cs",
+              "AddValidator",
+              "src/FluentValidation/Internal/RuleBase.cs",
+              "AddValidator"
+            ],
+            [
+              "src/FluentValidation/IValidationRule.cs",
+              "SetDisplayName",
+              "src/FluentValidation/Internal/RuleBase.cs",
+              "SetDisplayName"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/IncludeRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "Add"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/PropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "Add"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/CollectionPropertyRule.cs",
+              "Create"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 29.57,
+          "emitted": 526,
+          "tp_direct": 253,
+          "tp_all": 327,
+          "fp": 199,
+          "fn": 83,
+          "recall_pct": 75.3,
+          "precision_pct": 62.2,
+          "f1_pct": 68.1,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "ClassLevelCascadeMode",
+              "src/FluentValidation/AbstractValidator.cs",
+              "_classLevelCascadeMode"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "CreateDescriptor",
+              "src/FluentValidation/ValidatorDescriptor.cs",
+              "ValidatorDescriptor"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RaiseValidationException",
+              "src/FluentValidation/ValidationException.cs",
+              "ValidationException"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleLevelCascadeMode",
+              "src/FluentValidation/AbstractValidator.cs",
+              "_ruleLevelCascadeMode"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/IncludeRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/PropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/CollectionPropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "Unless"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "UnlessAsync",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "UnlessAsync"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Validate",
+              "src/FluentValidation/IValidationContext.cs",
+              "GetFromNonGenericContext"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 9.54,
+          "emitted": 272,
+          "tp_direct": 153,
+          "tp_all": 170,
+          "fp": 102,
+          "fn": 183,
+          "recall_pct": 45.5,
+          "precision_pct": 62.5,
+          "f1_pct": 52.7,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "CreateDescriptor",
+              "src/FluentValidation/ValidatorDescriptor.cs",
+              "ValidatorDescriptor"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RaiseValidationException",
+              "src/FluentValidation/ValidationException.cs",
+              "ValidationException"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "ConditionBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "UnlessAsync",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "AsyncConditionBuilder"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/IncludeRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/PropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/CollectionPropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless",
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 6.35,
+          "emitted": 418,
+          "tp_direct": 231,
+          "tp_all": 275,
+          "fp": 143,
+          "fn": 105,
+          "recall_pct": 68.8,
+          "precision_pct": 65.8,
+          "f1_pct": 67.2,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "CreateDescriptor",
+              "src/FluentValidation/ValidatorDescriptor.cs",
+              "ValidatorDescriptor"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RaiseValidationException",
+              "src/FluentValidation/ValidationException.cs",
+              "ValidationException"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/RuleBuilder.cs",
+              "RuleBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Unless",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "ConditionBuilder"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "UnlessAsync",
+              "src/FluentValidation/Internal/ConditionBuilder.cs",
+              "AsyncConditionBuilder"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/IncludeRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/PropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/CollectionPropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Validate",
+              "src/FluentValidation/IValidationContext.cs",
+              "GetFromNonGenericContext"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "ValidateAsync",
+              "src/FluentValidation/IValidationContext.cs",
+              "GetFromNonGenericContext"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Custom",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Must"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 7.78,
+          "emitted": 576,
+          "tp_direct": 269,
+          "tp_all": 347,
+          "fp": 229,
+          "fn": 67,
+          "recall_pct": 80.1,
+          "precision_pct": 60.2,
+          "f1_pct": 68.8,
+          "sample_fp": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Validate",
+              "src/FluentValidation/IValidator.cs",
+              "Validate"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "ValidateAsync",
+              "src/FluentValidation/IValidator.cs",
+              "ValidateAsync"
+            ],
+            [
+              "src/FluentValidation/AssemblyScanner.cs",
+              "Execute",
+              "src/FluentValidation/DefaultValidatorOptions.cs",
+              "Where"
+            ],
+            [
+              "src/FluentValidation/AssemblyScanner.cs",
+              "GetEnumerator",
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Equal",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Length"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Equal",
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "Matches"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "GetEnumerator",
+              "src/FluentValidation/Internal/TrackingCollection.cs",
+              "GetEnumerator"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "Include",
+              "src/FluentValidation/Internal/IncludeRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleFor",
+              "src/FluentValidation/Internal/PropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AbstractValidator.cs",
+              "RuleForEach",
+              "src/FluentValidation/Internal/CollectionPropertyRule.cs",
+              "Create"
+            ],
+            [
+              "src/FluentValidation/AsyncValidatorInvokedSynchronouslyException.cs",
+              "AsyncValidatorInvokedSynchronouslyException",
+              "src/FluentValidation/AsyncValidatorInvokedSynchronouslyException.cs",
+              "BuildMessage"
+            ],
+            [
+              "src/FluentValidation/DefaultValidatorExtensions.cs",
+              "ChildRules",
+              "src/FluentValidation/DefaultValidatorOptions.cs",
+              "Configurable"
+            ]
+          ]
+        }
+      }
+    },
+    "java": {
+      "repo": "gson",
+      "oracle_kind": "javac-bytecode",
+      "prod_files": 87,
+      "direct_gt": 964,
+      "valid_prec": 1937,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.43,
+          "emitted": 991,
+          "tp_direct": 948,
+          "tp_all": 965,
+          "fp": 26,
+          "fn": 16,
+          "recall_pct": 98.3,
+          "precision_pct": 97.4,
+          "f1_pct": 97.9,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/JsonStreamParser.java",
+              "JsonStreamParser",
+              "gson/src/main/java/com/google/gson/stream/JsonReader.java",
+              "setStrictness"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/LongSerializationPolicy.java",
+              "serialize",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "toString"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "newDefaultConstructor",
+              "gson/src/main/java/com/google/gson/internal/reflect/ReflectionHelper.java",
+              "constructorToString"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "newDefaultConstructor",
+              "gson/src/main/java/com/google/gson/internal/reflect/ReflectionHelper.java",
+              "createExceptionForUnexpectedIllegalAccess"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/JsonArray.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/JsonObject.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/Excluder.java",
+              "delegate",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getDelegateAdapter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "next",
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "nextNode"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java",
+              "read",
+              "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java",
+              "deserialize"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/bind/JavaTimeTypeAdapterFactory.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.33,
+          "emitted": 991,
+          "tp_direct": 948,
+          "tp_all": 965,
+          "fp": 26,
+          "fn": 16,
+          "recall_pct": 98.3,
+          "precision_pct": 97.4,
+          "f1_pct": 97.9,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/JsonStreamParser.java",
+              "JsonStreamParser",
+              "gson/src/main/java/com/google/gson/stream/JsonReader.java",
+              "setStrictness"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/LongSerializationPolicy.java",
+              "serialize",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "toString"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "newDefaultConstructor",
+              "gson/src/main/java/com/google/gson/internal/reflect/ReflectionHelper.java",
+              "constructorToString"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "newDefaultConstructor",
+              "gson/src/main/java/com/google/gson/internal/reflect/ReflectionHelper.java",
+              "createExceptionForUnexpectedIllegalAccess"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/JsonArray.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/JsonObject.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/Excluder.java",
+              "delegate",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getDelegateAdapter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "next",
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "nextNode"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java",
+              "read",
+              "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java",
+              "deserialize"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/bind/JavaTimeTypeAdapterFactory.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 8.29,
+          "emitted": 1015,
+          "tp_direct": 626,
+          "tp_all": 760,
+          "fp": 255,
+          "fn": 338,
+          "recall_pct": 64.9,
+          "precision_pct": 74.9,
+          "f1_pct": 69.6,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withIndent",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withNewline",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withSpaceAfterSeparators",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "ConstructorConstructor"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "translateName",
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "separateCamelCase"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "translateName",
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "upperCaseFirstLetter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "assertFullConsumption",
+              "gson/src/main/java/com/google/gson/stream/JsonReader.java",
+              "peek"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "getRawType"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/stream/JsonReader.java",
+              "peek"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 4.69,
+          "emitted": 1173,
+          "tp_direct": 861,
+          "tp_all": 893,
+          "fp": 280,
+          "fn": 103,
+          "recall_pct": 89.3,
+          "precision_pct": 76.1,
+          "f1_pct": 82.2,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotation",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotation"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations",
+              "gson/src/main/java/com/google/gson/JsonArray.java",
+              "asList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaredClass",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "getType"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaringClass",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaringClass"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getName",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getName"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "translateName",
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "separateCamelCase"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "translateName",
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "upperCaseFirstLetter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "getRawType"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "toJson",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "write",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 43.83,
+          "emitted": 1237,
+          "tp_direct": 946,
+          "tp_all": 1000,
+          "fp": 237,
+          "fn": 18,
+          "recall_pct": 98.1,
+          "precision_pct": 80.8,
+          "f1_pct": 88.7,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FieldNamingStrategy.java",
+              "translateName",
+              "gson/src/main/java/com/google/gson/FieldNamingPolicy.java",
+              "translateName"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withIndent",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withNewline",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withSpaceAfterSeparators",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/JsonObject.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "clear",
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "clear"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ReflectionAccessFilterHelper.java",
+              "canAccess",
+              "gson/src/main/java/com/google/gson/internal/ReflectionAccessFilterHelper.java",
+              "canAccess"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/ReflectionAccessFilterHelper.java",
+              "isAndroidType",
+              "gson/src/main/java/com/google/gson/internal/ReflectionAccessFilterHelper.java",
+              "isAndroidType"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 19.84,
+          "emitted": 1154,
+          "tp_direct": 848,
+          "tp_all": 883,
+          "fp": 271,
+          "fn": 116,
+          "recall_pct": 88.0,
+          "precision_pct": 76.5,
+          "f1_pct": 81.8,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "java",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withIndent",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withNewline",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withSpaceAfterSeparators",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getAdapter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getAdapter",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getDelegateAdapter",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getAdapter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "toJson",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getAdapter"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 8.87,
+          "emitted": 1055,
+          "tp_direct": 910,
+          "tp_all": 927,
+          "fp": 128,
+          "fn": 54,
+          "recall_pct": 94.4,
+          "precision_pct": 87.9,
+          "f1_pct": 91.0,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withIndent",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withNewline",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "withSpaceAfterSeparators",
+              "gson/src/main/java/com/google/gson/FormattingStyle.java",
+              "FormattingStyle"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "createFactories"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "newImmutableList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "Gson",
+              "gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java",
+              "ConstructorConstructor"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/JsonArray.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/JsonObject.java",
+              "deepCopy",
+              "gson/src/main/java/com/google/gson/JsonElement.java",
+              "deepCopy"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "read"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write",
+              "gson/src/main/java/com/google/gson/TypeAdapter.java",
+              "write"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/Excluder.java",
+              "delegate",
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getDelegateAdapter"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "clear",
+              "gson/src/main/java/com/google/gson/internal/LinkedTreeMap.java",
+              "clear"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 11.11,
+          "emitted": 1263,
+          "tp_direct": 910,
+          "tp_all": 965,
+          "fp": 298,
+          "fn": 54,
+          "recall_pct": 94.4,
+          "precision_pct": 76.4,
+          "f1_pct": 84.5,
+          "sample_fp": [
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotation",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotation"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getAnnotations",
+              "gson/src/main/java/com/google/gson/JsonArray.java",
+              "asList"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaredClass",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "getType"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaringClass",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getDeclaringClass"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getName",
+              "gson/src/main/java/com/google/gson/FieldAttributes.java",
+              "getName"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "fromJson",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "getAdapter",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/Gson.java",
+              "toJson",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "addDateTypeAdapters",
+              "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java",
+              "createAdapterFactory"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "registerTypeAdapter",
+              "gson/src/main/java/com/google/gson/internal/bind/TypeAdapters.java",
+              "newFactory"
+            ],
+            [
+              "gson/src/main/java/com/google/gson/GsonBuilder.java",
+              "registerTypeAdapter",
+              "gson/src/main/java/com/google/gson/reflect/TypeToken.java",
+              "get"
+            ]
+          ]
+        }
+      }
+    },
+    "kotlin": {
+      "repo": "kotlinpoet",
+      "oracle_kind": "kotlinc-bytecode",
+      "prod_files": 40,
+      "direct_gt": 628,
+      "valid_prec": 1207,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.34,
+          "emitted": 632,
+          "tp_direct": 533,
+          "tp_all": 564,
+          "fp": 68,
+          "fn": 95,
+          "recall_pct": 84.9,
+          "precision_pct": 89.2,
+          "f1_pct": 87.0,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Annotatable.kt",
+              "addAnnotation",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/ClassName.kt",
+              "asClassName"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.3,
+          "emitted": 632,
+          "tp_direct": 533,
+          "tp_all": 564,
+          "fp": 68,
+          "fn": 95,
+          "recall_pct": 84.9,
+          "precision_pct": 89.2,
+          "f1_pct": 87.0,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Annotatable.kt",
+              "addAnnotation",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/ClassName.kt",
+              "asClassName"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 7.97,
+          "emitted": 438,
+          "tp_direct": 293,
+          "tp_all": 294,
+          "fp": 144,
+          "fn": 335,
+          "recall_pct": 46.7,
+          "precision_pct": 67.1,
+          "f1_pct": 55.0,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "contains"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "emitCurrentLine",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodeBlock.kt",
+              "clear"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "emitSegmentRange",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "newline",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "copy",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "NameAllocator"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 3.64,
+          "emitted": 618,
+          "tp_direct": 360,
+          "tp_all": 394,
+          "fp": 224,
+          "fn": 268,
+          "recall_pct": 57.3,
+          "precision_pct": 63.8,
+          "f1_pct": 60.4,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "appendCodePoint",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "appendCodePoint"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "charCount",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "charCount"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "codePointAt",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "isJavaIdentifierPart",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "isJavaIdentifierStart",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "isLowerCase",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "isLowerCase"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 40.48,
+          "emitted": 570,
+          "tp_direct": 338,
+          "tp_all": 353,
+          "fp": 217,
+          "fn": 290,
+          "recall_pct": 53.8,
+          "precision_pct": 61.9,
+          "f1_pct": 57.6,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "importString",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNecessary"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "importString",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeSegmentsIfNecessary"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "copy",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "NameAllocator"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "CodePoint"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "appendCodePoint"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "toHexStr"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNecessary",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfAllCharactersAreUnderscore"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 10.44,
+          "emitted": 376,
+          "tp_direct": 179,
+          "tp_all": 211,
+          "fp": 165,
+          "fn": 449,
+          "recall_pct": 28.5,
+          "precision_pct": 56.1,
+          "f1_pct": 37.8,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "copy",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "NameAllocator"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "isJavaIdentifierPart"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 5.06,
+          "emitted": 444,
+          "tp_direct": 295,
+          "tp_all": 311,
+          "fp": 133,
+          "fn": 333,
+          "recall_pct": 47.0,
+          "precision_pct": 70.0,
+          "f1_pct": 56.2,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "CodePoint"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/CodePoint.kt",
+              "appendCodePoint"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 8.13,
+          "emitted": 589,
+          "tp_direct": 372,
+          "tp_all": 408,
+          "fp": 181,
+          "fn": 256,
+          "recall_pct": 59.2,
+          "precision_pct": 69.3,
+          "f1_pct": 63.9,
+          "sample_fp": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "compareTo"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "component1",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNecessary"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Import.kt",
+              "component1",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeSegmentsIfNecessary"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "append"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/LineWrapper.kt",
+              "appendNonWrapping",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "contains"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName",
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "newName"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/NameAllocator.kt",
+              "toJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/CodePoint.jvm.kt",
+              "codePointAt"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeAsAlias",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierPart"
+            ],
+            [
+              "kotlinpoet/src/commonMain/kotlin/com/squareup/kotlinpoet/Util.kt",
+              "escapeIfNotJavaIdentifier",
+              "kotlinpoet/src/jvmMain/kotlin/com/squareup/kotlinpoet/Util.jvm.kt",
+              "isJavaIdentifierStart"
+            ]
+          ]
+        }
+      }
+    },
+    "python": {
+      "repo": "flask",
+      "oracle_kind": "pytest-setprofile+ast",
+      "prod_files": 24,
+      "direct_gt": 194,
+      "valid_prec": 750,
+      "engines": {
+        "ce": {
+          "engine": "CodeExplorer Full",
+          "wall_s": 0.16,
+          "emitted": 241,
+          "tp_direct": 177,
+          "tp_all": 237,
+          "fp": 4,
+          "fn": 17,
+          "recall_pct": 91.2,
+          "precision_pct": 98.3,
+          "f1_pct": 94.7,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/cli.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "__init__"
+            ],
+            [
+              "src/flask/cli.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/sessions.py",
+              "<module_init>",
+              "src/flask/json/tag.py",
+              "__init__"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "process_response",
+              "src/flask/ctx.py",
+              "_get_session"
+            ],
+            [
+              "src/flask/app.py",
+              "run",
+              "src/flask/cli.py",
+              "load_dotenv"
+            ],
+            [
+              "src/flask/app.py",
+              "run",
+              "src/flask/cli.py",
+              "show_server_banner"
+            ],
+            [
+              "src/flask/app.py",
+              "update_template_context",
+              "src/flask/templating.py",
+              "_default_template_ctx_processor"
+            ],
+            [
+              "src/flask/blueprints.py",
+              "__init__",
+              "src/flask/sansio/blueprints.py",
+              "__init__"
+            ]
+          ]
+        },
+        "ce_lite": {
+          "engine": "CodeExplorer Lite",
+          "wall_s": 0.13,
+          "emitted": 241,
+          "tp_direct": 177,
+          "tp_all": 237,
+          "fp": 4,
+          "fn": 17,
+          "recall_pct": 91.2,
+          "precision_pct": 98.3,
+          "f1_pct": 94.7,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/cli.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "__init__"
+            ],
+            [
+              "src/flask/cli.py",
+              "<module_init>",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/sessions.py",
+              "<module_init>",
+              "src/flask/json/tag.py",
+              "__init__"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "process_response",
+              "src/flask/ctx.py",
+              "_get_session"
+            ],
+            [
+              "src/flask/app.py",
+              "run",
+              "src/flask/cli.py",
+              "load_dotenv"
+            ],
+            [
+              "src/flask/app.py",
+              "run",
+              "src/flask/cli.py",
+              "show_server_banner"
+            ],
+            [
+              "src/flask/app.py",
+              "update_template_context",
+              "src/flask/templating.py",
+              "_default_template_ctx_processor"
+            ],
+            [
+              "src/flask/blueprints.py",
+              "__init__",
+              "src/flask/sansio/blueprints.py",
+              "__init__"
+            ]
+          ]
+        },
+        "cbm": {
+          "engine": "CBM",
+          "wall_s": 7.48,
+          "emitted": 263,
+          "tp_direct": 163,
+          "tp_all": 255,
+          "fp": 8,
+          "fn": 31,
+          "recall_pct": 84.0,
+          "precision_pct": 97.0,
+          "f1_pct": 90.0,
+          "sample_fp": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/cli.py",
+              "AppGroup"
+            ],
+            [
+              "src/flask/app.py",
+              "raise_routing_exception",
+              "src/flask/debughelpers.py",
+              "FormDataRoutingRedirect"
+            ],
+            [
+              "src/flask/app.py",
+              "test_request_context",
+              "src/flask/testing.py",
+              "EnvironBuilder"
+            ],
+            [
+              "src/flask/blueprints.py",
+              "__init__",
+              "src/flask/cli.py",
+              "AppGroup"
+            ],
+            [
+              "src/flask/cli.py",
+              "find_app_by_string",
+              "src/flask/cli.py",
+              "NoAppException"
+            ],
+            [
+              "src/flask/cli.py",
+              "find_best_app",
+              "src/flask/cli.py",
+              "NoAppException"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/sansio/app.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "raise_routing_exception",
+              "src/flask/debughelpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "test_cli_runner",
+              "src/flask/testing.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "test_client",
+              "src/flask/testing.py",
+              "__init__"
+            ]
+          ]
+        },
+        "spannercg": {
+          "engine": "SpannerCG",
+          "wall_s": 1.98,
+          "emitted": 314,
+          "tp_direct": 157,
+          "tp_all": 311,
+          "fp": 3,
+          "fn": 37,
+          "recall_pct": 80.9,
+          "precision_pct": 99.0,
+          "f1_pct": 89.1,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "py",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/cli.py",
+              "py",
+              "src/flask/cli.py",
+              "command"
+            ],
+            [
+              "src/flask/cli.py",
+              "py",
+              "src/flask/cli.py",
+              "main"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/sansio/app.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "__init__"
+            ]
+          ]
+        },
+        "repowise": {
+          "engine": "repowise",
+          "wall_s": 21.84,
+          "emitted": 213,
+          "tp_direct": 135,
+          "tp_all": 171,
+          "fp": 42,
+          "fn": 59,
+          "recall_pct": 69.6,
+          "precision_pct": 80.3,
+          "f1_pct": 74.6,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "__module__",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/app.py",
+              "Flask",
+              "src/flask/sessions.py",
+              "SecureCookieSessionInterface"
+            ],
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/cli.py",
+              "AppGroup"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "AppContext"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "_CollectErrors"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "_CollectErrors"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "make_response",
+              "src/flask/json/provider.py",
+              "response"
+            ]
+          ]
+        },
+        "crg": {
+          "engine": "code-review-graph",
+          "wall_s": 7.13,
+          "emitted": 225,
+          "tp_direct": 128,
+          "tp_all": 200,
+          "fp": 25,
+          "fn": 66,
+          "recall_pct": 66.0,
+          "precision_pct": 88.9,
+          "f1_pct": 75.7,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "py",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "AppContext"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "_CollectErrors"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "_CollectErrors"
+            ],
+            [
+              "src/flask/app.py",
+              "py",
+              "src/flask/sessions.py",
+              "SecureCookieSessionInterface"
+            ],
+            [
+              "src/flask/app.py",
+              "raise_routing_exception",
+              "src/flask/debughelpers.py",
+              "FormDataRoutingRedirect"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/sansio/app.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "__init__"
+            ]
+          ]
+        },
+        "graphify": {
+          "engine": "Graphify",
+          "wall_s": 5.98,
+          "emitted": 229,
+          "tp_direct": 131,
+          "tp_all": 177,
+          "fp": 52,
+          "fn": 63,
+          "recall_pct": 67.5,
+          "precision_pct": 77.3,
+          "f1_pct": 72.1,
+          "sample_fp": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/cli.py",
+              "AppGroup"
+            ],
+            [
+              "src/flask/app.py",
+              "add_ctx",
+              "src/flask/app.py",
+              "wrapper"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "AppContext"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/ctx.py",
+              "request"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/ctx.py",
+              "session"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/helpers.py",
+              "get_flashed_messages"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "raise_any"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "__init__"
+            ]
+          ]
+        },
+        "gortex": {
+          "engine": "gortex",
+          "wall_s": 4.48,
+          "emitted": 288,
+          "tp_direct": 144,
+          "tp_all": 286,
+          "fp": 2,
+          "fn": 50,
+          "recall_pct": 74.2,
+          "precision_pct": 99.3,
+          "f1_pct": 85.0,
+          "sample_fp": [
+            [
+              "src/flask/__main__.py",
+              "py",
+              "src/flask/cli.py",
+              "main"
+            ],
+            [
+              "src/flask/cli.py",
+              "py",
+              "src/flask/cli.py",
+              "main"
+            ]
+          ],
+          "sample_fn": [
+            [
+              "src/flask/app.py",
+              "__init__",
+              "src/flask/sansio/app.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "app_context",
+              "src/flask/ctx.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "create_jinja_environment",
+              "src/flask/templating.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "dispatch_request",
+              "src/flask/blueprints.py",
+              "send_static_file"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_appcontext",
+              "src/flask/helpers.py",
+              "__init__"
+            ],
+            [
+              "src/flask/app.py",
+              "do_teardown_request",
+              "src/flask/helpers.py",
+              "__init__"
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "summary": {
+    "ce": {
+      "engine": "CodeExplorer Full",
+      "macro_f1_pct": 93.8,
+      "micro_recall_pct": 92.6,
+      "micro_precision_pct": 93.5,
+      "micro_f1_pct": 93.0,
+      "total_emitted": 4868,
+      "total_tp_direct": 4063,
+      "total_gt_direct": 4390
+    },
+    "ce_lite": {
+      "engine": "CodeExplorer Lite",
+      "macro_f1_pct": 93.8,
+      "micro_recall_pct": 92.6,
+      "micro_precision_pct": 93.5,
+      "micro_f1_pct": 93.0,
+      "total_emitted": 4868,
+      "total_tp_direct": 4063,
+      "total_gt_direct": 4390
+    },
+    "cbm": {
+      "engine": "CBM",
+      "macro_f1_pct": 75.9,
+      "micro_recall_pct": 71.0,
+      "micro_precision_pct": 77.7,
+      "micro_f1_pct": 74.2,
+      "total_emitted": 4535,
+      "total_tp_direct": 3119,
+      "total_gt_direct": 4390
+    },
+    "spannercg": {
+      "engine": "SpannerCG",
+      "macro_f1_pct": 72.2,
+      "micro_recall_pct": 73.5,
+      "micro_precision_pct": 66.2,
+      "micro_f1_pct": 69.6,
+      "total_emitted": 5549,
+      "total_tp_direct": 3227,
+      "total_gt_direct": 4390
+    },
+    "repowise": {
+      "engine": "repowise",
+      "macro_f1_pct": 73.5,
+      "micro_recall_pct": 75.0,
+      "micro_precision_pct": 73.4,
+      "micro_f1_pct": 74.2,
+      "total_emitted": 4828,
+      "total_tp_direct": 3291,
+      "total_gt_direct": 4390
+    },
+    "crg": {
+      "engine": "code-review-graph",
+      "macro_f1_pct": 66.5,
+      "micro_recall_pct": 61.8,
+      "micro_precision_pct": 78.4,
+      "micro_f1_pct": 69.1,
+      "total_emitted": 3720,
+      "total_tp_direct": 2712,
+      "total_gt_direct": 4390
+    },
+    "graphify": {
+      "engine": "Graphify",
+      "macro_f1_pct": 73.4,
+      "micro_recall_pct": 70.4,
+      "micro_precision_pct": 80.7,
+      "micro_f1_pct": 75.2,
+      "total_emitted": 4118,
+      "total_tp_direct": 3092,
+      "total_gt_direct": 4390
+    },
+    "gortex": {
+      "engine": "gortex",
+      "macro_f1_pct": 77.9,
+      "micro_recall_pct": 82.7,
+      "micro_precision_pct": 73.7,
+      "micro_f1_pct": 77.9,
+      "total_emitted": 5497,
+      "total_tp_direct": 3631,
+      "total_gt_direct": 4390
+    }
+  }
+}
