@@ -5,6 +5,16 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.10] - 2026-12-25
+
+### Fixed
+- **External Receiver Context Scoping & Multi-Language Call-Graph Resolution (`ce-indexing`, `ce-semantics`, `ce-parser-*`)**:
+  - Generalized `ResolvedRecvType::External` across all languages using per-file external import tracking (`external_file_imports` from `file_imported_symbols` and external `Package` dependencies), workspace-namespace awareness, and explicit non-workspace type/cast classification (`(ParameterizedType) x`, `List<T>`, `Objects.deepEquals`, `de::Error::custom`, `zmij::Buffer::new()...to_owned()`).
+  - Eliminated cross-project stdlib shadowing by blocking `type_impls` dispatch on external or test-only interfaces in production code, preventing known external receivers from hijacking workspace-typed extension methods (`this IRuleBuilderOptions`), and preventing external crate/module chains from falling through to project-wide unique-name lookups.
+  - Added Rust `::`-qualified associated-call chaining (`crate::Deserializer::from_str(&s).deserialize_bool()` via `Self` return type), Rust `$ufcs:` self-forwarding fallback on external trait paths, and Rust module `self`/`::` import symbol extraction (`use serde::de::{self, ...}`, `use core::iter`).
+  - Added sound declared type-parameter CRTP tracking (`$tdecl:<T>`), lexicon-driven self-returning scope methods (`apply`/`also`/`tap`), Kotlin DSL signature-guided overload disambiguation (`$dsl@pos:`), KMP sibling `actual` resolution, Java/C#/Kotlin/Python UAST call & receiver extraction improvements.
+  - Lifted 7-language compiler/runtime call-graph accuracy from **87.6% → 93.8% Macro F1** (**92.6% Micro Recall / 93.5% Micro Precision**, leading all 7 languages: Go 99.0%, Java 97.9%, C# 97.0%, TypeScript 95.2%, Python 94.7%, Kotlin 87.0%, Rust 85.7%) and verified 56/56 repositories in the multi-language benchmark archive with 0 failures and 0 panics.
+
 ## [2.5.9] - 2026-12-24
 
 ### Fixed

@@ -902,16 +902,43 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
     if nid == k.for_statement || nid == k.while_statement {
         let is_async =
             nid == k.for_statement && node_text_trimmed(node, source).starts_with("async ");
-        let condition = node
-            .child_by_field_name("condition")
-            .or_else(|| node.child_by_field_name("right"))
-            .map(|c| convert_node(arena, c, source, false));
+        let mut loop_children = Vec::new();
+        let condition = if nid == k.for_statement
+            && let Some(left) = node.child_by_field_name("left")
+            && left.kind_id() == k.identifier
+            && let Some(right) = node.child_by_field_name("right")
+        {
+            let right_id = convert_node(arena, right, source, false);
+            let idx_expr = arena.alloc(
+                ts_node_span(right),
+                NodePayload::IndexExpression {
+                    object: Some(right_id),
+                    index: None,
+                },
+            );
+            loop_children.push(arena.alloc(
+                ts_node_span(left),
+                NodePayload::VariableDeclaration {
+                    name: ts_node_slice(left),
+                    modifiers: SyntaxModifiers::NONE,
+                    is_global: false,
+                    type_ref: None,
+                    initializer: Some(idx_expr),
+                },
+            ));
+            None
+        } else {
+            node.child_by_field_name("condition")
+                .or_else(|| node.child_by_field_name("right"))
+                .map(|c| convert_node(arena, c, source, false))
+        };
         let body = node
             .child_by_field_name("body")
             .map(|b| convert_node(arena, b, source, false));
         let else_branch = node
             .child_by_field_name("alternative")
             .map(|e| convert_node(arena, e, source, false));
+        let children = arena.push_children(&loop_children);
         return arena.alloc(
             span,
             NodePayload::ControlFlowStatement {
@@ -922,7 +949,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
                 else_branch,
                 catches: NodeRange::EMPTY,
                 finally_block: None,
-                children: NodeRange::EMPTY,
+                children,
             },
         );
     }
@@ -1144,6 +1171,15 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
     }
 
     if nid == k.assignment || nid == k.augmented_assignment {
+        if nid == k.assignment
+            && node.child_by_field_name("type").is_some()
+            && let Some(left_node) = node.child_by_field_name("left")
+            && (left_node.kind_id() == k.identifier
+                || (left_node.kind_id() == k.attribute
+                    && node_text_trimmed(left_node, source).starts_with("self.")))
+        {
+            return lower_var_assignment(arena, node, source, false);
+        }
         let operator = node
             .child_by_field_name("operator")
             .map(ts_node_slice)

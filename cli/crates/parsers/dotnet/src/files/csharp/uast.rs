@@ -25,6 +25,7 @@ ce_parser_sdk::define_node_kinds! {
         array_type => "array_type",
         accessor_list => "accessor_list",
         accessor_declaration => "accessor_declaration",
+        cast_expression => "cast_expression",
     }
 }
 
@@ -1458,8 +1459,78 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         );
     }
 
+    if nid == EXTRA_CSHARP_KINDS.cast_expression {
+        let target_type = node
+            .child_by_field_name("type")
+            .map(|t| alloc_type_ref(arena, t));
+        let expression = node
+            .child_by_field_name("value")
+            .map(|v| convert_file_node(arena, v, source));
+        return arena.alloc(
+            span,
+            NodePayload::TypeCastExpression {
+                target_type,
+                expression,
+            },
+        );
+    }
+
+    if nid == k.foreach_statement {
+        let type_node = node.child_by_field_name("type");
+        let left_node = node.child_by_field_name("left");
+        let right_node = node.child_by_field_name("right");
+        let body_node = node
+            .child_by_field_name("body")
+            .or_else(|| first_child_of_kind_id(node, k.block));
+        let body = body_node.map(|b| convert_file_node(arena, b, source));
+        let mut extra = Vec::new();
+        if let Some(ln) = left_node
+            && ln.kind_id() == k.identifier
+        {
+            let type_ref = type_node.and_then(|tn| {
+                let txt = node_text_trimmed(tn, source);
+                (!txt.is_empty() && txt != "var").then(|| alloc_type_ref(arena, tn))
+            });
+            let initializer = right_node.map(|rn| {
+                let obj_id = convert_file_node(arena, rn, source);
+                arena.alloc(
+                    ts_node_span(rn),
+                    NodePayload::IndexExpression {
+                        object: Some(obj_id),
+                        index: None,
+                    },
+                )
+            });
+            extra.push(arena.alloc(
+                ts_node_span(ln),
+                NodePayload::VariableDeclaration {
+                    name: ts_node_slice(ln),
+                    modifiers: SyntaxModifiers::NONE,
+                    is_global: false,
+                    type_ref,
+                    initializer,
+                },
+            ));
+        } else if let Some(rn) = right_node {
+            extra.push(convert_file_node(arena, rn, source));
+        }
+        let children = arena.push_children(&extra);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Loop,
+                is_async: false,
+                condition: None,
+                body,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children,
+            },
+        );
+    }
+
     if nid == k.for_statement
-        || nid == k.foreach_statement
         || nid == k.while_statement
         || nid == k.do_statement
     {
@@ -2397,6 +2468,40 @@ class OrderProcessor {
             ptr_arena.syntax_errors.is_empty(),
             "valid unsafe *p++ = data[i] must not emit syntax errors, got {:?}",
             ptr_arena.syntax_errors
+        );
+    }
+
+    #[test]
+    fn cast_expression_and_foreach_var_lowering() {
+        let src = concat!(
+            "class Runner {\n",
+            "    void Execute(object obj, List<RuleComponent> items) {\n",
+            "        var rb = (RuleBuilder)obj;\n",
+            "        foreach (var comp in items) {\n",
+            "            comp.Invoke();\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        let (arena, _) = parse_csharp_to_uast(src).expect("parse C# cast and foreach");
+        assert!(arena.syntax_errors.is_empty());
+        assert!(
+            arena
+                .nodes
+                .iter()
+                .any(|n| matches!(n.payload, NodePayload::TypeCastExpression { target_type: Some(_), .. })),
+            "C# cast_expression must lower to TypeCastExpression"
+        );
+        assert!(
+            arena.nodes.iter().any(|n| matches!(
+                n.payload,
+                NodePayload::VariableDeclaration {
+                    name,
+                    initializer: Some(_),
+                    ..
+                } if name.as_trimmed(src) == "comp"
+            )),
+            "C# foreach loop variable must lower to VariableDeclaration"
         );
     }
 }

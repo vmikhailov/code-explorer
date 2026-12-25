@@ -162,6 +162,13 @@ pub fn extract_layer3_from_uast(
         call_arg_flows: FxHashMap::default(),
         parallel_call_ids: FxHashSet::default(),
         parallel_awaited_ids: FxHashSet::default(),
+        type_param_bounds: Vec::new(),
+        enclosing_type_local: None,
+        enclosing_fn_return_type: None,
+        switch_subject_stack: Vec::new(),
+        narrowed_vars: Vec::new(),
+        dsl_receiver_stack: Vec::new(),
+        file_enum_variants: FxHashMap::default(),
     };
     if ex.policy.contains(ExtractionPolicy::CONST_TABLES) {
         ex.preseed_module_consts(root);
@@ -211,10 +218,236 @@ struct Extractor<'a> {
     call_arg_flows: FxHashMap<NodeId, String>,
     parallel_call_ids: FxHashSet<NodeId>,
     parallel_awaited_ids: FxHashSet<NodeId>,
+    type_param_bounds: Vec<(String, String)>,
+    enclosing_type_local: Option<LocalNodeIdx>,
+    enclosing_fn_return_type: Option<String>,
+    switch_subject_stack: Vec<String>,
+    narrowed_vars: Vec<(String, String)>,
+    dsl_receiver_stack: Vec<String>,
+    file_enum_variants: FxHashMap<String, String>,
 }
 
 impl<'a> Extractor<'a> {
     #[inline]
+    fn push_generic_bounds_from_span(&mut self, span: ce_uast::TextSpan) {
+        let mut start = (span.start_byte as usize).min(self.source.len());
+        let mut cap = (span.end_byte as usize)
+            .min(self.source.len())
+            .min(start.saturating_add(1024));
+        while start < cap && !self.source.is_char_boundary(start) {
+            start += 1;
+        }
+        while cap > start && !self.source.is_char_boundary(cap) {
+            cap -= 1;
+        }
+        if start >= cap {
+            return;
+        }
+        let slice = &self.source[start..cap];
+        let header = slice.split(['{', ';']).next().unwrap_or(slice);
+        for (tp, bound) in extract_generic_bounds_from_header(header) {
+            self.type_param_bounds.push((tp, bound));
+        }
+    }
+
+    fn extract_declared_type_params(&self, span: ce_uast::TextSpan) -> Vec<String> {
+        let mut start = (span.start_byte as usize).min(self.source.len());
+        let mut cap = (span.end_byte as usize)
+            .min(self.source.len())
+            .min(start.saturating_add(512));
+        while start < cap && !self.source.is_char_boundary(start) {
+            start += 1;
+        }
+        while cap > start && !self.source.is_char_boundary(cap) {
+            cap -= 1;
+        }
+        if start >= cap {
+            return Vec::new();
+        }
+        let slice = &self.source[start..cap];
+        let header = slice.split(['{', ';']).next().unwrap_or(slice);
+        extract_declared_type_params_from_header(header)
+    }
+
+    fn extract_fn_type_alias_params(&self, span: ce_uast::TextSpan) -> Vec<(usize, String)> {
+        let mut start = (span.start_byte as usize).min(self.source.len());
+        let mut cap = (span.end_byte as usize)
+            .min(self.source.len())
+            .min(start.saturating_add(1024));
+        while start < cap && !self.source.is_char_boundary(start) {
+            start += 1;
+        }
+        while cap > start && !self.source.is_char_boundary(cap) {
+            cap -= 1;
+        }
+        if start >= cap {
+            return Vec::new();
+        }
+        let text = &self.source[start..cap];
+        // Find top-level `=` (outside `<...>` generic param list) followed by `(...) =>`.
+        let bytes = text.as_bytes();
+        let mut angle = 0i32;
+        let mut paren = 0i32;
+        let mut eq_pos = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            match b {
+                b'<' => angle += 1,
+                b'>' => angle = (angle - 1).max(0),
+                b'(' => paren += 1,
+                b')' => paren = (paren - 1).max(0),
+                b'=' if angle == 0
+                    && paren == 0
+                    && bytes.get(i + 1) != Some(&b'>')
+                    && bytes.get(i + 1) != Some(&b'=') =>
+                {
+                    eq_pos = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(eq) = eq_pos else {
+            return Vec::new();
+        };
+        let rhs = text[eq + 1..].trim();
+        let after_open = if let Some(rest) = rhs.strip_prefix('(') {
+            rest
+        } else if let Some(rest) = rhs.strip_prefix('<') {
+            // Generic function type `<T>(c: Context, ...) => ...`
+            let mut d = 1i32;
+            let mut close_idx = None;
+            for (i, b) in rest.bytes().enumerate() {
+                match b {
+                    b'<' => d += 1,
+                    b'>' => {
+                        d -= 1;
+                        if d == 0 {
+                            close_idx = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(ci) = close_idx else {
+                return Vec::new();
+            };
+            let after_gen = rest[ci + 1..].trim();
+            let Some(r2) = after_gen.strip_prefix('(') else {
+                return Vec::new();
+            };
+            r2
+        } else {
+            return Vec::new();
+        };
+        let mut p_depth = 1i32;
+        let mut p_close = None;
+        for (i, b) in after_open.bytes().enumerate() {
+            match b {
+                b'(' => p_depth += 1,
+                b')' => {
+                    p_depth -= 1;
+                    if p_depth == 0 {
+                        p_close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(pc) = p_close else {
+            return Vec::new();
+        };
+        if !after_open[pc + 1..].trim_start().starts_with("=>") {
+            return Vec::new();
+        }
+        let param_list = &after_open[..pc];
+        let mut out = Vec::new();
+        for (pos, part) in split_top_level_commas(param_list).into_iter().enumerate() {
+            if let Some((_, ty_raw)) = part.split_once(':') {
+                let ty = ty_raw.trim();
+                let short = strip_generics(ty);
+                if is_non_primitive_type(short) {
+                    out.push((pos, binding_type_name(ty, self.language)));
+                }
+            }
+        }
+        out
+    }
+
+    fn extract_union_alias_members(&self, span: ce_uast::TextSpan, self_name: &str) -> Vec<String> {
+        let mut start = (span.start_byte as usize).min(self.source.len());
+        let mut cap = (span.end_byte as usize)
+            .min(self.source.len())
+            .min(start.saturating_add(1024));
+        while start < cap && !self.source.is_char_boundary(start) {
+            start += 1;
+        }
+        while cap > start && !self.source.is_char_boundary(cap) {
+            cap -= 1;
+        }
+        if start >= cap {
+            return Vec::new();
+        }
+        let text = &self.source[start..cap];
+        let Some(eq) = find_top_level_assign_eq(text) else {
+            return Vec::new();
+        };
+        let rhs = text[eq + 1..].trim().trim_end_matches(';').trim();
+        if !rhs.contains('|') {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for branch in split_top_level_pipes(rhs) {
+            let b = branch.trim();
+            if b.is_empty() || b.contains("=>") || b.contains('{') || b.ends_with("[]") {
+                continue;
+            }
+            let short = strip_generics(b);
+            if short.is_empty()
+                || short == self_name
+                || !is_non_primitive_type(short)
+                || ce_semantics::lexicon::is_transparent_type_wrapper(short)
+                || ce_semantics::lexicon::is_generic_collection_container(short)
+                || ce_semantics::lexicon::is_generic_map_container(short)
+            {
+                continue;
+            }
+            let resolved = self
+                .import_aliases
+                .get(short)
+                .map_or(short, String::as_str)
+                .to_owned();
+            if !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+        out
+    }
+
+    fn apply_narrowed_receiver(&self, recv: &str) -> Option<String> {
+        if recv.is_empty() || self.narrowed_vars.is_empty() {
+            return None;
+        }
+        if let Some((_, ty)) = self.narrowed_vars.iter().rev().find(|(v, _)| v == recv) {
+            return Some(ty.clone());
+        }
+        if let Some((head, tail)) = recv.split_once('.')
+            && let Some((_, ty)) = self.narrowed_vars.iter().rev().find(|(v, _)| v == head)
+        {
+            return Some(format!("{ty}.{tail}"));
+        }
+        None
+    }
+
+    fn resolve_active_type_param_bound(&self, ty: &str) -> Option<&str> {
+        self.type_param_bounds
+            .iter()
+            .rev()
+            .find(|(tp, _)| tp == ty)
+            .map(|(_, b)| b.as_str())
+    }
+
     fn effective_policy(&self, in_test_scope: bool) -> ExtractionPolicy {
         if in_test_scope {
             self.policy.for_test_scope()
@@ -409,9 +642,12 @@ impl<'a> Extractor<'a> {
                         call_props: None,
                     });
                 }
+                let bounds_mark = self.type_param_bounds.len();
+                self.push_generic_bounds_from_span(span);
                 for &m in self.arena.children_of(*members) {
                     self.visit_top(m, parent, enc.as_deref(), enclosing_is_test, depth + 1);
                 }
+                self.type_param_bounds.truncate(bounds_mark);
             }
             NodePayload::FunctionDeclaration {
                 kind,
@@ -748,9 +984,13 @@ impl<'a> Extractor<'a> {
                             })
                             .map(str::to_owned)
                     };
+                    let resolved_base = self
+                        .import_aliases
+                        .get(short)
+                        .map_or(short, String::as_str);
                     self.out.unresolved_refs.push(LocalUnresolvedRef {
                         source: type_local,
-                        target_name: short.to_owned(),
+                        target_name: resolved_base.to_owned(),
                         receiver: base_receiver,
                         kind: if is_iface {
                             RelationshipKind::Implements
@@ -761,6 +1001,40 @@ impl<'a> Extractor<'a> {
                         col: Some(bt_node.span.start_col.saturating_add(1)),
                         call_props: None,
                     });
+                }
+            }
+        }
+        if kind == TypeSyntaxKind::TypeAlias {
+            let fn_params = if self
+                .effective_policy(is_test)
+                .contains(ExtractionPolicy::VAR_BINDINGS)
+            {
+                self.extract_fn_type_alias_params(span)
+            } else {
+                Vec::new()
+            };
+            if !fn_params.is_empty() {
+                for (pos, param_ty) in fn_params {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: type_local,
+                        var_name: format!("$fnparam:{pos}"),
+                        type_name: param_ty,
+                    });
+                }
+            } else {
+                for member_ty in self.extract_union_alias_members(span, name) {
+                    if !base_names.contains(&member_ty) {
+                        base_names.push(member_ty.clone());
+                        self.out.unresolved_refs.push(LocalUnresolvedRef {
+                            source: type_local,
+                            target_name: member_ty,
+                            receiver: None,
+                            kind: RelationshipKind::InheritsFrom,
+                            line: Some(start_line),
+                            col: Some(start_col),
+                            call_props: None,
+                        });
+                    }
                 }
             }
         }
@@ -785,10 +1059,28 @@ impl<'a> Extractor<'a> {
         }
 
         let prev_type_exp = self.enclosing_type_exported;
+        let prev_type_local = self.enclosing_type_local;
+        let bounds_mark = self.type_param_bounds.len();
+        self.push_generic_bounds_from_span(span);
+        if self
+            .effective_policy(is_test)
+            .contains(ExtractionPolicy::VAR_BINDINGS)
+        {
+            for tp in self.extract_declared_type_params(span) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: type_local,
+                    var_name: format!("$tdecl:{tp}"),
+                    type_name: tp,
+                });
+            }
+        }
         self.enclosing_type_exported = is_exported;
+        self.enclosing_type_local = Some(type_local);
         for &m in self.arena.children_of(members) {
             self.visit_top(m, type_local, Some(&qualified), is_test, depth + 1);
         }
+        self.type_param_bounds.truncate(bounds_mark);
+        self.enclosing_type_local = prev_type_local;
         self.enclosing_type_exported = prev_type_exp;
     }
 
@@ -985,25 +1277,27 @@ impl<'a> Extractor<'a> {
         } else {
             None
         };
+        let is_csharp_ext = csharp_ext_receiver.is_some();
         let is_kotlin_ext = self.language == "kotlin" && !recv_text.is_empty();
-        let is_extension = csharp_ext_receiver.is_some() || is_kotlin_ext;
+        let is_extension = is_csharp_ext || is_kotlin_ext;
         let eff_receiver = if let Some(cs_recv) = csharp_ext_receiver {
             Some(cs_recv)
         } else if !recv_text.is_empty() {
-            let clean_recv = strip_generics(recv_text).trim_end_matches('?').trim();
-            (!clean_recv.is_empty()).then(|| clean_recv.to_owned())
+            let clean_recv = binding_type_name(recv_text, self.language);
+            (!clean_recv.is_empty()).then_some(clean_recv)
         } else if parent == FILE_LOCAL {
             enclosing_type.filter(|s| !s.is_empty()).map(str::to_owned)
         } else {
             None
         };
         if is_kotlin_ext && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
+            let bound = binding_type_name(recv_text, self.language);
             let short = strip_generics(recv_text).trim_end_matches('?').trim();
-            if is_non_primitive_type(short) {
+            if is_non_primitive_type(short) && !bound.is_empty() {
                 self.out.var_bindings.push(LocalVarBinding {
                     scope: fn_local,
                     var_name: "this".to_owned(),
-                    type_name: short.to_owned(),
+                    type_name: bound,
                 });
             }
         }
@@ -1017,6 +1311,23 @@ impl<'a> Extractor<'a> {
                     local_max_loop_depth: local_loop,
                 },
             ));
+        }
+
+        // Generic type-parameter bounds from enclosing type/impl + this function's signature.
+        let fn_bounds_mark = self.type_param_bounds.len();
+        self.push_generic_bounds_from_span(span);
+        if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) && !self.type_param_bounds.is_empty()
+        {
+            let mut seen_tp: FxHashSet<&str> = FxHashSet::default();
+            for (tp, bound_ty) in self.type_param_bounds.iter().rev() {
+                if seen_tp.insert(tp.as_str()) {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: fn_local,
+                        var_name: format!("$tparam:{tp}"),
+                        type_name: bound_ty.clone(),
+                    });
+                }
+            }
         }
 
         // Parameters
@@ -1074,9 +1385,44 @@ impl<'a> Extractor<'a> {
                         nature,
                     });
                 }
+                if self.language == "python"
+                    && pos == 0
+                    && pname == "cls"
+                    && ptype.is_none()
+                    && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS)
+                    && let Some(enc_ty) = enclosing_type
+                {
+                    let short_enc = enc_ty.rsplit('.').next().unwrap_or(enc_ty).trim();
+                    if is_non_primitive_type(short_enc) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: fn_local,
+                            var_name: "cls".to_owned(),
+                            type_name: short_enc.to_owned(),
+                        });
+                    }
+                }
+                if ptype.is_none()
+                    && eff_policy.contains(ExtractionPolicy::VAR_BINDINGS)
+                    && let Some(ref outer_ret) = self.enclosing_fn_return_type
+                {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: fn_local,
+                        var_name: pname.to_owned(),
+                        type_name: format!("$fnparam:{outer_ret}:{pos}"),
+                    });
+                }
                 if let Some(ref dt) = ptype {
-                    let short = strip_generics(dt);
-                    let bound_ty = binding_type_name(dt, self.language);
+                    let py_class_inner = if self.language == "python" {
+                        unwrap_python_class_type_annotation(dt)
+                    } else {
+                        None
+                    };
+                    let eff_dt = py_class_inner.unwrap_or(dt.as_str());
+                    let short = strip_generics(eff_dt);
+                    let bound_ty = self
+                        .resolve_active_type_param_bound(short)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| binding_type_name(eff_dt, self.language));
                     if is_non_primitive_type(short) {
                         if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
                             self.out.var_bindings.push(LocalVarBinding {
@@ -1094,6 +1440,35 @@ impl<'a> Extractor<'a> {
                             col: Some(pn.span.start_col.saturating_add(1)),
                             call_props: None,
                         });
+                    }
+                    if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS)
+                        && let Some(elem_ty) = extract_collection_element_type(dt, self.language)
+                    {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: fn_local,
+                            var_name: format!("{pname}[]"),
+                            type_name: elem_ty,
+                        });
+                    }
+                    if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
+                        if let Some(dsl_recv) = extract_dsl_receiver_type(dt, self.language) {
+                            self.out.var_bindings.push(LocalVarBinding {
+                                scope: fn_local,
+                                var_name: "$dslparam".to_owned(),
+                                type_name: dsl_recv,
+                            });
+                        }
+                        let cb_params = extract_callback_param_types(dt, self.language);
+                        if !cb_params.is_empty() && (!is_csharp_ext || pos > 0) {
+                            let call_pos = if is_csharp_ext { pos - 1 } else { pos };
+                            for (p_pos, cb_ty) in cb_params {
+                                self.out.var_bindings.push(LocalVarBinding {
+                                    scope: fn_local,
+                                    var_name: format!("$cbparam:{call_pos}:{p_pos}"),
+                                    type_name: cb_ty,
+                                });
+                            }
+                        }
                     }
                     let mut nested = Vec::new();
                     if let Some(tr_id) = *type_ref {
@@ -1197,17 +1572,24 @@ impl<'a> Extractor<'a> {
             let prev_arg_flows = std::mem::replace(&mut self.call_arg_flows, body_arg_flows);
             let prev_par = std::mem::replace(&mut self.parallel_call_ids, body_par_calls);
             let prev_par_aw = std::mem::replace(&mut self.parallel_awaited_ids, body_par_awaited);
+            let next_ret_ty = return_type.map(|rt| {
+                let raw = self.type_ref_text(rt);
+                binding_type_name(&raw, self.language)
+            }).filter(|s| !s.is_empty() && is_non_primitive_type(strip_generics(s)));
+            let prev_fn_ret = std::mem::replace(&mut self.enclosing_fn_return_type, next_ret_ty);
             self.flow = FlowCtx::default();
             self.local_consts_stack.push(FxHashMap::default());
             self.local_callable_tables_stack.push(FxHashMap::default());
             self.visit_expr(b, fn_local, is_test, depth + 1);
             self.local_callable_tables_stack.pop();
             self.local_consts_stack.pop();
+            self.enclosing_fn_return_type = prev_fn_ret;
             self.flow = prev_flow;
             self.call_arg_flows = prev_arg_flows;
             self.parallel_call_ids = prev_par;
             self.parallel_awaited_ids = prev_par_aw;
         }
+        self.type_param_bounds.truncate(fn_bounds_mark);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1366,6 +1748,83 @@ impl<'a> Extractor<'a> {
             depth,
         );
 
+        let mut bound_member_var = false;
+        if kind == MemberSyntaxKind::EnumMember
+            && self
+                .effective_policy(enclosing_is_test)
+                .contains(ExtractionPolicy::VAR_BINDINGS)
+        {
+            if let Some(payload_ty) =
+                extract_tuple_variant_payload(span.slice().as_trimmed(self.source), self.language)
+            {
+                if let Some(enc) = enclosing_type {
+                    let short_enc = enc.rsplit('.').next().unwrap_or(enc).trim();
+                    if !short_enc.is_empty() {
+                        self.file_enum_variants
+                            .insert(format!("{short_enc}::{name}"), payload_ty.clone());
+                    }
+                }
+                self.file_enum_variants
+                    .entry(name.to_owned())
+                    .and_modify(|existing| {
+                        if *existing != payload_ty {
+                            existing.clear();
+                        }
+                    })
+                    .or_insert_with(|| payload_ty.clone());
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: parent,
+                    var_name: format!("$variant:{name}"),
+                    type_name: payload_ty,
+                });
+            } else if self.language == "rust"
+                && let Some(init_id) = initializer
+                && let Some(init_node) = self.arena.get(init_id)
+                && let NodePayload::SyntaxList { items, .. } = &init_node.payload
+            {
+                let short_enc = enclosing_type
+                    .map(|enc| enc.rsplit('.').next().unwrap_or(enc).trim())
+                    .filter(|s| !s.is_empty());
+                for &fid in self.arena.children_of(*items) {
+                    if let Some(fnode) = self.arena.get(fid)
+                        && let NodePayload::MemberDeclaration {
+                            name: fn_slice,
+                            type_ref: Some(ftr),
+                            ..
+                        } = &fnode.payload
+                    {
+                        let fname = self.arena.slice_trimmed(*fn_slice, self.source);
+                        if fname.is_empty() {
+                            continue;
+                        }
+                        let fdt = self.type_ref_text(*ftr);
+                        let fshort = strip_generics(&fdt);
+                        if !is_non_primitive_type(fshort) {
+                            continue;
+                        }
+                        let fty = binding_type_name(&fdt, self.language);
+                        if let Some(enc) = short_enc {
+                            self.file_enum_variants
+                                .insert(format!("{enc}::{name}::{fname}"), fty.clone());
+                        }
+                        self.file_enum_variants
+                            .entry(format!("{name}::{fname}"))
+                            .and_modify(|existing| {
+                                if *existing != fty {
+                                    existing.clear();
+                                }
+                            })
+                            .or_insert_with(|| fty.clone());
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: parent,
+                            var_name: format!("$vfield:{name}:{fname}"),
+                            type_name: fty,
+                        });
+                    }
+                }
+            }
+        }
+        let mut is_python_class_ref_dt = false;
         if let Some(raw_dt) = dt {
             self.out.semantics.member_types.push(CachedMemberTypeSite {
                 owner: parent,
@@ -1374,14 +1833,34 @@ impl<'a> Extractor<'a> {
                 type_raw: raw_dt.clone(),
                 line: start_line,
             });
+            let py_class_inner = if self.language == "python" {
+                unwrap_python_class_type_annotation(&raw_dt)
+            } else {
+                None
+            };
+            if let Some(inner) = py_class_inner {
+                is_python_class_ref_dt = true;
+                let short_inner = strip_generics(inner);
+                if is_non_primitive_type(short_inner) {
+                    bound_member_var = true;
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: parent,
+                        var_name: name.to_owned(),
+                        type_name: binding_type_name(inner, self.language),
+                    });
+                }
+            }
             let short = strip_generics(&raw_dt);
             let bound_ty = binding_type_name(&raw_dt, self.language);
             if is_non_primitive_type(short) {
-                self.out.var_bindings.push(LocalVarBinding {
-                    scope: parent,
-                    var_name: name.to_owned(),
-                    type_name: bound_ty,
-                });
+                if !bound_member_var {
+                    bound_member_var = true;
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: parent,
+                        var_name: name.to_owned(),
+                        type_name: bound_ty,
+                    });
+                }
                 self.out.unresolved_refs.push(LocalUnresolvedRef {
                     source: m_local,
                     target_name: short.to_owned(),
@@ -1392,9 +1871,51 @@ impl<'a> Extractor<'a> {
                     call_props: None,
                 });
             }
+            if let Some(elem_ty) = extract_collection_element_type(&raw_dt, self.language) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: parent,
+                    var_name: format!("{name}[]"),
+                    type_name: elem_ty,
+                });
+            }
         }
 
         if let Some(init_id) = initializer {
+            if self
+                .effective_policy(enclosing_is_test)
+                .contains(ExtractionPolicy::VAR_BINDINGS)
+            {
+                if self.language == "python"
+                    && let Some(init_node) = self.arena.get(init_id)
+                    && let NodePayload::IdentifierExpression { name: id_slice, .. } =
+                        &init_node.payload
+                {
+                    let init_ident = self.arena.slice_trimmed(*id_slice, self.source);
+                    if looks_like_class_ident(init_ident) && (!bound_member_var || is_python_class_ref_dt) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: parent,
+                            var_name: name.to_owned(),
+                            type_name: init_ident.to_owned(),
+                        });
+                        bound_member_var = true;
+                    }
+                }
+                if !bound_member_var {
+                    if let Some(ctor_ty) = self.inferred_constructor_type(init_id) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: parent,
+                            var_name: name.to_owned(),
+                            type_name: ctor_ty,
+                        });
+                    } else if let Some(call_marker) = self.concise_call_expr_marker(init_id) {
+                        self.out.var_bindings.push(LocalVarBinding {
+                            scope: parent,
+                            var_name: name.to_owned(),
+                            type_name: call_marker,
+                        });
+                    }
+                }
+            }
             if !enclosing_is_test
                 && !self.is_test_file
                 && !self.out.is_generated
@@ -1433,6 +1954,15 @@ impl<'a> Extractor<'a> {
         if name.is_empty() {
             return;
         }
+        let self_field_target = self.enclosing_type_local.zip(
+            name.strip_prefix("self.")
+                .or_else(|| name.strip_prefix("this."))
+                .filter(|f| !f.is_empty() && !f.contains('.')),
+        );
+        let (bind_scope, bind_name) = match self_field_target {
+            Some((owner_ty, field)) => (owner_ty, field),
+            None => (enclosing, name),
+        };
         let is_const = modifiers.contains(SyntaxModifiers::CONST);
         let mut bound_var_type = false;
         if let Some(tr) = type_ref {
@@ -1441,29 +1971,36 @@ impl<'a> Extractor<'a> {
             if is_non_primitive_type(short) {
                 bound_var_type = true;
                 self.out.var_bindings.push(LocalVarBinding {
-                    scope: enclosing,
-                    var_name: name.to_owned(),
+                    scope: bind_scope,
+                    var_name: bind_name.to_owned(),
                     type_name: binding_type_name(&dt, self.language),
+                });
+            }
+            if let Some(elem_ty) = extract_collection_element_type(&dt, self.language) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: bind_scope,
+                    var_name: format!("{bind_name}[]"),
+                    type_name: elem_ty,
                 });
             }
         }
         if !bound_var_type && let Some(init_id) = initializer {
             if let Some(ctor_ty) = self.inferred_constructor_type(init_id) {
                 self.out.var_bindings.push(LocalVarBinding {
-                    scope: enclosing,
-                    var_name: name.to_owned(),
+                    scope: bind_scope,
+                    var_name: bind_name.to_owned(),
                     type_name: ctor_ty,
                 });
             } else if let Some(lambda_ret_ty) = self.inferred_lambda_return_type(init_id) {
                 self.out.var_bindings.push(LocalVarBinding {
-                    scope: enclosing,
-                    var_name: format!("{name}()"),
+                    scope: bind_scope,
+                    var_name: format!("{bind_name}()"),
                     type_name: lambda_ret_ty,
                 });
             } else if let Some(container_ty) = self.inferred_builtin_container_type(init_id) {
                 self.out.var_bindings.push(LocalVarBinding {
-                    scope: enclosing,
-                    var_name: name.to_owned(),
+                    scope: bind_scope,
+                    var_name: bind_name.to_owned(),
                     type_name: container_ty.to_owned(),
                 });
             } else if let Some(NodePayload::TypeCastExpression {
@@ -1475,15 +2012,15 @@ impl<'a> Extractor<'a> {
                 let short = strip_generics(&dt);
                 if is_non_primitive_type(short) {
                     self.out.var_bindings.push(LocalVarBinding {
-                        scope: enclosing,
-                        var_name: name.to_owned(),
+                        scope: bind_scope,
+                        var_name: bind_name.to_owned(),
                         type_name: binding_type_name(&dt, self.language),
                     });
                 }
             } else if let Some(call_marker) = self.concise_call_expr_marker(init_id) {
                 self.out.var_bindings.push(LocalVarBinding {
-                    scope: enclosing,
-                    var_name: name.to_owned(),
+                    scope: bind_scope,
+                    var_name: bind_name.to_owned(),
                     type_name: call_marker,
                 });
             } else if let Some(NodePayload::IndexExpression { object: Some(obj), .. }) =
@@ -1496,8 +2033,8 @@ impl<'a> Extractor<'a> {
                     && !obj_txt.contains("=>")
                 {
                     self.out.var_bindings.push(LocalVarBinding {
-                        scope: enclosing,
-                        var_name: name.to_owned(),
+                        scope: bind_scope,
+                        var_name: bind_name.to_owned(),
                         type_name: format!("{obj_txt}[]"),
                     });
                 }
@@ -1516,13 +2053,15 @@ impl<'a> Extractor<'a> {
                     && !raw_init.contains("=>")
                 {
                     self.out.var_bindings.push(LocalVarBinding {
-                        scope: enclosing,
-                        var_name: name.to_owned(),
+                        scope: bind_scope,
+                        var_name: bind_name.to_owned(),
                         type_name: raw_init,
                     });
                 }
             }
-            self.record_callable_table_binding(name, init_id, enclosing == FILE_LOCAL);
+            if self_field_target.is_none() {
+                self.record_callable_table_binding(name, init_id, enclosing == FILE_LOCAL);
+            }
         }
 
         if let Some(init_id) = initializer
@@ -1540,6 +2079,15 @@ impl<'a> Extractor<'a> {
             && self.arena.slice_trimmed(*fn_name, self.source).is_empty()
         {
             let init_span = init_node.span;
+            let var_ann_ret = type_ref.map(|tr| {
+                let raw = self.type_ref_text(tr);
+                binding_type_name(&raw, self.language)
+            }).filter(|s| !s.is_empty() && is_non_primitive_type(strip_generics(s)));
+            let prev_fn_ret = if var_ann_ret.is_some() {
+                Some(std::mem::replace(&mut self.enclosing_fn_return_type, var_ann_ret))
+            } else {
+                None
+            };
             self.extract_function(
                 init_span,
                 *kind,
@@ -1555,6 +2103,9 @@ impl<'a> Extractor<'a> {
                 enclosing_is_test,
                 depth + 1,
             );
+            if let Some(prev) = prev_fn_ret {
+                self.enclosing_fn_return_type = prev;
+            }
             return;
         }
 
@@ -1584,6 +2135,7 @@ impl<'a> Extractor<'a> {
                 .get((enclosing.0 - 1) as usize)
                 .is_some_and(|n| n.kind() == ce_ontology::NodeKind::Function);
         let emit_member = !is_callable_init
+            && self_field_target.is_none()
             && (enclosing == FILE_LOCAL || (enclosing_is_fn && (is_upper_const || is_const)));
         if emit_member {
             let (start_line, end_line, _, _, loc) = span_coords(span);
@@ -1792,19 +2344,31 @@ impl<'a> Extractor<'a> {
                         .effective_policy(enclosing_is_test)
                         .contains(ExtractionPolicy::VAR_BINDINGS)
                     {
-                        for &pid in self.arena.children_of(*parameters) {
+                        for (pos, &pid) in self.arena.children_of(*parameters).iter().enumerate() {
                             if let Some(pn) = self.arena.get(pid)
                                 && let NodePayload::ParameterDeclaration {
                                     name: pname_s,
-                                    type_ref: Some(tr),
+                                    type_ref,
                                     ..
                                 } = &pn.payload
                             {
                                 let pname = self.arena.slice_trimmed(*pname_s, self.source);
                                 if !pname.is_empty() && pname != "_" {
-                                    let dt = self.type_ref_text(*tr);
-                                    let short = strip_generics(&dt);
-                                    if is_non_primitive_type(short)
+                                    if let Some(tr) = type_ref {
+                                        let dt = self.type_ref_text(*tr);
+                                        let short = strip_generics(&dt);
+                                        if is_non_primitive_type(short)
+                                            && !self.out.var_bindings.iter().rev().any(|vb| {
+                                                vb.scope == enclosing && vb.var_name == pname
+                                            })
+                                        {
+                                            self.out.var_bindings.push(LocalVarBinding {
+                                                scope: enclosing,
+                                                var_name: pname.to_owned(),
+                                                type_name: binding_type_name(&dt, self.language),
+                                            });
+                                        }
+                                    } else if let Some(ref outer_ret) = self.enclosing_fn_return_type
                                         && !self.out.var_bindings.iter().rev().any(|vb| {
                                             vb.scope == enclosing && vb.var_name == pname
                                         })
@@ -1812,7 +2376,7 @@ impl<'a> Extractor<'a> {
                                         self.out.var_bindings.push(LocalVarBinding {
                                             scope: enclosing,
                                             var_name: pname.to_owned(),
-                                            type_name: binding_type_name(&dt, self.language),
+                                            type_name: format!("$fnparam:{outer_ret}:{pos}"),
                                         });
                                     }
                                 }
@@ -1901,12 +2465,71 @@ impl<'a> Extractor<'a> {
                                     var_name: lhs_text.clone(),
                                     type_name: container_ty.to_owned(),
                                 });
+                            } else if self
+                                .effective_policy(enclosing_is_test)
+                                .contains(ExtractionPolicy::VAR_BINDINGS)
+                                && !self.out.var_bindings.iter().rev().any(|vb| {
+                                    (vb.scope == enclosing || Some(vb.scope) == self.enclosing_type_local)
+                                        && vb.var_name == lhs_text
+                                })
+                                && let Some(inferred_ty) = self.infer_rhs_binding_type(*rhs)
+                                && inferred_ty
+                                    .split(['.', '('])
+                                    .next()
+                                    .map(str::trim)
+                                    != Some(lhs_text.as_str())
+                            {
+                                self.out.var_bindings.push(LocalVarBinding {
+                                    scope: enclosing,
+                                    var_name: lhs_text.clone(),
+                                    type_name: inferred_ty,
+                                });
                             }
                             self.record_callable_table_binding(
                                 &lhs_text,
                                 *rhs,
                                 enclosing == FILE_LOCAL,
                             );
+                        }
+                    } else if op_txt != "+="
+                        && self
+                            .effective_policy(enclosing_is_test)
+                            .contains(ExtractionPolicy::VAR_BINDINGS)
+                        && let Some(owner_ty_local) = self.enclosing_type_local
+                        && let Some(field) = lhs_text
+                            .strip_prefix("self.")
+                            .or_else(|| lhs_text.strip_prefix("this."))
+                        && !field.is_empty()
+                        && !field.contains('.')
+                        && !self.out.var_bindings.iter().rev().any(|vb| {
+                            vb.scope == owner_ty_local && vb.var_name == field
+                        })
+                    {
+                        let rhs_ty = if let Some(rhs_node) = self.arena.get(*rhs)
+                            && let NodePayload::IdentifierExpression { name: id_s, .. } =
+                                &rhs_node.payload
+                        {
+                            let rhs_ident = self.arena.slice_trimmed(*id_s, self.source);
+                            self.out
+                                .var_bindings
+                                .iter()
+                                .rev()
+                                .find(|vb| vb.scope == enclosing && vb.var_name == rhs_ident)
+                                .map(|vb| vb.type_name.clone())
+                                .or_else(|| {
+                                    (self.language == "python"
+                                        && looks_like_class_ident(rhs_ident))
+                                    .then(|| rhs_ident.to_owned())
+                                })
+                        } else {
+                            self.infer_rhs_binding_type(*rhs)
+                        };
+                        if let Some(ty) = rhs_ty {
+                            self.out.var_bindings.push(LocalVarBinding {
+                                scope: owner_ty_local,
+                                var_name: field.to_owned(),
+                                type_name: ty,
+                            });
                         }
                     } else if enclosing == FILE_LOCAL
                         && let Some(export_name) = lhs_text
@@ -2022,14 +2645,79 @@ impl<'a> Extractor<'a> {
                             self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
                         }
                     }
-                    ControlFlowKind::If | ControlFlowKind::Switch | ControlFlowKind::Branch => {
+                    ControlFlowKind::Switch => {
                         if let Some(c) = condition {
                             self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        let pushed_subj = condition
+                            .and_then(|c| extract_switch_subject(&self.expr_text(c)))
+                            .is_some_and(|s| {
+                                self.switch_subject_stack.push(s);
+                                true
+                            });
+                        self.flow.cond_depth = self.flow.cond_depth.saturating_add(1);
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        if pushed_subj {
+                            self.switch_subject_stack.pop();
+                        }
+                        if let Some(e) = else_branch {
+                            self.visit_expr(*e, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::Branch => {
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        let mark = self.narrowed_vars.len();
+                        if let Some(c) = condition {
+                            let cond_txt = self.expr_text(*c);
+                            let subj = self.switch_subject_stack.last().map(String::as_str);
+                            for pair in extract_branch_narrowings(
+                                &cond_txt,
+                                subj,
+                                self.language,
+                                &self.file_enum_variants,
+                            ) {
+                                self.narrowed_vars.push(pair);
+                            }
                         }
                         self.flow.cond_depth = self.flow.cond_depth.saturating_add(1);
                         if let Some(b) = body {
                             self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
                         }
+                        self.narrowed_vars.truncate(mark);
+                        if let Some(e) = else_branch {
+                            self.visit_expr(*e, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::If => {
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        let mark = self.narrowed_vars.len();
+                        if let Some(c) = condition {
+                            let cond_txt = self.expr_text(*c);
+                            for pair in extract_if_narrowings(
+                                &cond_txt,
+                                self.language,
+                                &self.file_enum_variants,
+                            ) {
+                                self.narrowed_vars.push(pair);
+                            }
+                        }
+                        self.flow.cond_depth = self.flow.cond_depth.saturating_add(1);
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.narrowed_vars.truncate(mark);
                         if let Some(e) = else_branch {
                             self.visit_expr(*e, enclosing, enclosing_is_test, depth + 1);
                         }
@@ -2213,12 +2901,58 @@ impl<'a> Extractor<'a> {
         let col = span.start_col.saturating_add(1);
         let is_par_batch = is_parallel_batch_call(&recv, &meth);
 
+        let arg_ids = self.arena.children_of(arguments);
+        // Inside Kotlin DSL blocks like `buildCodeString { emit(this) }`, record the argument
+        // position of an explicit `this` argument so symbol resolution can compare parameter
+        // signatures between the DSL receiver and the lexically enclosing class.
+        let dsl_this_arg_pos = if recv.is_empty() && !self.dsl_receiver_stack.is_empty() {
+            arg_ids.iter().position(|&aid| {
+                self.arg_expr_id(aid)
+                    .is_some_and(|eid| self.expr_text(eid) == "this")
+            })
+        } else {
+            None
+        };
+        let is_rust_self_ufcs = self.language == "rust"
+            && !recv.is_empty()
+            && (recv.contains("::") || callee.is_some_and(|cid| self.expr_text(cid).contains("::")))
+            && arg_ids.first().and_then(|&aid| self.arg_expr_id(aid)).is_some_and(|eid| {
+                let t = self.expr_text(eid);
+                let s = t.trim().trim_start_matches(['&', '*']).trim();
+                let s = s.strip_prefix("mut ").unwrap_or(s).trim();
+                s == "self"
+            });
+
+        let effective_ref_recv = if !recv.is_empty() {
+            let base = self
+                .apply_narrowed_receiver(&recv)
+                .unwrap_or_else(|| recv.clone());
+            if is_rust_self_ufcs {
+                format!("$ufcs:{base}")
+            } else {
+                base
+            }
+        } else if !self.dsl_receiver_stack.is_empty() {
+            let chain: Vec<&str> = self
+                .dsl_receiver_stack
+                .iter()
+                .rev()
+                .take(3)
+                .map(String::as_str)
+                .collect();
+            if let Some(pos) = dsl_this_arg_pos {
+                format!("$dsl@{pos}:{}", chain.join("|"))
+            } else {
+                format!("$dsl:{}", chain.join("|"))
+            }
+        } else {
+            String::new()
+        };
         let call_source = if enclosing == FILE_LOCAL && !meth.is_empty() {
             self.ensure_module_init()
         } else {
             enclosing
         };
-        let arg_ids = self.arena.children_of(arguments);
         if !meth.is_empty()
             && !enclosing_is_test
             && !self.is_test_file
@@ -2330,7 +3064,7 @@ impl<'a> Extractor<'a> {
                 self.out.unresolved_refs.push(LocalUnresolvedRef {
                     source: call_source,
                     target_name: strip_generics(&meth).to_owned(),
-                    receiver: (!recv.is_empty()).then(|| recv.clone()),
+                    receiver: (!effective_ref_recv.is_empty()).then(|| effective_ref_recv.clone()),
                     kind: rel_kind,
                     line: Some(line),
                     col: Some(col),
@@ -2521,8 +3255,89 @@ impl<'a> Extractor<'a> {
                 }
             }
 
-            // Recurse into nested call expressions inside arguments.
+            // Recurse into nested call expressions inside arguments, tracking scoped DSL
+            // receivers (`x.apply { ... }`, `with(x) { ... }`, Kotlin trailing lambdas) and
+            // untyped callback lambda parameters (`validator.Validate(x, opts => opts.Foo())`).
+            let mut pushed_dsl = false;
+            let narrowed_mark = self.narrowed_vars.len();
+            if let Some(arg_node) = self.arena.get(expr_id)
+                && let NodePayload::LambdaExpression { parameters, .. } = &arg_node.payload
+            {
+                let param_ids = self.arena.children_of(*parameters);
+                if self.language == "kotlin" {
+                    let is_kotlin_it_scope =
+                        (meth == "let" || meth == "also") && !recv.is_empty() && param_ids.is_empty();
+                    let dsl_target = if (meth == "apply" || meth == "run") && !recv.is_empty() {
+                        let base = self
+                            .apply_narrowed_receiver(&recv)
+                            .unwrap_or_else(|| recv.clone());
+                        Some(base)
+                    } else if meth == "with" && idx == 1 && !arg_ids.is_empty() {
+                        self.arg_expr_id(arg_ids[0]).and_then(|a0| {
+                            let t = self.expr_text(a0);
+                            (!t.is_empty() && t.len() <= 160 && !t.contains('\n'))
+                                .then(|| self.apply_narrowed_receiver(&t).unwrap_or(t))
+                        })
+                    } else if !is_kotlin_it_scope && param_ids.is_empty() && !meth.is_empty() {
+                        Some(format!("$dslfn:{}", strip_generics(&meth)))
+                    } else {
+                        None
+                    };
+                    if let Some(dsl_recv) = dsl_target {
+                        self.dsl_receiver_stack.push(dsl_recv);
+                        pushed_dsl = true;
+                    }
+                    if is_kotlin_it_scope {
+                        let base = self
+                            .apply_narrowed_receiver(&recv)
+                            .unwrap_or_else(|| recv.clone());
+                        let clean_base = base.trim_end_matches(['?', '!']).trim().to_owned();
+                        if !clean_base.is_empty() {
+                            self.narrowed_vars.push(("it".to_owned(), clean_base));
+                        }
+                    }
+                }
+                if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) && !meth.is_empty() {
+                    let clean_m = strip_generics(&meth);
+                    for (p_pos, &pid) in param_ids.iter().enumerate() {
+                        let pname_opt: Option<String> = match self.arena.get(pid).map(|n| &n.payload)
+                        {
+                            Some(NodePayload::ParameterDeclaration {
+                                type_ref: Some(_), ..
+                            }) => None,
+                            Some(NodePayload::ParameterDeclaration {
+                                name: pname_s,
+                                type_ref: None,
+                                ..
+                            }) => Some(self.arena.slice_trimmed(*pname_s, self.source).to_owned()),
+                            Some(NodePayload::IdentifierExpression { name: pname_s, .. }) => {
+                                Some(self.arena.slice_trimmed(*pname_s, self.source).to_owned())
+                            }
+                            Some(_) => {
+                                let txt = self.expr_text(pid);
+                                (!txt.is_empty()
+                                    && txt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                                .then_some(txt)
+                            }
+                            None => None,
+                        };
+                        if let Some(pname) = pname_opt
+                            && !pname.is_empty()
+                            && pname != "_"
+                        {
+                            self.narrowed_vars.push((
+                                pname,
+                                format!("$cbparam:{clean_m}:{idx}:{p_pos}"),
+                            ));
+                        }
+                    }
+                }
+            }
             self.visit_expr(expr_id, enclosing, enclosing_is_test, depth + 1);
+            self.narrowed_vars.truncate(narrowed_mark);
+            if pushed_dsl {
+                self.dsl_receiver_stack.pop();
+            }
         }
 
         if let Some(cid) = callee {
@@ -2545,11 +3360,27 @@ impl<'a> Extractor<'a> {
 
     fn resolve_local_calls(&mut self) {
         let mut fn_owner: FxHashMap<LocalNodeIdx, LocalNodeIdx> = FxHashMap::default();
+        let mut type_owner: FxHashMap<LocalNodeIdx, LocalNodeIdx> = FxHashMap::default();
         for e in &self.out.edges {
             if e.kind == RelationshipKind::HasMethod {
                 fn_owner.insert(e.to, e.from);
+            } else if e.kind == RelationshipKind::Declares
+                && self
+                    .out
+                    .nodes
+                    .get(e.from.index().saturating_sub(1))
+                    .is_some_and(|n| matches!(n.data, NodeData::Type(_)))
+                && self
+                    .out
+                    .nodes
+                    .get(e.to.index().saturating_sub(1))
+                    .is_some_and(|n| matches!(n.data, NodeData::Type(_)))
+            {
+                type_owner.insert(e.to, e.from);
             }
         }
+        // JS/TS (1), Python (2), Go (3), and Rust (6) have no implicit `this`/`self` on bare calls.
+        let has_implicit_this = !matches!(self.out.runtime_family, 1 | 2 | 3 | 6);
         let mut fn_by_name: FxHashMap<String, Vec<(Option<String>, LocalNodeIdx)>> =
             FxHashMap::default();
         for (idx, n) in self.out.nodes.iter().enumerate() {
@@ -2569,6 +3400,32 @@ impl<'a> Extractor<'a> {
         for vb in &self.out.var_bindings {
             var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
         }
+        let same_nest_chain = |a: LocalNodeIdx, b: LocalNodeIdx| -> bool {
+            if a == b {
+                return true;
+            }
+            let mut cur = a;
+            for _ in 0..4 {
+                let Some(&p) = type_owner.get(&cur) else {
+                    break;
+                };
+                if p == b {
+                    return true;
+                }
+                cur = p;
+            }
+            let mut cur = b;
+            for _ in 0..4 {
+                let Some(&p) = type_owner.get(&cur) else {
+                    break;
+                };
+                if p == a {
+                    return true;
+                }
+                cur = p;
+            }
+            false
+        };
 
         let mut local_edges = Vec::new();
         for uref in &self.out.unresolved_refs {
@@ -2578,12 +3435,17 @@ impl<'a> Extractor<'a> {
             let Some(cands) = fn_by_name.get(&uref.target_name) else {
                 continue;
             };
-            let caller_owner = fn_owner
-                .get(&uref.source)
+            let caller_owner_idx = fn_owner.get(&uref.source).copied();
+            let caller_owner = caller_owner_idx
                 .and_then(|o| self.out.nodes.get(o.index().saturating_sub(1)))
                 .map(|on| on.name.as_str());
             let is_private_other_class = |ow: &Option<String>, loc: LocalNodeIdx| -> bool {
                 if ow.is_none() || (caller_owner.is_some() && ow.as_deref() == caller_owner) {
+                    return false;
+                }
+                if let (Some(co_idx), Some(&cand_ow_idx)) = (caller_owner_idx, fn_owner.get(&loc))
+                    && same_nest_chain(co_idx, cand_ow_idx)
+                {
                     return false;
                 }
                 self.out
@@ -2596,14 +3458,24 @@ impl<'a> Extractor<'a> {
                         )
                     })
             };
+            let pick_local = |matching: &[LocalNodeIdx]| -> Option<LocalNodeIdx> {
+                if matching.len() == 1 {
+                    Some(matching[0])
+                } else if matching.len() >= 2 && matching.contains(&uref.source) {
+                    matching.iter().copied().find(|&loc| loc != uref.source)
+                } else {
+                    None
+                }
+            };
             let target_local = match uref.receiver.as_deref() {
+                Some(recv) if recv.starts_with('$') => None,
                 Some("this") | Some("self") => {
                     if let Some(co) = caller_owner {
                         let matching: Vec<LocalNodeIdx> = cands
                             .iter()
                             .filter_map(|(ow, loc)| (ow.as_deref() == Some(co)).then_some(*loc))
                             .collect();
-                        (matching.len() == 1).then(|| matching[0])
+                        pick_local(&matching)
                     } else {
                         None
                     }
@@ -2612,12 +3484,13 @@ impl<'a> Extractor<'a> {
                     let matching: Vec<LocalNodeIdx> = cands
                         .iter()
                         .filter_map(|(ow, loc)| {
-                            let same_owner =
-                                caller_owner.is_some() && ow.as_deref() == caller_owner;
+                            let same_owner = has_implicit_this
+                                && caller_owner.is_some()
+                                && ow.as_deref() == caller_owner;
                             (ow.is_none() || same_owner).then_some(*loc)
                         })
                         .collect();
-                    (matching.len() == 1).then(|| matching[0])
+                    pick_local(&matching)
                 }
                 Some(recv) => {
                     let eff_ty = var_types
@@ -2631,7 +3504,7 @@ impl<'a> Extractor<'a> {
                                 .then_some(*loc)
                         })
                         .collect();
-                    (matching.len() == 1).then(|| matching[0])
+                    pick_local(&matching)
                 }
             };
             if let Some(to_local) = target_local {
@@ -4335,21 +5208,30 @@ impl<'a> Extractor<'a> {
             node = self.arena.get(*inner)?;
         }
         if let NodePayload::CallExpression {
-            kind: CallSyntaxKind::Constructor,
+            kind,
             method,
             callee,
+            receiver,
             ..
         } = &node.payload
         {
-            let m = self.arena.slice_trimmed(*method, self.source);
-            let raw = if !m.is_empty() {
-                m.to_owned()
-            } else {
-                callee.map(|c| self.expr_text(c)).unwrap_or_default()
-            };
-            let short = strip_generics(&raw);
-            if is_non_primitive_type(short) {
-                return Some(binding_type_name(&raw, self.language));
+            if *kind == CallSyntaxKind::Constructor {
+                let m = self.arena.slice_trimmed(*method, self.source);
+                let raw = if !m.is_empty() {
+                    m.to_owned()
+                } else {
+                    callee.map(|c| self.expr_text(c)).unwrap_or_default()
+                };
+                let short = strip_generics(&raw);
+                if is_non_primitive_type(short) {
+                    return Some(binding_type_name(&raw, self.language));
+                }
+            } else if self.language == "python" {
+                let recv = self.arena.slice_trimmed(*receiver, self.source);
+                let m = self.arena.slice_trimmed(*method, self.source);
+                if recv.is_empty() && looks_like_class_ident(m) {
+                    return Some(m.to_owned());
+                }
             }
         }
         if self.language == "go"
@@ -4445,6 +5327,56 @@ impl<'a> Extractor<'a> {
         } else {
             None
         }
+    }
+
+    fn infer_rhs_binding_type(&self, rhs: NodeId) -> Option<String> {
+        if let Some(ctor_ty) = self.inferred_constructor_type(rhs) {
+            return Some(ctor_ty);
+        }
+        if let Some(NodePayload::TypeCastExpression {
+            target_type: Some(tr),
+            ..
+        }) = self.arena.get(rhs).map(|n| &n.payload)
+        {
+            let dt = self.type_ref_text(*tr);
+            let short = strip_generics(&dt);
+            if is_non_primitive_type(short) {
+                return Some(binding_type_name(&dt, self.language));
+            }
+        }
+        if let Some(call_marker) = self.concise_call_expr_marker(rhs) {
+            return Some(call_marker);
+        }
+        if let Some(NodePayload::IndexExpression {
+            object: Some(obj), ..
+        }) = self.arena.get(rhs).map(|n| &n.payload)
+        {
+            let obj_txt = self.expr_text(*obj);
+            if !obj_txt.is_empty()
+                && obj_txt.len() <= 200
+                && !obj_txt.contains('(')
+                && !obj_txt.contains("=>")
+            {
+                return Some(format!("{obj_txt}[]"));
+            }
+        }
+        if matches!(
+            self.arena.get(rhs).map(|n| &n.payload),
+            Some(
+                NodePayload::MemberAccessExpression { .. }
+                    | NodePayload::IdentifierExpression { .. }
+            )
+        ) {
+            let raw_init = self.expr_text(rhs);
+            if !raw_init.is_empty()
+                && raw_init.len() <= 200
+                && !raw_init.contains('(')
+                && !raw_init.contains("=>")
+            {
+                return Some(raw_init);
+            }
+        }
+        None
     }
 
     fn concise_call_expr_marker(&self, nid: NodeId) -> Option<String> {
@@ -4577,7 +5509,7 @@ impl<'a> Extractor<'a> {
                     && tl
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && tl.as_bytes()[0].is_ascii_uppercase()
+                    && (tl.as_bytes()[0].is_ascii_uppercase() || target.contains("::"))
                 {
                     self.out.semantics.imported_symbol_sources.push((
                         tl.to_owned(),
@@ -4636,6 +5568,20 @@ impl<'a> Extractor<'a> {
                                     .push((a.to_owned(), o.to_owned()));
                             }
                         }
+                    } else if part == "self"
+                        && target.contains("::")
+                        && let Some((_, tail)) = target.rsplit_once("::")
+                        && !tail.is_empty()
+                        && tail
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        self.imported_symbols.insert(tail.to_owned());
+                        self.out.semantics.imported_symbol_sources.push((
+                            tail.to_owned(),
+                            tail.to_owned(),
+                            target.to_owned(),
+                        ));
                     } else if part
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
@@ -4892,6 +5838,551 @@ fn unquote_literal(raw: &str) -> String {
     raw.to_owned()
 }
 
+fn strip_rust_lifetime_prefix(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix('\'')?;
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i == 0 || !bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        return None;
+    }
+    Some(rest[i..].trim_start())
+}
+
+fn looks_like_class_ident(s: &str) -> bool {
+    let trimmed = s.trim().trim_start_matches('_');
+    !trimmed.is_empty()
+        && trimmed.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+        && trimmed.bytes().any(|b| b.is_ascii_lowercase())
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn unwrap_python_class_type_annotation(raw: &str) -> Option<&str> {
+    let s = raw.split('|').next().unwrap_or(raw).trim();
+    let open = s.find('[')?;
+    let close = s.rfind(']')?;
+    if close <= open + 1 {
+        return None;
+    }
+    let head = s[..open].trim();
+    let leaf = head.rsplit('.').next().unwrap_or(head).trim();
+    if matches!(leaf, "type" | "Type") {
+        let inner = s[open + 1..close].trim();
+        (!inner.is_empty()).then_some(inner)
+    } else {
+        None
+    }
+}
+
+fn extract_collection_element_type(raw: &str, language: &str) -> Option<String> {
+    let trimmed = split_top_level_pipes(raw).into_iter().next().unwrap_or(raw).trim();
+    if let Some(arr_base) = trimmed.strip_suffix("[]") {
+        let base = arr_base.trim();
+        let short = strip_generics(base);
+        if is_non_primitive_type(short) {
+            return Some(binding_type_name(base, language));
+        }
+        return None;
+    }
+    let (open_ch, close_ch) = if trimmed.contains('<') {
+        ('<', '>')
+    } else if trimmed.contains('[') {
+        ('[', ']')
+    } else {
+        return None;
+    };
+    let open = trimmed.find(open_ch)?;
+    let close = trimmed.rfind(close_ch)?;
+    if close <= open + 1 {
+        return None;
+    }
+    let outer_raw = trimmed[..open].trim();
+    let outer = outer_raw
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(outer_raw)
+        .trim();
+    let arg_idx = if ce_semantics::lexicon::is_generic_collection_container(outer) {
+        0usize
+    } else if ce_semantics::lexicon::is_generic_map_container(outer) {
+        1usize
+    } else {
+        return None;
+    };
+    let inner = &trimmed[open + 1..close];
+    let elem_arg = split_top_level_commas(inner).into_iter().nth(arg_idx)?;
+    let elem_primary = split_top_level_pipes(elem_arg)
+        .into_iter()
+        .next()
+        .unwrap_or(elem_arg)
+        .trim();
+    let short = strip_generics(elem_primary);
+    if is_non_primitive_type(short) {
+        Some(binding_type_name(elem_primary, language))
+    } else {
+        None
+    }
+}
+
+fn find_top_level_assign_eq(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'<' => angle += 1,
+            b'>' => angle = (angle - 1).max(0),
+            b'(' => paren += 1,
+            b')' => paren = (paren - 1).max(0),
+            b'=' if angle == 0
+                && paren == 0
+                && bytes.get(i + 1) != Some(&b'>')
+                && bytes.get(i + 1) != Some(&b'=') =>
+            {
+                return Some(i);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_pipes(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'<' | b'(' | b'[' | b'{' => depth += 1,
+            b'>' | b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            b'|' if depth == 0 => {
+                let part = s[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn unwrap_transparent_generic_arg(raw: &str) -> &str {
+    let mut cur = strip_type_prefixes(raw);
+    for _ in 0..3 {
+        let Some(open) = cur.find('<') else {
+            break;
+        };
+        let Some(close) = cur.rfind('>') else {
+            break;
+        };
+        if close <= open + 1 {
+            break;
+        }
+        let outer = cur[..open]
+            .trim()
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !ce_semantics::lexicon::is_transparent_type_wrapper(outer) {
+            break;
+        }
+        let Some(first) = split_top_level_commas(&cur[open + 1..close])
+            .into_iter()
+            .find(|a| !a.starts_with('\''))
+        else {
+            break;
+        };
+        cur = strip_type_prefixes(first);
+    }
+    cur
+}
+
+fn extract_tuple_variant_payload(raw_variant: &str, language: &str) -> Option<String> {
+    let open = raw_variant.find('(')?;
+    let close = raw_variant.rfind(')')?;
+    if close <= open + 1 {
+        return None;
+    }
+    let inner = raw_variant[open + 1..close].trim();
+    let parts = split_top_level_commas(inner);
+    if parts.len() != 1 {
+        return None;
+    }
+    let payload = unwrap_transparent_generic_arg(parts[0]);
+    let short = strip_generics(payload);
+    if is_non_primitive_type(short) {
+        Some(binding_type_name(payload, language))
+    } else {
+        None
+    }
+}
+
+fn extract_dsl_receiver_type(dt: &str, language: &str) -> Option<String> {
+    let mut angle = 0i32;
+    let bytes = dt.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        match bytes[i] {
+            b'<' => angle += 1,
+            b'>' => angle = (angle - 1).max(0),
+            b'.' if angle == 0 && bytes[i + 1] == b'(' => {
+                let tail = &dt[i + 2..];
+                if !tail.contains("->") {
+                    return None;
+                }
+                let lhs = dt[..i]
+                    .trim()
+                    .trim_start_matches("suspend ")
+                    .trim()
+                    .trim_end_matches('?')
+                    .trim();
+                let short = strip_generics(lhs);
+                if is_non_primitive_type(short) {
+                    return Some(binding_type_name(lhs, language));
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_callback_param_types(dt: &str, language: &str) -> Vec<(usize, String)> {
+    let trimmed = dt.trim().trim_end_matches('?').trim();
+    let mut out = Vec::new();
+    // C#/Java delegate generic types: `Action<T1, T2>`, `Func<T1, ..., TResult>`, `Predicate<T>`, `Consumer<T>`.
+    if let Some(open) = trimmed.find('<')
+        && let Some(close) = trimmed.rfind('>')
+        && close > open + 1
+    {
+        let outer_raw = trimmed[..open].trim();
+        let outer = outer_raw
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(outer_raw)
+            .trim();
+        let args = split_top_level_commas(&trimmed[open + 1..close]);
+        let param_slice = if matches!(outer, "Action" | "Predicate" | "Consumer" | "BiConsumer") {
+            Some(args.as_slice())
+        } else if outer == "Func" && args.len() >= 2 {
+            Some(&args[..args.len() - 1])
+        } else {
+            None
+        };
+        if let Some(ps) = param_slice {
+            for (p_pos, raw_arg) in ps.iter().enumerate() {
+                let short = strip_generics(raw_arg);
+                if is_non_primitive_type(short) {
+                    out.push((p_pos, binding_type_name(raw_arg, language)));
+                }
+            }
+            return out;
+        }
+    }
+    // Function type syntax: `(a: Foo, b: Bar) => void` or `(Foo, Bar) -> Unit`.
+    if let Some(after_open) = trimmed.strip_prefix('(') {
+        let mut depth = 1i32;
+        let mut close_idx = None;
+        for (i, b) in after_open.bytes().enumerate() {
+            match b {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(ci) = close_idx {
+            let tail = after_open[ci + 1..].trim_start();
+            if tail.starts_with("=>") || tail.starts_with("->") {
+                for (p_pos, part) in split_top_level_commas(&after_open[..ci]).into_iter().enumerate() {
+                    let ty_raw = part.split_once(':').map_or(part, |(_, t)| t).trim();
+                    let short = strip_generics(ty_raw);
+                    if is_non_primitive_type(short) {
+                        out.push((p_pos, binding_type_name(ty_raw, language)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_simple_var_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 80
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+}
+
+fn extract_switch_subject(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    while let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        s = inner.trim();
+    }
+    if let Some(rest) = s.strip_prefix("val ").or_else(|| s.strip_prefix("var ")) {
+        let var = rest.split(['=', ':']).next()?.trim();
+        return is_simple_var_path(var).then(|| var.to_owned());
+    }
+    let clean = s.trim_start_matches(['&', '*']).trim();
+    let clean = clean.strip_prefix("mut ").unwrap_or(clean).trim();
+    is_simple_var_path(clean).then(|| clean.to_owned())
+}
+
+fn extract_rust_pattern_narrowings(
+    pat: &str,
+    subject: Option<&str>,
+    file_enum_variants: &FxHashMap<String, String>,
+) -> Vec<(String, String)> {
+    let trimmed = pat.trim();
+    if trimmed.contains('|') {
+        return Vec::new();
+    }
+    // Struct-variant pattern: `Enum::Variant { field, other: alias, .. }`
+    if let Some(open_b) = trimmed.find('{')
+        && trimmed[..open_b].find('(').is_none()
+        && let Some(close_b) = trimmed.rfind('}')
+        && close_b > open_b + 1
+    {
+        let head = trimmed[..open_b].trim();
+        let inner = trimmed[open_b + 1..close_b].trim();
+        let (enum_opt, variant) = match head.rsplit_once("::") {
+            Some((e, v)) => (Some(e.rsplit("::").next().unwrap_or(e).trim()), v.trim()),
+            None => (None, head),
+        };
+        if variant.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for part in split_top_level_commas(inner) {
+            let p = part.trim();
+            if p.is_empty() || p == ".." {
+                continue;
+            }
+            let (field, binding_raw) = match p.split_once(':') {
+                Some((f, b)) => (f.trim(), b.trim()),
+                None => {
+                    let cleaned = p
+                        .strip_prefix("ref mut ")
+                        .or_else(|| p.strip_prefix("mut "))
+                        .or_else(|| p.strip_prefix("ref "))
+                        .unwrap_or(p)
+                        .trim();
+                    (cleaned, cleaned)
+                }
+            };
+            let binding = binding_raw
+                .strip_prefix("ref mut ")
+                .or_else(|| binding_raw.strip_prefix("mut "))
+                .or_else(|| binding_raw.strip_prefix("ref "))
+                .unwrap_or(binding_raw)
+                .trim();
+            if field.is_empty()
+                || binding.is_empty()
+                || binding == "_"
+                || !field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !binding.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                continue;
+            }
+            let resolved_ty = enum_opt
+                .and_then(|en| {
+                    file_enum_variants
+                        .get(&format!("{en}::{variant}::{field}"))
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                })
+                .or_else(|| {
+                    file_enum_variants
+                        .get(&format!("{variant}::{field}"))
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                })
+                .or_else(|| {
+                    enum_opt
+                        .filter(|en| {
+                            is_non_primitive_type(en)
+                                && !ce_semantics::lexicon::is_transparent_type_wrapper(en)
+                        })
+                        .map(|en| format!("$vfield:{en}:{variant}:{field}"))
+                });
+            if let Some(ty) = resolved_ty {
+                out.push((binding.to_owned(), ty));
+            }
+        }
+        return out;
+    }
+
+    let Some(open) = trimmed.find('(') else {
+        return Vec::new();
+    };
+    let Some(close) = trimmed.rfind(')') else {
+        return Vec::new();
+    };
+    if close <= open + 1 {
+        return Vec::new();
+    }
+    let head = trimmed[..open].trim();
+    let inner = trimmed[open + 1..close].trim();
+    if inner.contains(',') || inner.contains('(') || inner.contains('{') {
+        return Vec::new();
+    }
+    let binding = inner
+        .strip_prefix("ref mut ")
+        .or_else(|| inner.strip_prefix("mut "))
+        .or_else(|| inner.strip_prefix("ref "))
+        .unwrap_or(inner)
+        .trim();
+    if binding.is_empty()
+        || binding == "_"
+        || !binding.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Vec::new();
+    }
+    let (enum_opt, variant) = match head.rsplit_once("::") {
+        Some((e, v)) => (Some(e.rsplit("::").next().unwrap_or(e).trim()), v.trim()),
+        None => (None, head),
+    };
+    if variant.is_empty() {
+        return Vec::new();
+    }
+    if matches!(variant, "Some" | "Ok") {
+        if let Some(subj) = subject
+            && subj != binding
+            && is_simple_var_path(subj)
+        {
+            return vec![(binding.to_owned(), subj.to_owned())];
+        }
+        return Vec::new();
+    }
+    if let Some(en) = enum_opt {
+        let qkey = format!("{en}::{variant}");
+        if let Some(ty) = file_enum_variants.get(&qkey)
+            && !ty.is_empty()
+        {
+            return vec![(binding.to_owned(), ty.clone())];
+        }
+    }
+    if let Some(ty) = file_enum_variants.get(variant)
+        && !ty.is_empty()
+    {
+        return vec![(binding.to_owned(), ty.clone())];
+    }
+    if let Some(en) = enum_opt
+        && is_non_primitive_type(en)
+        && !ce_semantics::lexicon::is_transparent_type_wrapper(en)
+    {
+        return vec![(binding.to_owned(), format!("$enumvar:{en}:{variant}"))];
+    }
+    Vec::new()
+}
+
+fn extract_branch_narrowings(
+    cond_txt: &str,
+    subject: Option<&str>,
+    language: &str,
+    file_enum_variants: &FxHashMap<String, String>,
+) -> Vec<(String, String)> {
+    let trimmed = cond_txt.trim();
+    if let Some(rest) = trimmed.strip_prefix("is ")
+        && let Some(subj) = subject
+    {
+        let ty_raw = rest.trim();
+        let short = strip_generics(ty_raw);
+        if is_non_primitive_type(short) {
+            return vec![(subj.to_owned(), binding_type_name(ty_raw, language))];
+        }
+    }
+    if language == "rust" {
+        return extract_rust_pattern_narrowings(trimmed, subject, file_enum_variants);
+    }
+    Vec::new()
+}
+
+fn extract_if_narrowings(
+    cond_txt: &str,
+    language: &str,
+    file_enum_variants: &FxHashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut s = cond_txt.trim();
+    while let Some(inner) = s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        s = inner.trim();
+    }
+    if s.is_empty()
+        || s.starts_with('!')
+        || s.starts_with("not ")
+        || s.contains("||")
+        || s.contains(" or ")
+    {
+        return Vec::new();
+    }
+    if language == "rust"
+        && let Some(rest) = s.strip_prefix("let ")
+        && let Some((pat, rhs)) = rest.split_once('=')
+    {
+        let subj = extract_switch_subject(rhs);
+        return extract_rust_pattern_narrowings(pat.trim(), subj.as_deref(), file_enum_variants);
+    }
+    let mut out = Vec::new();
+    for clause in s.split("&&") {
+        let c = clause.trim();
+        if c.starts_with('!') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = c
+            .split_once(" instanceof ")
+            .or_else(|| c.split_once(" is "))
+        {
+            let var = lhs.trim();
+            let rhs_parts: Vec<&str> = rhs.split_whitespace().collect();
+            let ty_raw = rhs_parts.first().copied().unwrap_or("");
+            let short = strip_generics(ty_raw);
+            if is_simple_var_path(var) && is_non_primitive_type(short) {
+                let bound = binding_type_name(ty_raw, language);
+                out.push((var.to_owned(), bound.clone()));
+                // Java/C# pattern variable: `if (x instanceof Foo f)` / `if (x is Foo f)`.
+                if let Some(&pat_var) = rhs_parts.get(1)
+                    && pat_var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    out.push((pat_var.to_owned(), bound));
+                }
+            }
+        } else if let Some(inner) = c
+            .strip_prefix("isinstance(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            let parts = split_top_level_commas(inner);
+            if parts.len() == 2 {
+                let var = parts[0].trim();
+                let ty_raw = parts[1].trim();
+                let short = strip_generics(ty_raw);
+                if is_simple_var_path(var)
+                    && is_non_primitive_type(short)
+                    && !ty_raw.starts_with('(')
+                {
+                    out.push((var.to_owned(), binding_type_name(ty_raw, language)));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn strip_type_prefixes(mut s: &str) -> &str {
     loop {
         let prev = s;
@@ -4907,6 +6398,8 @@ fn strip_type_prefixes(mut s: &str) -> &str {
         } else if let Some(rest) = s.strip_prefix("chan ") {
             s = rest;
         } else if let Some(rest) = s.strip_prefix("mut ") {
+            s = rest;
+        } else if let Some(rest) = strip_rust_lifetime_prefix(s) {
             s = rest;
         } else {
             s = s.trim_start_matches(['*', '&']);
@@ -4930,15 +6423,207 @@ fn strip_generics(raw: &str) -> &str {
     strip_type_prefixes(leaf)
 }
 
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' | b')' | b']' => depth = (depth - 1).max(0),
+            b',' if depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn parse_single_generic_bound(clause: &str) -> Option<(String, String)> {
+    let c = clause.trim();
+    if c.is_empty() || c.as_bytes().first() == Some(&b'\'') {
+        return None;
+    }
+    let (lhs_raw, rhs_raw) = if let Some((l, r)) = c.split_once(" extends ") {
+        (l.trim(), r.trim())
+    } else {
+        let colon_idx = c.find(':')?;
+        let bytes = c.as_bytes();
+        if bytes.get(colon_idx + 1) == Some(&b':') {
+            return None;
+        }
+        (c[..colon_idx].trim(), c[colon_idx + 1..].trim())
+    };
+    let tp = lhs_raw
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim();
+    if tp.is_empty()
+        || tp.len() > 24
+        || !tp.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !tp.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    for part in rhs_raw.split(['+', '&']) {
+        let p = part.trim();
+        if p.is_empty() || matches!(p.as_bytes().first(), Some(b'?' | b'\'')) {
+            continue;
+        }
+        let clean = strip_generics(p);
+        if clean.is_empty()
+            || ce_semantics::lexicon::is_non_callable_generic_bound_marker(clean)
+            || !is_non_primitive_type(clean)
+        {
+            continue;
+        }
+        return Some((tp.to_owned(), clean.to_owned()));
+    }
+    None
+}
+
+fn extract_generic_bounds_from_header(header: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = header.as_bytes();
+    // 1. Scan angle-bracket generic parameter list `<...>` before `(` or `where`.
+    let scan_end = header.find("where").unwrap_or(header.len());
+    let mut i = 0usize;
+    while i < scan_end {
+        if bytes[i] == b'(' {
+            break;
+        }
+        if bytes[i] == b'<' {
+            let mut depth = 1i32;
+            let mut j = i + 1;
+            while j < scan_end && depth > 0 {
+                match bytes[j] {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0 && j > i + 1 {
+                let inner = &header[i + 1..j - 1];
+                for part in split_top_level_commas(inner) {
+                    if let Some(pair) = parse_single_generic_bound(part) {
+                        out.push(pair);
+                    }
+                }
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    // 2. Scan `where` clause (`where R: Read<'de>, W: io::Write` / `where T : IFoo`).
+    let mut search_from = 0usize;
+    while let Some(rel) = header[search_from..].find("where") {
+        let w_pos = search_from + rel;
+        let prev_ok = w_pos == 0
+            || !bytes[w_pos - 1].is_ascii_alphanumeric() && bytes[w_pos - 1] != b'_';
+        let after_pos = w_pos + 5;
+        let next_ok = bytes
+            .get(after_pos)
+            .is_some_and(|b| b.is_ascii_whitespace());
+        if prev_ok && next_ok {
+            let tail = &header[after_pos..];
+            // Stop at next `where` (C# multiple `where T : ... where U : ...`)
+            let clause_end = tail
+                .find(" where ")
+                .or_else(|| tail.find("\nwhere "))
+                .unwrap_or(tail.len());
+            for part in split_top_level_commas(&tail[..clause_end]) {
+                if let Some(pair) = parse_single_generic_bound(part) {
+                    out.push(pair);
+                }
+            }
+        }
+        search_from = after_pos;
+    }
+    out
+}
+
+fn extract_declared_type_params_from_header(header: &str) -> Vec<String> {
+    let mut scan_end = header.len();
+    for kw in [" extends ", " implements ", " where ", "\nwhere "] {
+        if let Some(pos) = header.find(kw) {
+            scan_end = scan_end.min(pos);
+        }
+    }
+    let bytes = header.as_bytes();
+    let mut i = 0usize;
+    while i < scan_end {
+        if matches!(bytes[i], b'(' | b':' | b'=') {
+            return Vec::new();
+        }
+        if bytes[i] == b'<' {
+            let mut depth = 1i32;
+            let mut j = i + 1;
+            while j < header.len() && depth > 0 {
+                match bytes[j] {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth != 0 || j <= i + 1 {
+                return Vec::new();
+            }
+            let inner = &header[i + 1..j - 1];
+            let mut out = Vec::new();
+            for part in split_top_level_commas(inner) {
+                let mut p = part.trim();
+                if p.is_empty() || p.starts_with('\'') {
+                    continue;
+                }
+                for kw in ["reified ", "out ", "in ", "const "] {
+                    if let Some(rest) = p.strip_prefix(kw) {
+                        p = rest.trim();
+                    }
+                }
+                let ident = p
+                    .split([':', '=', ' ', '\t', '\r', '\n'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !ident.is_empty()
+                    && ident.len() <= 32
+                    && ident.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+                    && ident
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !out.iter().any(|existing| existing == ident)
+                {
+                    out.push(ident.to_owned());
+                }
+            }
+            return out;
+        }
+        i += 1;
+    }
+    Vec::new()
+}
+
 fn binding_type_name(raw: &str, language: &str) -> String {
+    let stripped = strip_type_prefixes(raw);
+    let before = stripped.split(['<', '(']).next().unwrap_or(stripped).trim();
+    let before_bracket = match before.find('[') {
+        Some(idx) if idx > 0 => before[..idx].trim(),
+        _ => before,
+    };
+    let cleaned = before_bracket
+        .trim_end_matches(['?', '!', '[', ']', '&', '*'])
+        .trim();
     if language == "go" {
-        let stripped = strip_type_prefixes(raw);
-        let before = stripped.split(['<', '(']).next().unwrap_or(stripped).trim();
-        let before_bracket = match before.find('[') {
-            Some(idx) if idx > 0 => before[..idx].trim(),
-            _ => before,
-        };
-        let cleaned = before_bracket.trim_end_matches(['?', '[', ']', '&', '*']).trim();
         if let Some((pkg, ty)) = cleaned.split_once('.')
             && !pkg.is_empty()
             && !ty.is_empty()
@@ -4947,6 +6632,17 @@ fn binding_type_name(raw: &str, language: &str) -> String {
             && ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
             return format!("{pkg}.{ty}");
+        }
+    } else if let Some((prefix, inner)) = cleaned.rsplit_once('.') {
+        let outer = prefix.rsplit('.').next().unwrap_or(prefix).trim();
+        if !outer.is_empty()
+            && !inner.is_empty()
+            && outer.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+            && inner.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+            && outer.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return format!("{outer}.{inner}");
         }
     }
     strip_generics(raw).to_owned()
@@ -5843,5 +7539,196 @@ mod tests {
         );
         assert!(extract_go_named_returns("(*Engine, error)").is_empty());
         assert!(extract_go_named_returns("(func(int) error, error)").is_empty());
+    }
+
+    #[test]
+    fn rust_lifetimes_generic_bounds_nested_types_and_collections() {
+        // Rust lifetime & mut prefix stripping
+        assert_eq!(strip_generics("&'a mut Deserializer<R>"), "Deserializer");
+        assert_eq!(strip_generics("&'de str"), "str");
+        assert_eq!(strip_generics("&'static RawValue"), "RawValue");
+        assert_eq!(binding_type_name("&'a mut Map<String, Value>", "rust"), "Map");
+
+        // Qualified nested type names preserved when both Outer and Inner are PascalCase
+        assert_eq!(binding_type_name("FunSpec.Builder", "kotlin"), "FunSpec.Builder");
+        assert_eq!(
+            binding_type_name("com.squareup.kotlinpoet.CodeBlock.Builder?", "kotlin"),
+            "CodeBlock.Builder"
+        );
+        assert_eq!(binding_type_name("http.ResponseWriter", "csharp"), "ResponseWriter");
+
+        // Generic trait / interface bounds from headers (inline + where clause)
+        assert_eq!(
+            extract_generic_bounds_from_header("impl<'de, R: Read<'de>> Deserializer<R>"),
+            vec![("R".to_owned(), "Read".to_owned())]
+        );
+        assert_eq!(
+            extract_generic_bounds_from_header("fn fmt<W: ?Sized + io::Write>(w: &mut W)"),
+            vec![("W".to_owned(), "Write".to_owned())]
+        );
+        assert_eq!(
+            extract_generic_bounds_from_header("fn parse<R>(r: R) where R: Read<'de>"),
+            vec![("R".to_owned(), "Read".to_owned())]
+        );
+
+        // Collection element type extraction
+        assert_eq!(
+            extract_collection_element_type("List<RuleComponent<T, TProperty>>", "csharp").as_deref(),
+            Some("RuleComponent")
+        );
+        assert_eq!(
+            extract_collection_element_type("Accept[]", "typescript").as_deref(),
+            Some("Accept")
+        );
+        assert_eq!(
+            extract_collection_element_type("list[OrderItem]", "python").as_deref(),
+            Some("OrderItem")
+        );
+
+        // Python class-reference annotations & leading-underscore class idents
+        assert_eq!(
+            unwrap_python_class_type_annotation("type[JSONProvider]"),
+            Some("JSONProvider")
+        );
+        assert_eq!(
+            unwrap_python_class_type_annotation("t.Type[FlaskClient] | None"),
+            Some("FlaskClient")
+        );
+        assert!(looks_like_class_ident("_CollectErrors"));
+        assert!(looks_like_class_ident("DefaultJSONProvider"));
+        assert!(!looks_like_class_ident("ALL_CAPS_CONST"));
+        assert!(!looks_like_class_ident("helper_fn"));
+    }
+
+    #[test]
+    fn batch_d_narrowing_dsl_callbacks_enums_and_maps() {
+        // Generic map value extraction
+        assert_eq!(
+            extract_collection_element_type("dict[str, JSONTag]", "python").as_deref(),
+            Some("JSONTag")
+        );
+        assert_eq!(
+            extract_collection_element_type("Map<String, RouteHandler>", "kotlin").as_deref(),
+            Some("RouteHandler")
+        );
+        assert_eq!(
+            extract_collection_element_type("dict[str, JSONTag] | None", "python").as_deref(),
+            Some("JSONTag")
+        );
+
+        // Rust tuple enum variant payloads (including Box<T> unwrapping)
+        assert_eq!(
+            extract_tuple_variant_payload("Occupied(OccupiedEntry<'a>)", "rust").as_deref(),
+            Some("OccupiedEntry")
+        );
+        assert_eq!(
+            extract_tuple_variant_payload("Object(Map<String, Value>)", "rust").as_deref(),
+            Some("Map")
+        );
+        assert_eq!(
+            extract_tuple_variant_payload("Inner(Box<ErrorImpl>)", "rust").as_deref(),
+            Some("ErrorImpl")
+        );
+
+        // Kotlin DSL receiver lambdas & C#/TS callback params
+        assert_eq!(
+            extract_dsl_receiver_type("CodeBlock.Builder.() -> Unit", "kotlin").as_deref(),
+            Some("CodeBlock.Builder")
+        );
+        assert_eq!(
+            extract_callback_param_types("Action<ValidationStrategy<T>>", "csharp"),
+            vec![(0, "ValidationStrategy".to_owned())]
+        );
+        assert_eq!(
+            extract_callback_param_types("Func<OrderContext, bool>", "csharp"),
+            vec![(0, "OrderContext".to_owned())]
+        );
+
+        // Flow-sensitive narrowing: Kotlin `when (o) { is TypeSpec -> ... }`, Rust `match`, TS/Java/Py `if`
+        let mut variants = FxHashMap::default();
+        variants.insert("Entry::Occupied".to_owned(), "OccupiedEntry".to_owned());
+        variants.insert("Occupied".to_owned(), "OccupiedEntry".to_owned());
+
+        assert_eq!(extract_switch_subject("(o)").as_deref(), Some("o"));
+        assert_eq!(
+            extract_branch_narrowings("is TypeSpec", Some("o"), "kotlin", &variants),
+            vec![("o".to_owned(), "TypeSpec".to_owned())]
+        );
+        assert_eq!(
+            extract_branch_narrowings("Entry::Occupied(mut e)", Some("self"), "rust", &variants),
+            vec![("e".to_owned(), "OccupiedEntry".to_owned())]
+        );
+        assert_eq!(
+            extract_branch_narrowings("Value::Object(map)", Some("val"), "rust", &variants),
+            vec![("map".to_owned(), "$enumvar:Value:Object".to_owned())]
+        );
+        assert_eq!(
+            extract_if_narrowings("child instanceof JSXNode", "typescript", &variants),
+            vec![("child".to_owned(), "JSXNode".to_owned())]
+        );
+        assert_eq!(
+            extract_if_narrowings("isinstance(tag, JSONTag)", "python", &variants),
+            vec![("tag".to_owned(), "JSONTag".to_owned())]
+        );
+        assert!(extract_if_narrowings("!(x instanceof JSXNode)", "typescript", &variants).is_empty());
+    }
+
+    #[test]
+    fn batch_e_rust_struct_variant_patterns_and_aliases() {
+        let mut variants = FxHashMap::default();
+        variants.insert("Compound::Map::ser".to_owned(), "Serializer".to_owned());
+        variants.insert("Map::ser".to_owned(), "Serializer".to_owned());
+        variants.insert("Compound::Map::state".to_owned(), "State".to_owned());
+
+        assert_eq!(
+            extract_branch_narrowings("Compound::Map { ser, state }", Some("self"), "rust", &variants),
+            vec![
+                ("ser".to_owned(), "Serializer".to_owned()),
+                ("state".to_owned(), "State".to_owned()),
+            ]
+        );
+        assert_eq!(
+            extract_branch_narrowings(
+                "Compound::Map { ser: mut s, .. }",
+                Some("self"),
+                "rust",
+                &variants
+            ),
+            vec![("s".to_owned(), "Serializer".to_owned())]
+        );
+        assert_eq!(
+            extract_branch_narrowings(
+                "OtherEnum::Node { writer }",
+                Some("self"),
+                "rust",
+                &variants
+            ),
+            vec![("writer".to_owned(), "$vfield:OtherEnum:Node:writer".to_owned())]
+        );
+        // Declared type parameter extraction (CRTP) must capture declared `<T>` but never base args.
+        assert_eq!(
+            extract_declared_type_params_from_header(
+                "public interface Builder<out T : Builder<T>> : Super<Concrete>"
+            ),
+            vec!["T".to_owned()]
+        );
+        assert_eq!(
+            extract_declared_type_params_from_header(
+                "public class RuleBuilder<T, TProperty> : IRuleBuilder<T, TProperty>"
+            ),
+            vec!["T".to_owned(), "TProperty".to_owned()]
+        );
+        assert!(
+            extract_declared_type_params_from_header(
+                "class JsonAdapter extends TypeAdapter<JsonElement>"
+            )
+            .is_empty()
+        );
+        assert!(
+            extract_declared_type_params_from_header(
+                "class JsonAdapter : TypeAdapter<JsonElement>"
+            )
+            .is_empty()
+        );
     }
 }

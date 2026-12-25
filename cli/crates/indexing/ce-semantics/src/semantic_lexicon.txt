@@ -1020,6 +1020,18 @@ build.rs setup.py conftest.py
 [transparent_type_wrappers]
 task valuetask lazy option result arc rc box refcell mutex rwlock weak nullable optional promise
 
+[generic_collection_containers]
+list ilist ireadonlylist icollection ireadonlycollection ienumerable arraylist linkedlist hashset iset set mutablelist mutableset iterable sequence collection array readonlyarray vec vecdeque slice
+
+[generic_map_containers]
+dict map mutablemap hashmap btreemap treemap linkedhashmap concurrentmap linkedmap dictionary idictionary ireadonlydictionary concurrentdictionary record mapping mutablemapping defaultdict ordereddict
+
+[non_callable_generic_bound_markers]
+Sized Send Sync Clone Copy Debug Default Unpin Eq PartialEq Ord PartialOrd Hash Any Object Comparable class struct notnull unmanaged new
+
+[self_returning_scope_methods]
+kotlin:apply kotlin:also ruby:tap
+
 [non_datastore_receiver_types]
 httpclient ihttpclientfactory restclient irestclient ilookupclient
 

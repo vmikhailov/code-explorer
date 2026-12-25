@@ -127,7 +127,7 @@ fn extract_kotlin_modifiers_and_annotations(
                     "private" => mods.insert(SyntaxModifiers::PRIVATE),
                     "protected" => mods.insert(SyntaxModifiers::PROTECTED),
                     "internal" => mods.insert(SyntaxModifiers::INTERNAL),
-                    "abstract" => mods.insert(SyntaxModifiers::ABSTRACT),
+                    "abstract" | "expect" => mods.insert(SyntaxModifiers::ABSTRACT),
                     "override" => mods.insert(SyntaxModifiers::OVERRIDE),
                     "sealed" | "final" => mods.insert(SyntaxModifiers::SEALED),
                     "data" => mods.insert(SyntaxModifiers::DATA),
@@ -408,32 +408,90 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
     if nid == k.for_statement || nid == k.while_statement || nid == k.do_while_statement {
         let cond_node = node.child_by_field_name("condition");
         let cond_range = cond_node.map(|c| (c.start_byte(), c.end_byte()));
-        let cond = cond_node.map(|c| convert_node(arena, c, source, false));
         let body_node = first_child_of_kind_id(node, k.control_structure_body)
             .or_else(|| first_child_of_kind_id(node, k.statements))
             .or_else(|| {
-            let mut last = None;
+                let mut last = None;
+                let mut cursor = node.walk();
+                if cursor.goto_first_child() {
+                    loop {
+                        let c = cursor.node();
+                        let cid = c.kind_id();
+                        if c.is_named()
+                            && !is_comment(c, k)
+                            && cid != k.variable_declaration
+                            && cid != k.annotation
+                            && cond_range != Some((c.start_byte(), c.end_byte()))
+                        {
+                            last = Some(c);
+                        }
+                        if !cursor.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+                last
+            });
+        let body_range = body_node.map(|b| (b.start_byte(), b.end_byte()));
+        let mut loop_children = Vec::new();
+        let mut lowered_for_iter = false;
+        if nid == k.for_statement
+            && let Some(vdecl) = first_child_of_kind_id(node, k.variable_declaration)
+            && let Some(vname_node) = first_child_of_kind_id(vdecl, k.simple_identifier)
+                .or_else(|| first_child_of_kind_id(vdecl, k.identifier))
+        {
+            let mut iter_node = None;
+            let mut seen_vdecl = false;
             let mut cursor = node.walk();
             if cursor.goto_first_child() {
                 loop {
                     let c = cursor.node();
-                    let cid = c.kind_id();
-                    if c.is_named()
+                    if c.id() == vdecl.id() {
+                        seen_vdecl = true;
+                    } else if seen_vdecl
+                        && c.is_named()
                         && !is_comment(c, k)
-                        && cid != k.variable_declaration
-                        && cid != k.annotation
-                        && cond_range != Some((c.start_byte(), c.end_byte()))
+                        && c.kind_id() != k.annotation
+                        && body_range != Some((c.start_byte(), c.end_byte()))
                     {
-                        last = Some(c);
+                        iter_node = Some(c);
+                        break;
                     }
                     if !cursor.goto_next_sibling() {
                         break;
                     }
                 }
             }
-            last
-        });
+            if let Some(iter_n) = iter_node {
+                let iter_id = convert_node(arena, iter_n, source, false);
+                let idx_expr = arena.alloc(
+                    ts_node_span(iter_n),
+                    NodePayload::IndexExpression {
+                        object: Some(iter_id),
+                        index: None,
+                    },
+                );
+                let vtype = first_type_child(vdecl, k).map(|t| alloc_type_ref(arena, t));
+                loop_children.push(arena.alloc(
+                    ts_node_span(vdecl),
+                    NodePayload::VariableDeclaration {
+                        name: ts_node_slice(vname_node),
+                        modifiers: SyntaxModifiers::NONE,
+                        is_global: false,
+                        type_ref: vtype,
+                        initializer: Some(idx_expr),
+                    },
+                ));
+                lowered_for_iter = true;
+            }
+        }
+        let cond = if lowered_for_iter {
+            None
+        } else {
+            cond_node.map(|c| convert_node(arena, c, source, false))
+        };
         let body = body_node.map(|b| convert_node(arena, b, source, false));
+        let children = arena.push_children(&loop_children);
         return arena.alloc(
             span,
             NodePayload::ControlFlowStatement {
@@ -444,7 +502,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                 else_branch: None,
                 catches: NodeRange::EMPTY,
                 finally_block: None,
-                children: NodeRange::EMPTY,
+                children,
             },
         );
     }
@@ -482,6 +540,54 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                 kind: ControlFlowKind::Switch,
                 is_async: false,
                 condition: cond,
+                body,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children: NodeRange::EMPTY,
+            },
+        );
+    }
+
+    if nid == k.when_entry {
+        let mut conds = Vec::new();
+        let mut body = None;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && !is_comment(c, k) {
+                    if c.kind_id() == k.control_structure_body {
+                        body = Some(convert_node(arena, c, source, false));
+                    } else {
+                        conds.push(convert_node(arena, c, source, false));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let condition = if conds.len() == 1 {
+            Some(conds[0])
+        } else if conds.len() > 1 {
+            let items = arena.push_children(&conds);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Branch,
+                is_async: false,
+                condition,
                 body,
                 else_branch: None,
                 catches: NodeRange::EMPTY,
@@ -592,6 +698,34 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                 is_async: false,
                 parameters: NodeRange::EMPTY,
                 body: body_id,
+            },
+        );
+    }
+
+    if nid == k.as_expression {
+        let mut expr = None;
+        let mut target_type = None;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && !is_comment(c, k) {
+                    if expr.is_none() {
+                        expr = Some(convert_node(arena, c, source, false));
+                    } else if target_type.is_none() && is_type_kind(c.kind_id(), k) {
+                        target_type = Some(alloc_type_ref(arena, c));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        return arena.alloc(
+            span,
+            NodePayload::TypeCastExpression {
+                expression: expr,
+                target_type,
             },
         );
     }

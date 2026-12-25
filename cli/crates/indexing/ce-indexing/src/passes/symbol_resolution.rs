@@ -223,6 +223,11 @@ impl GraphPass for SymbolResolutionPass {
         let p1_resolved = stats.refs_resolved;
         let t_barrel = std::time::Instant::now();
         table.expand_barrel_imports(ctx.graph);
+        table.populate_external_file_imports(
+            ctx.graph,
+            ctx.parsers,
+            &ctx.scratch.file_imported_symbols,
+        );
         let barrel_ms = t_barrel.elapsed().as_millis();
 
         // Partition Pass 2 into:
@@ -296,7 +301,16 @@ impl GraphPass for SymbolResolutionPass {
                             uref.kind,
                             uref.runtime_family,
                         )
-                        .filter(|&t| t != effective_source);
+                        .and_then(|t| {
+                            table_ref.resolve_self_or_overload(
+                                graph_ref,
+                                effective_source,
+                                t,
+                                uref.receiver.as_deref(),
+                                &uref.target_name,
+                                uref.kind,
+                            )
+                        });
                     if let Some(t) = target {
                         Some(Pass2Resolution {
                             ref_idx,
@@ -450,8 +464,7 @@ impl GraphPass for SymbolResolutionPass {
                 }
                 if let Some(&ctor_idx) = table.ctors_by_type.get(&target_idx)
                     && ctor_idx != effective_source
-                {
-                    if ctx
+                    && ctx
                         .graph
                         .add_edge(
                             effective_source,
@@ -460,22 +473,23 @@ impl GraphPass for SymbolResolutionPass {
                             EdgeData::None,
                         )
                         .is_some()
-                    {
-                        stats.edges_added += 1;
-                    }
-                    if ctx.graph.node(ctor_idx).name == "__init__"
-                        && ctx
-                            .graph
-                            .add_edge(
-                                effective_source,
-                                ctor_idx,
-                                RelationshipKind::Calls,
-                                EdgeData::None,
-                            )
-                            .is_some()
-                    {
-                        stats.edges_added += 1;
-                    }
+                {
+                    stats.edges_added += 1;
+                }
+                if let Some(init_idx) =
+                    lookup_python_init_ctor(ctx.graph, &table.ctors_by_type, target_idx)
+                    && init_idx != effective_source
+                    && ctx
+                        .graph
+                        .add_edge(
+                            effective_source,
+                            init_idx,
+                            RelationshipKind::Calls,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                {
+                    stats.edges_added += 1;
                 }
             }
         }
@@ -533,7 +547,16 @@ impl GraphPass for SymbolResolutionPass {
                             uref.kind,
                             uref.runtime_family,
                         )
-                        .filter(|&t| t != effective_source);
+                        .and_then(|t| {
+                            table_ref.resolve_self_or_overload(
+                                graph_ref,
+                                effective_source,
+                                t,
+                                uref.receiver.as_deref(),
+                                &uref.target_name,
+                                uref.kind,
+                            )
+                        });
                     if member_access.is_some() || target.is_some() {
                         Some(Pass2Resolution {
                             ref_idx,
@@ -605,9 +628,9 @@ impl GraphPass for SymbolResolutionPass {
                 if uref.kind == RelationshipKind::Calls
                     && ctx.graph.node(effective_source).kind() == NodeKind::Function
                     && ctx.graph.node(target_idx).kind() == NodeKind::Type
-                    && let Some(&ctor_idx) = table.ctors_by_type.get(&target_idx)
+                    && let Some(ctor_idx) =
+                        lookup_python_init_ctor(ctx.graph, &table.ctors_by_type, target_idx)
                     && ctor_idx != effective_source
-                    && ctx.graph.node(ctor_idx).name == "__init__"
                     && ctx
                         .graph
                         .add_edge(effective_source, ctor_idx, RelationshipKind::Calls, data)
@@ -1027,6 +1050,26 @@ struct SymbolIndex {
     go_external_imports: FxHashSet<(NodeIdx, String)>,
     /// Extension methods (`C#` `this T` and `Kotlin` `fun T.ext`) indexed by method name -> `(receiver_type_opt, fn_idx)`.
     ext_methods_by_name: FxHashMap<String, Vec<(Option<String>, NodeIdx)>>,
+    /// Function-type alias positional parameter types: `(alias_type_name, param_pos) -> type_name`.
+    fn_alias_params: FxHashMap<(String, usize), String>,
+    /// Nested types indexed by `(enclosing_type_idx, inner_type_name) -> nested_type_idx`.
+    nested_types_by_owner: FxHashMap<(NodeIdx, String), NodeIdx>,
+    /// Rust/ADT tuple enum variant payload types: `(enum_name, variant_name) -> payload_type`.
+    enum_variants: FxHashMap<(String, String), String>,
+    /// Rust struct-enum variant field types: `(enum_name, variant_name, field_name) -> field_type`.
+    enum_variant_fields: FxHashMap<(String, String, String), String>,
+    /// Kotlin DSL receiver parameter types: `fn_name -> Vec<(fn_idx, receiver_type)>`.
+    dsl_fn_receivers: FxHashMap<String, Vec<(NodeIdx, String)>>,
+    /// Callback parameter types: `(fn_name, call_arg_pos, lambda_param_pos) -> Vec<(fn_idx, param_type)>`.
+    cb_fn_params: FxHashMap<(String, usize, usize), Vec<(NodeIdx, String)>>,
+    /// Declared generic type-parameter names per `Type` node (from `$tdecl:<T>`), used for sound CRTP self-return typing.
+    type_declared_tparams: FxHashMap<NodeIdx, FxHashSet<String>>,
+    /// `(src_file, local_ident)` for symbols/modules explicitly imported from external packages or stdlib.
+    external_file_imports: FxHashSet<(NodeIdx, String)>,
+    /// Lowercased dot-normalized namespaces declared by workspace files and non-external types.
+    workspace_namespaces: FxHashSet<String>,
+    /// `(file_idx, type_name)` for local types declared inside a file so an external import never shadows them.
+    file_declared_types: FxHashSet<(NodeIdx, String)>,
 }
 
 impl SymbolIndex {
@@ -1062,16 +1105,29 @@ impl SymbolIndex {
         let mut go_files_by_dir: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut go_file_dir: FxHashMap<NodeIdx, String> = FxHashMap::default();
         let mut go_dir_pkg_name: FxHashMap<String, String> = FxHashMap::default();
+        let mut workspace_namespaces: FxHashSet<String> = FxHashSet::default();
+        let mut file_declared_types: FxHashSet<(NodeIdx, String)> = FxHashSet::default();
 
         for tidx in graph.nodes_of_kind(NodeKind::Type) {
+            if matches!(graph.data(tidx), NodeData::Type(tp) if tp.is_external) {
+                continue;
+            }
             let n = graph.node(tidx);
             types_by_name.entry(n.name.clone()).or_default().push(tidx);
+            if let Some(of) = graph.owner_file(tidx) {
+                file_declared_types.insert((of, n.name.clone()));
+            }
             if let Some((_, leaf)) = n.name.rsplit_once("::")
                 && !leaf.is_empty()
             {
                 types_by_name.entry(leaf.to_owned()).or_default().push(tidx);
             }
             if let NodeData::Type(tp) = graph.data(tidx) {
+                if let Some(ref ns) = tp.namespace
+                    && !ns.is_empty()
+                {
+                    workspace_namespaces.insert(ns.replace("::", ".").to_ascii_lowercase());
+                }
                 for attr in &tp.attributes {
                     if let Some(bean) = extract_named_bean_attr(attr) {
                         types_by_name.entry(bean).or_default().push(tidx);
@@ -1167,6 +1223,87 @@ impl SymbolIndex {
             }
         }
 
+        // Index nested types under their qualified `Outer.Inner` names so same-named nested
+        // classes (`FunSpec.Builder`, `CodeBlock.Builder`, `AnnotationSpec.Builder`) never collide.
+        let mut nested_types_by_owner: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut qualified_nested: Vec<(NodeIdx, String)> = Vec::new();
+        for (&nested_ty, &owner_ty) in &type_owner_type {
+            let nested_name = graph.node(nested_ty).name.as_str();
+            let owner_name = graph.node(owner_ty).name.as_str();
+            if nested_name.is_empty()
+                || owner_name.is_empty()
+                || nested_name == "Companion"
+                || owner_name == "Companion"
+            {
+                continue;
+            }
+            nested_types_by_owner.insert((owner_ty, nested_name.to_owned()), nested_ty);
+            let qname = format!("{owner_name}.{nested_name}");
+            types_by_name.entry(qname.clone()).or_default().push(nested_ty);
+            qualified_nested.push((nested_ty, qname));
+        }
+        for (nested_ty, qname) in qualified_nested {
+            for e in graph.out_edges(nested_ty) {
+                if e.kind == RelationshipKind::HasMethod
+                    && graph.node(e.to).kind() == NodeKind::Function
+                {
+                    methods_by_type
+                        .entry((qname.clone(), graph.node(e.to).name.clone()))
+                        .or_default()
+                        .push(e.to);
+                } else if matches!(
+                    e.kind,
+                    RelationshipKind::InheritsFrom | RelationshipKind::Implements
+                ) && graph.node(e.to).kind() == NodeKind::Type
+                {
+                    let base_simple = graph.node(e.to).name.as_str();
+                    let base_qname = type_owner_type
+                        .get(&e.to)
+                        .map(|&bo| format!("{}.{}", graph.node(bo).name, base_simple));
+                    for base in [base_qname.as_deref(), Some(base_simple)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !base.is_empty() && base != qname {
+                            let bases = type_bases.entry(qname.clone()).or_default();
+                            if !bases.iter().any(|b| b == base) {
+                                bases.push(base.to_owned());
+                            }
+                            if e.kind == RelationshipKind::InheritsFrom {
+                                let supers = type_superclasses.entry(qname.clone()).or_default();
+                                if !supers.iter().any(|b| b == base) {
+                                    supers.push(base.to_owned());
+                                }
+                            }
+                            let impls = type_impls.entry(base.to_owned()).or_default();
+                            if !impls.iter().any(|t| t == &qname) {
+                                impls.push(qname.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hints) = type_hints.get(&nested_ty) {
+                for raw_base in &hints.base_types {
+                    let base_cand = extract_nested_or_clean_type_name(raw_base, &types_by_name);
+                    if !base_cand.is_empty() && base_cand != qname {
+                        let bases = type_bases.entry(qname.clone()).or_default();
+                        if !bases.iter().any(|b| b == &base_cand) {
+                            bases.push(base_cand.clone());
+                        }
+                        let supers = type_superclasses.entry(qname.clone()).or_default();
+                        if !supers.iter().any(|b| b == &base_cand) {
+                            supers.push(base_cand.clone());
+                        }
+                        let impls = type_impls.entry(base_cand).or_default();
+                        if !impls.iter().any(|t| t == &qname) {
+                            impls.push(qname.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         // Project Kotlin `companion object` methods onto their enclosing class name
         // so `CodeBlock.of(...)` and `AnnotationSpec.builder(...)` resolve directly.
         for (&nested_ty, &owner_ty) in &type_owner_type {
@@ -1202,9 +1339,8 @@ impl SymbolIndex {
                 let recv = hints
                     .receiver_type
                     .as_deref()
-                    .map(clean_type_name)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
+                    .map(|r| extract_nested_or_clean_type_name(r, &types_by_name))
+                    .filter(|s| !s.is_empty());
                 ext_methods_by_name
                     .entry(mname)
                     .or_default()
@@ -1278,6 +1414,12 @@ impl SymbolIndex {
         }
 
         for file_idx in graph.nodes_of_kind(NodeKind::File) {
+            if let NodeData::File(fp) = graph.data(file_idx)
+                && let Some(ref ns) = fp.namespace
+                && !ns.is_empty()
+            {
+                workspace_namespaces.insert(ns.replace("::", ".").to_ascii_lowercase());
+            }
             if let Some(p) = graph.node(file_idx).path.as_deref() {
                 let norm = p.replace('\\', "/");
                 let lower = norm.to_ascii_lowercase();
@@ -1352,16 +1494,97 @@ impl SymbolIndex {
 
         let mut var_types: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
         let mut partial_var_types: FxHashMap<(String, String), String> = FxHashMap::default();
+        let mut fn_alias_params: FxHashMap<(String, usize), String> = FxHashMap::default();
+        let mut enum_variants: FxHashMap<(String, String), String> = FxHashMap::default();
+        let mut enum_variant_fields: FxHashMap<(String, String, String), String> =
+            FxHashMap::default();
+        let mut dsl_fn_receivers: FxHashMap<String, Vec<(NodeIdx, String)>> = FxHashMap::default();
+        let mut cb_fn_params: FxHashMap<(String, usize, usize), Vec<(NodeIdx, String)>> =
+            FxHashMap::default();
+        let mut type_declared_tparams: FxHashMap<NodeIdx, FxHashSet<String>> =
+            FxHashMap::default();
         for vb in bindings {
+            if let Some(tp_name) = vb.var_name.strip_prefix("$tdecl:")
+                && graph.node(vb.scope).kind() == NodeKind::Type
+            {
+                type_declared_tparams
+                    .entry(vb.scope)
+                    .or_default()
+                    .insert(tp_name.to_owned());
+                continue;
+            }
+            if let Some(pos_str) = vb.var_name.strip_prefix("$fnparam:")
+                && graph.node(vb.scope).kind() == NodeKind::Type
+                && let Ok(pos) = pos_str.parse::<usize>()
+            {
+                let alias_name = graph.node(vb.scope).name.clone();
+                fn_alias_params.insert((alias_name, pos), vb.type_name.clone());
+                continue;
+            }
+            if let Some(variant_name) = vb.var_name.strip_prefix("$variant:")
+                && graph.node(vb.scope).kind() == NodeKind::Type
+            {
+                let enum_name = graph.node(vb.scope).name.clone();
+                enum_variants.insert((enum_name, variant_name.to_owned()), vb.type_name.clone());
+                continue;
+            }
+            if let Some(rest) = vb.var_name.strip_prefix("$vfield:")
+                && graph.node(vb.scope).kind() == NodeKind::Type
+                && let Some((variant_name, field_name)) = rest.split_once(':')
+            {
+                let enum_name = graph.node(vb.scope).name.clone();
+                enum_variant_fields.insert(
+                    (enum_name, variant_name.to_owned(), field_name.to_owned()),
+                    vb.type_name.clone(),
+                );
+                continue;
+            }
+            if vb.var_name == "$dslparam" && graph.node(vb.scope).kind() == NodeKind::Function {
+                let fn_name = graph.node(vb.scope).name.clone();
+                dsl_fn_receivers
+                    .entry(fn_name)
+                    .or_default()
+                    .push((vb.scope, vb.type_name.clone()));
+                continue;
+            }
+            if let Some(rest) = vb.var_name.strip_prefix("$cbparam:")
+                && graph.node(vb.scope).kind() == NodeKind::Function
+                && let Some((arg_s, param_s)) = rest.split_once(':')
+                && let (Ok(arg_pos), Ok(p_pos)) = (arg_s.parse::<usize>(), param_s.parse::<usize>())
+            {
+                let fn_name = graph.node(vb.scope).name.clone();
+                cb_fn_params
+                    .entry((fn_name, arg_pos, p_pos))
+                    .or_default()
+                    .push((vb.scope, vb.type_name.clone()));
+                continue;
+            }
             var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
             if matches!(
                 graph.data(vb.scope),
                 NodeData::Function(fp) if fp.kind == ce_ontology::FunctionKind::Constructor
             ) && let Some(&owner_ty) = fn_owner_type.get(&vb.scope)
             {
-                var_types
-                    .entry((owner_ty, vb.var_name.clone()))
-                    .or_insert_with(|| vb.type_name.clone());
+                // Do not let a constructor parameter (e.g. `constructor(req: Request)`) shadow
+                // an explicit getter/property accessor (`get req(): HonoRequest`) on the class.
+                let owner_name = graph.node(owner_ty).name.as_str();
+                let has_explicit_accessor = methods_by_type
+                    .get(&(owner_name.to_owned(), vb.var_name.clone()))
+                    .is_some_and(|cands| {
+                        cands.iter().any(|&m| {
+                            fn_owner_type.get(&m) == Some(&owner_ty)
+                                && matches!(
+                                    graph.data(m),
+                                    NodeData::Function(fp)
+                                        if fp.kind == ce_ontology::FunctionKind::PropertyAccessor
+                                )
+                        })
+                    });
+                if !has_explicit_accessor {
+                    var_types
+                        .entry((owner_ty, vb.var_name.clone()))
+                        .or_insert_with(|| vb.type_name.clone());
+                }
             }
             if matches!(
                 graph.data(vb.scope),
@@ -1648,11 +1871,164 @@ impl SymbolIndex {
             go_import_dirs: FxHashMap::default(),
             go_external_imports: FxHashSet::default(),
             ext_methods_by_name,
+            fn_alias_params,
+            nested_types_by_owner,
+            enum_variants,
+            enum_variant_fields,
+            dsl_fn_receivers,
+            cb_fn_params,
+            type_declared_tparams,
+            external_file_imports: FxHashSet::default(),
+            workspace_namespaces,
+            file_declared_types,
         }
     }
 
     fn record_file_import(&mut self, src_file: NodeIdx, dst_file: NodeIdx) {
         self.imported_files.entry(src_file).or_default().insert(dst_file);
+    }
+
+    fn is_workspace_namespace(&self, ns_norm: &str, raw_trim: &str) -> bool {
+        if self.workspace_namespaces.contains(ns_norm) {
+            return true;
+        }
+        // Nested workspace type import (`com.example.pkg.OuterClass` -> `OuterClass.Inner`).
+        if let Some((parent, tail)) = raw_trim.rsplit_once('.')
+            && self
+                .workspace_namespaces
+                .contains(&parent.to_ascii_lowercase())
+            && self.types_by_name.contains_key(tail)
+        {
+            return true;
+        }
+        // Multi-segment parent namespace prefix (`com.google.gson` when workspace has `com.google.gson.internal`).
+        if ns_norm.contains('.') {
+            let prefix = format!("{ns_norm}.");
+            if self.workspace_namespaces.iter().any(|w| w.starts_with(&prefix)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn populate_external_file_imports(
+        &mut self,
+        graph: &WorkGraph,
+        parsers: &ce_parser_sdk::ParserRegistry,
+        file_imported_symbols: &FxHashMap<NodeIdx, Vec<(String, String, String)>>,
+    ) {
+        for (&sf, entries) in file_imported_symbols {
+            if self.go_file_dir.contains_key(&sf) {
+                continue;
+            }
+            let src_proj = graph.owner_project(sf);
+            let fam = graph.runtime_family(sf);
+            for (local, _orig, raw_mod) in entries {
+                if local.is_empty()
+                    || self.file_declared_types.contains(&(sf, local.clone()))
+                    || !is_external_module_specifier(raw_mod, parsers)
+                {
+                    continue;
+                }
+                let raw_trim = raw_mod.trim().trim_start_matches("::");
+                let root = raw_trim.split([':', '.', '/']).next().unwrap_or("");
+                if root.is_empty() {
+                    continue;
+                }
+                let root_low = root.to_ascii_lowercase().replace('-', "_");
+                if ce_semantics::lexicon::is_rust_intra_crate_root(&root_low) {
+                    continue;
+                }
+                let is_ext = if ce_semantics::lexicon::is_rust_stdlib_crate_root(&root_low)
+                    || (src_proj
+                        .and_then(|p| self.resolve_external_package(p, root))
+                        .is_some()
+                        && !self.projects_by_norm_name.contains_key(&root_low))
+                {
+                    true
+                } else if let Some(target) =
+                    self.resolve_import_target(graph, sf, raw_trim, Some(sf), src_proj, fam)
+                {
+                    graph.node(target).kind() == NodeKind::Package
+                } else {
+                    let ns_norm = raw_trim.replace("::", ".").to_ascii_lowercase();
+                    !self.is_workspace_namespace(&ns_norm, raw_trim)
+                        && !self.projects_by_norm_name.contains_key(&root_low)
+                        && (!self.workspace_namespaces.is_empty()
+                            || !self.types_by_name.contains_key(local))
+                        && (raw_trim.contains('.')
+                            || raw_trim.contains("::")
+                            || src_proj
+                                .and_then(|p| self.resolve_external_package(p, raw_trim))
+                                .is_some())
+                };
+                if is_ext {
+                    self.external_file_imports.insert((sf, local.clone()));
+                }
+            }
+        }
+    }
+
+    fn is_external_root_ident(
+        &self,
+        root: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+    ) -> bool {
+        if root.is_empty() {
+            return false;
+        }
+        let root_low = root.to_ascii_lowercase().replace('-', "_");
+        if ce_semantics::lexicon::is_rust_intra_crate_root(&root_low) {
+            return false;
+        }
+        if ce_semantics::lexicon::is_rust_stdlib_crate_root(&root_low) {
+            return true;
+        }
+        if src_file.is_some_and(|sf| self.external_file_imports.contains(&(sf, root.to_owned()))) {
+            return true;
+        }
+        if src_proj.is_some_and(|sp| self.resolve_external_package(sp, root).is_some())
+            && !self.projects_by_norm_name.contains_key(&root_low)
+            && !self.types_by_name.contains_key(root)
+        {
+            return true;
+        }
+        false
+    }
+
+    fn has_visible_local_type(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        type_name: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> bool {
+        let Some(cands) = self.types_by_name.get(type_name) else {
+            return false;
+        };
+        cands.iter().any(|&c| {
+            if !graph.is_alive(c)
+                || matches!(graph.data(c), NodeData::Type(tp) if tp.is_external)
+            {
+                return false;
+            }
+            let cfam = graph.runtime_family(c);
+            if src_family != 0 && cfam != 0 && cfam != src_family {
+                return false;
+            }
+            self.is_symbol_visible(
+                graph,
+                source,
+                c,
+                src_file,
+                src_proj,
+                graph.owner_file(c),
+                graph.owner_project(c),
+            )
+        })
     }
 
     fn resolve_go_local_package_dir(&self, raw_spec: &str) -> Option<String> {
@@ -1895,8 +2271,9 @@ impl SymbolIndex {
             }
         }
 
-        // If receiver is an interface without a matching method body, check concrete implementors.
+        // If receiver is a workspace-visible interface without a matching method body, check concrete implementors.
         if !skip_self
+            && self.has_visible_local_type(graph, source, start_type, src_file, src_proj, src_family)
             && let Some(impls) = self.type_impls.get(start_type)
         {
             let mut impl_cands = Vec::new();
@@ -1924,6 +2301,7 @@ impl SymbolIndex {
         source: NodeIdx,
         short_ty: &str,
         resolved_local: bool,
+        block_workspace_ext: bool,
         method_name: &str,
         src_file: Option<NodeIdx>,
         src_proj: Option<NodeIdx>,
@@ -1955,17 +2333,85 @@ impl SymbolIndex {
         let is_untyped_or_external = !resolved_local
             || short_ty.is_empty()
             || !self.types_by_name.contains_key(short_ty);
+        let src_is_test = node_is_test(graph, source);
         let has_competing_class_method = self.fns_by_name.get(method_name).is_some_and(|cands| {
             cands.iter().any(|&c| {
-                self.fn_owner_type.contains_key(&c)
-                    && !entries.iter().any(|(_, ext_fn)| *ext_fn == c)
+                if !graph.is_alive(c) || !self.fn_owner_type.contains_key(&c) {
+                    return false;
+                }
+                if entries.iter().any(|(_, ext_fn)| *ext_fn == c) {
+                    return false;
+                }
+                if !src_is_test && node_is_test(graph, c) {
+                    return false;
+                }
+                let cfam = graph.runtime_family(c);
+                src_family == 0 || cfam == 0 || cfam == src_family
             })
         });
         if is_untyped_or_external && !has_competing_class_method {
-            let all_fns: Vec<NodeIdx> = entries.iter().map(|(_, idx)| *idx).collect();
+            let all_fns: Vec<NodeIdx> = entries
+                .iter()
+                .filter(|(recv_opt, _)| {
+                    if !block_workspace_ext {
+                        return true;
+                    }
+                    // When the caller's receiver is a known external/non-workspace type (e.g.
+                    // `List<T>`, `ConcurrentDictionary`, `Regex`), never match an extension method
+                    // declared specifically on a local workspace type (e.g. `this IRuleBuilderOptions`).
+                    recv_opt.as_deref().is_none_or(|r| {
+                        r.is_empty()
+                            || !self.has_visible_local_type(
+                                graph, source, r, src_file, src_proj, src_family,
+                            )
+                    })
+                })
+                .map(|(_, idx)| *idx)
+                .collect();
+            if all_fns.is_empty() {
+                return None;
+            }
             if let Some(hit) = self.pick_best(
                 graph, source, &all_fns, src_file, src_proj, src_family, false,
             ) {
+                return Some(hit);
+            }
+            // Allow top-level extension function overloads defined together in a single file
+            // (e.g. Kotlin `Collection<CodeBlock>.joinToCode` overloads in `CodeBlock.kt`), or
+            // concrete overloads within a single sibling file in the caller's directory.
+            let src_dir = src_file.and_then(|sf| file_parent_dir(graph, sf));
+            let mut eligible_files: FxHashSet<NodeIdx> = FxHashSet::default();
+            let mut same_dir_concrete_files: FxHashSet<NodeIdx> = FxHashSet::default();
+            for &c in &all_fns {
+                if !graph.is_alive(c) {
+                    continue;
+                }
+                let cfam = graph.runtime_family(c);
+                if src_family != 0 && cfam != 0 && cfam != src_family {
+                    continue;
+                }
+                let cand_proj = graph.owner_project(c);
+                let cand_file = graph.owner_file(c);
+                if !self.is_symbol_visible(
+                    graph, source, c, src_file, src_proj, cand_file, cand_proj,
+                ) {
+                    continue;
+                }
+                if let Some(cf) = cand_file {
+                    eligible_files.insert(cf);
+                    if src_dir.is_some()
+                        && file_parent_dir(graph, cf) == src_dir
+                        && !matches!(graph.data(c), NodeData::Function(fp) if fp.is_abstract)
+                    {
+                        same_dir_concrete_files.insert(cf);
+                    }
+                }
+            }
+            if (eligible_files.len() == 1 || same_dir_concrete_files.len() == 1)
+                && let Some(hit) = self.pick_best(
+                    graph, source, &all_fns, src_file, src_proj, src_family, true,
+                )
+            {
                 return Some(hit);
             }
         }
@@ -2057,8 +2503,16 @@ impl SymbolIndex {
                     .types_by_name
                     .get(clean)
                     .or_else(|| self.types_by_name.get(target_name))
-                    && let Some(hit) =
-                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                    && let Some(hit) = self.pick_best_filtered(
+                        graph,
+                        source,
+                        cands,
+                        src_file,
+                        src_proj,
+                        src_family,
+                        true,
+                        |c| c != source,
+                    )
                 {
                     return Some(hit);
                 }
@@ -2076,8 +2530,16 @@ impl SymbolIndex {
                     .types_by_name
                     .get(clean)
                     .or_else(|| self.types_by_name.get(target_name))
-                    && let Some(hit) =
-                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                    && let Some(hit) = self.pick_best_filtered(
+                        graph,
+                        source,
+                        cands,
+                        src_file,
+                        src_proj,
+                        src_family,
+                        true,
+                        |c| c != source,
+                    )
                 {
                     return Some(hit);
                 }
@@ -2089,8 +2551,16 @@ impl SymbolIndex {
                     .types_by_name
                     .get(clean)
                     .or_else(|| self.types_by_name.get(target_name))
-                    && let Some(hit) =
-                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                    && let Some(hit) = self.pick_best_filtered(
+                        graph,
+                        source,
+                        cands,
+                        src_file,
+                        src_proj,
+                        src_family,
+                        true,
+                        |c| c != source,
+                    )
                 {
                     return Some(hit);
                 }
@@ -2201,7 +2671,120 @@ impl SymbolIndex {
                 None
             }
             RelationshipKind::Calls => {
-                if let Some(recv) = receiver {
+                let mut effective_recv = receiver;
+                let mut ufcs_self_fallback = false;
+                if let Some(raw_r) = effective_recv
+                    && let Some(inner_r) = raw_r.strip_prefix("$ufcs:")
+                {
+                    effective_recv = Some(inner_r);
+                    ufcs_self_fallback = true;
+                }
+                let dsl_parsed = effective_recv.and_then(|raw_r| {
+                    if let Some(chain) = raw_r.strip_prefix("$dsl:") {
+                        Some((None, chain))
+                    } else if let Some(rest) = raw_r.strip_prefix("$dsl@")
+                        && let Some((pos_s, chain)) = rest.split_once(':')
+                        && let Ok(pos) = pos_s.parse::<usize>()
+                    {
+                        Some((Some(pos), chain))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((this_arg_pos, dsl_chain)) = dsl_parsed {
+                    let owner_ty_opt = self.fn_owner_type.get(&source).copied();
+                    for dsl_item in dsl_chain.split('|') {
+                        let dsl_res = if let Some(fn_name) = dsl_item.strip_prefix("$dslfn:") {
+                            self.resolve_dsl_fn_receiver(
+                                graph, source, fn_name, src_file, src_proj, src_family,
+                            )
+                        } else {
+                            self.resolve_receiver_expr_type(
+                                graph,
+                                source,
+                                dsl_item,
+                                owner_ty_opt,
+                                src_file,
+                                src_proj,
+                                src_family,
+                                0,
+                            )
+                        };
+                        if let Some(ResolvedRecvType::Local {
+                            type_name,
+                            go_dir,
+                            origin_file,
+                        }) = dsl_res
+                        {
+                            // Signature-guided disambiguation when `this` (the DSL receiver of type `type_name`)
+                            // is passed as an explicit argument (e.g. `buildCodeString { emit(this) }`):
+                            // if the lexically enclosing class declares `target_name` accepting `type_name`
+                            // at `pos`, while the DSL receiver's own `target_name` does not, dispatch to
+                            // the enclosing class's matching overload.
+                            if let Some(pos) = this_arg_pos
+                                && let Some(enc_ty) = owner_ty_opt
+                            {
+                                let dsl_accepts_self = self
+                                    .methods_by_type
+                                    .get(&(type_name.clone(), target_name.to_owned()))
+                                    .is_some_and(|cands| {
+                                        cands.iter().any(|&c| {
+                                            self.fn_param_matches_type(graph, c, pos, &type_name)
+                                        })
+                                    });
+                                if !dsl_accepts_self {
+                                    let enc_name = self.qualified_type_name(graph, enc_ty);
+                                    if let Some(enc_cands) = self
+                                        .methods_by_type
+                                        .get(&(enc_name, target_name.to_owned()))
+                                        && let Some(enc_hit) = self.pick_best_filtered(
+                                            graph,
+                                            source,
+                                            enc_cands,
+                                            src_file,
+                                            src_proj,
+                                            src_family,
+                                            true,
+                                            |c| self.fn_param_matches_type(graph, c, pos, &type_name),
+                                        )
+                                    {
+                                        return Some(enc_hit);
+                                    }
+                                }
+                            }
+                            if let Some(hit) = self.lookup_method_with_hierarchy_scoped(
+                                graph,
+                                source,
+                                &type_name,
+                                go_dir.as_deref(),
+                                origin_file,
+                                target_name,
+                                false,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            ) {
+                                return Some(hit);
+                            }
+                            if let Some(hit) = self.lookup_extension_method(
+                                graph,
+                                source,
+                                &type_name,
+                                true,
+                                false,
+                                target_name,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            ) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                    // Not a member of any enclosing DSL receiver — fall through to bare-call resolution.
+                    effective_recv = None;
+                }
+                if let Some(recv) = effective_recv {
                     if let Some(req_spec) = extract_require_spec(recv)
                         && let Some(req_file) = self.resolve_import_target(
                             graph, source, req_spec, src_file, src_proj, src_family,
@@ -2225,7 +2808,7 @@ impl SymbolIndex {
                     if ce_semantics::lexicon::is_self_or_base_receiver(recv_self_check)
                         && let Some(&owner_ty) = self.fn_owner_type.get(&source)
                     {
-                        let tname = &graph.node(owner_ty).name;
+                        let tname = self.qualified_type_name(graph, owner_ty);
                         let skip_self = recv_self_check == "base" || recv_self_check == "super";
                         // Walk concrete `InheritsFrom` node edges directly when resolving `super`/`base`
                         // so same-name subclasses (`flask.Blueprint(sansio.Blueprint)`) hit their exact parent.
@@ -2263,7 +2846,7 @@ impl SymbolIndex {
                         if let Some(hit) = self.lookup_method_with_hierarchy(
                             graph,
                             source,
-                            tname,
+                            &tname,
                             target_name,
                             skip_self,
                             src_file,
@@ -2271,6 +2854,29 @@ impl SymbolIndex {
                             src_family,
                         ) {
                             return Some(hit);
+                        }
+                        // Class-object field invocation (`self.json_provider_class(self)`,
+                        // `self.config_class(...)`, `self.jinja_environment(...)`) -> resolve
+                        // to the bound local `Type` so Pass 2b also links `__init__`.
+                        if !skip_self
+                            && let Some(field_ty_raw) = self
+                                .var_types
+                                .get(&(owner_ty, target_name.to_owned()))
+                                .map(String::as_str)
+                                .or_else(|| {
+                                    self.lookup_inherited_var_type(graph, owner_ty, target_name)
+                                })
+                        {
+                            let field_ty =
+                                extract_nested_or_clean_type_name(field_ty_raw, &self.types_by_name);
+                            if !field_ty.is_empty()
+                                && let Some(tcands) = self.types_by_name.get(&field_ty)
+                                && let Some(hit) = self.pick_best(
+                                    graph, source, tcands, src_file, src_proj, src_family, true,
+                                )
+                            {
+                                return Some(hit);
+                            }
                         }
                     }
 
@@ -2289,7 +2895,60 @@ impl SymbolIndex {
                         src_family,
                         0,
                     );
-                    if matches!(resolved_recv, Some(ResolvedRecvType::External)) {
+                    if let Some(ResolvedRecvType::External {
+                        ref type_name,
+                        is_static_or_ns,
+                    }) = resolved_recv
+                    {
+                        if !is_static_or_ns
+                            && !is_go_src
+                            && let Some(hit) = self.lookup_extension_method(
+                                graph,
+                                source,
+                                type_name,
+                                false,
+                                true,
+                                target_name,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            )
+                        {
+                            return Some(hit);
+                        }
+                        if ufcs_self_fallback
+                            && let Some(&owner_ty) = self.fn_owner_type.get(&source)
+                        {
+                            let tname = self.qualified_type_name(graph, owner_ty);
+                            if let Some(cands) = self
+                                .methods_by_type
+                                .get(&(tname.clone(), target_name.to_owned()))
+                                && let Some(hit) = self.pick_best_filtered(
+                                    graph,
+                                    source,
+                                    cands,
+                                    src_file,
+                                    src_proj,
+                                    src_family,
+                                    true,
+                                    |c| c != source,
+                                )
+                            {
+                                return Some(hit);
+                            }
+                            if let Some(hit) = self.lookup_method_with_hierarchy(
+                                graph,
+                                source,
+                                &tname,
+                                target_name,
+                                false,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            ) {
+                                return Some(hit);
+                            }
+                        }
                         return None;
                     }
                     let bound_opt = self.lookup_var_binding(
@@ -2330,12 +2989,29 @@ impl SymbolIndex {
                     {
                         return Some(hit);
                     }
+                    let is_static_external_class = !resolved_local
+                        && bound_opt.is_none()
+                        && !clean_recv.contains('.')
+                        && !is_fn_parameter(graph, source, clean_recv)
+                        && short_ty
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_uppercase)
+                        && !self.has_visible_local_type(
+                            graph, source, &short_ty, src_file, src_proj, src_family,
+                        );
                     if !is_go_src
+                        && !is_static_external_class
                         && let Some(hit) = self.lookup_extension_method(
                             graph,
                             source,
                             &short_ty,
                             resolved_local,
+                            resolved_local
+                                && !short_ty.is_empty()
+                                && !self.has_visible_local_type(
+                                    graph, source, &short_ty, src_file, src_proj, src_family,
+                                ),
                             target_name,
                             src_file,
                             src_proj,
@@ -2466,20 +3142,85 @@ impl SymbolIndex {
                             return Some(hit);
                         }
                     }
+                    // Rust UFCS forwarding with `self` (`ser::SerializeSeq::serialize_element(self, value)`):
+                    // when the trait path itself does not live in the workspace, dispatch onto the
+                    // caller's own `impl` type (preferring a sibling trait impl `c != source`).
+                    if ufcs_self_fallback
+                        && let Some(&owner_ty) = self.fn_owner_type.get(&source)
+                    {
+                        let tname = self.qualified_type_name(graph, owner_ty);
+                        if let Some(cands) = self
+                            .methods_by_type
+                            .get(&(tname.clone(), target_name.to_owned()))
+                            && let Some(hit) = self.pick_best_filtered(
+                                graph,
+                                source,
+                                cands,
+                                src_file,
+                                src_proj,
+                                src_family,
+                                true,
+                                |c| c != source,
+                            )
+                        {
+                            return Some(hit);
+                        }
+                        if let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            &tname,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        ) {
+                            return Some(hit);
+                        }
+                    }
                     return None;
-                } else if let Some(&owner_ty) = self.fn_owner_type.get(&source) {
-                    // Unqualified call inside a class — check sibling or inherited method first.
-                    let tname = &graph.node(owner_ty).name;
-                    if let Some(hit) = self.lookup_method_with_hierarchy(
-                        graph,
-                        source,
-                        tname,
-                        target_name,
-                        false,
-                        src_file,
-                        src_proj,
-                        src_family,
-                    ) {
+                } else if !matches!(src_family, 1 | 2 | 3 | 6)
+                    && let Some(&owner_ty) = self.fn_owner_type.get(&source)
+                {
+                    // Unqualified call inside a class (only for languages with implicit `this`,
+                    // excluding JS/TS = 1, Python = 2, Go = 3, and Rust = 6) — check sibling/inherited
+                    // methods first, then walk lexically enclosing outer classes.
+                    let mut cur_ty = owner_ty;
+                    for _ in 0..4 {
+                        let tname = self.qualified_type_name(graph, cur_ty);
+                        if let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            &tname,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        ) {
+                            return Some(hit);
+                        }
+                        let Some(&parent_ty) = self.type_owner_type.get(&cur_ty) else {
+                            break;
+                        };
+                        cur_ty = parent_ty;
+                    }
+                } else if let Some(ext_this_ty) = self.var_types.get(&(source, "this".to_owned())) {
+                    // Unqualified call inside a top-level extension function (`fun FunSpec.Builder.jvmName() { addAnnotation(...) }`).
+                    let recv_ty =
+                        extract_nested_or_clean_type_name(ext_this_ty, &self.types_by_name);
+                    if !recv_ty.is_empty()
+                        && let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            &recv_ty,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
+                    {
                         return Some(hit);
                     }
                 }
@@ -2512,9 +3253,20 @@ impl SymbolIndex {
                 // receiver), then check direct name, export alias chains, JavaBean getters, and
                 // callable `Type` constructor invocation.
                 if let Some(cands) = self.fns_by_name.get(target_name) {
+                    let has_implicit_this = !matches!(src_family, 1 | 2 | 3 | 6);
                     let is_callable = |c: NodeIdx| match self.fn_owner_type.get(&c) {
                         None => true,
-                        Some(&ty) => Some(ty) == caller_owner_ty || is_static_fn(graph, c),
+                        Some(&ty) => {
+                            if has_implicit_this {
+                                Some(ty) == caller_owner_ty || is_static_fn(graph, c)
+                            } else {
+                                // Nested local helper functions declared inside a method remain bare-callable.
+                                graph.in_edges(c).any(|e| {
+                                    e.kind == RelationshipKind::Declares
+                                        && graph.node(e.from).kind() == NodeKind::Function
+                                })
+                            }
+                        }
                     };
                     if let Some(hit) = self.pick_best_filtered(
                         graph,
@@ -2562,6 +3314,25 @@ impl SymbolIndex {
                         .types_by_name
                         .get(clean)
                         .or_else(|| self.types_by_name.get(target_name))
+                    {
+                        return self.pick_best(
+                            graph, source, tcands, src_file, src_proj, src_family, true,
+                        );
+                    }
+                    // Local class-variable call (`cls(...)` in Python `@classmethod` or
+                    // `runner_cls = self.test_cli_runner_class; runner_cls(...)`).
+                    if let Some(ResolvedRecvType::Local { type_name, .. }) =
+                        self.resolve_receiver_expr_type(
+                            graph,
+                            source,
+                            target_name,
+                            caller_owner_ty,
+                            src_file,
+                            src_proj,
+                            src_family,
+                            0,
+                        )
+                        && let Some(tcands) = self.types_by_name.get(&type_name)
                     {
                         return self.pick_best(
                             graph, source, tcands, src_file, src_proj, src_family, true,
@@ -2619,6 +3390,17 @@ impl SymbolIndex {
         }
     }
 
+    fn qualified_type_name(&self, graph: &WorkGraph, tidx: NodeIdx) -> String {
+        let name = graph.node(tidx).name.as_str();
+        if let Some(&outer) = self.type_owner_type.get(&tidx) {
+            let outer_name = graph.node(outer).name.as_str();
+            if !outer_name.is_empty() && name != "Companion" && outer_name != "Companion" {
+                return format!("{outer_name}.{name}");
+            }
+        }
+        name.to_owned()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lookup_var_binding<'a>(
         &'a self,
@@ -2657,17 +3439,307 @@ impl SymbolIndex {
             })
             .or_else(|| {
                 let sf = src_file?;
-                let dir = self.go_file_dir.get(&sf)?;
-                let pkg_files = self.go_files_by_dir.get(dir)?;
-                for &pf in pkg_files {
-                    if pf != sf
-                        && let Some(ty) = self.var_types.get(&(pf, name.to_owned()))
-                    {
-                        return Some(ty.as_str());
+                if let Some(dir) = self.go_file_dir.get(&sf)
+                    && let Some(pkg_files) = self.go_files_by_dir.get(dir)
+                {
+                    for &pf in pkg_files {
+                        if pf != sf
+                            && let Some(ty) = self.var_types.get(&(pf, name.to_owned()))
+                        {
+                            return Some(ty.as_str());
+                        }
                     }
                 }
-                None
+                if name.starts_with('$') {
+                    return None;
+                }
+                let imp_files = self.imported_files.get(&sf)?;
+                let mut hit: Option<&str> = None;
+                for &imp_f in imp_files {
+                    if imp_f != sf
+                        && let Some(ty) = self.var_types.get(&(imp_f, name.to_owned()))
+                    {
+                        if let Some(prev) = hit {
+                            if prev != ty.as_str() {
+                                return None;
+                            }
+                        } else {
+                            hit = Some(ty.as_str());
+                        }
+                    }
+                }
+                hit
             })
+    }
+
+    fn resolve_self_or_overload(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        target: NodeIdx,
+        receiver: Option<&str>,
+        target_name: &str,
+        kind: RelationshipKind,
+    ) -> Option<NodeIdx> {
+        if target != source {
+            return Some(target);
+        }
+        if kind != RelationshipKind::Calls || graph.node(source).kind() != NodeKind::Function {
+            return None;
+        }
+        let caller_owner = self.fn_owner_type.get(&source).copied();
+        let src_file = graph.owner_file(source);
+        // Prefer a distinct sibling overload on the same type (or same file for free functions).
+        if let Some(ot) = caller_owner {
+            let tname = self.qualified_type_name(graph, ot);
+            if let Some(cands) = self.methods_by_type.get(&(tname, target_name.to_owned()))
+                && let Some(&sib) = cands
+                    .iter()
+                    .find(|&&c| c != source && self.fn_owner_type.get(&c) == Some(&ot))
+            {
+                return Some(sib);
+            }
+        } else if let Some(sf) = src_file
+            && let Some(cands) = self.fns_by_name.get(target_name)
+            && let Some(&sib) = cands.iter().find(|&&c| {
+                c != source
+                    && !self.fn_owner_type.contains_key(&c)
+                    && graph.owner_file(c) == Some(sf)
+            })
+        {
+            return Some(sib);
+        }
+        // Genuine direct self-recursion: allow when receiver is absent, self/this,
+        // matches the caller's own type name, or is locally bound to the caller's own type.
+        let Some(raw_recv) = receiver.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Some(source);
+        };
+        let clean_recv = raw_recv
+            .trim_start_matches(['*', '&'])
+            .trim()
+            .strip_prefix("this.")
+            .or_else(|| raw_recv.trim_start_matches(['*', '&']).trim().strip_prefix("self."))
+            .unwrap_or(raw_recv.trim_start_matches(['*', '&']).trim());
+        if ce_semantics::lexicon::is_self_or_base_receiver(clean_recv)
+            && clean_recv != "super"
+            && clean_recv != "base"
+        {
+            return Some(source);
+        }
+        if let Some(ot) = caller_owner {
+            let owner_name = graph.node(ot).name.as_str();
+            let owner_qname = self.qualified_type_name(graph, ot);
+            if clean_type_name(clean_recv) == owner_name {
+                return Some(source);
+            }
+            if let Some(bound) =
+                self.lookup_var_binding(graph, source, Some(ot), src_file, clean_recv)
+                && clean_type_name(bound) == owner_name
+            {
+                return Some(source);
+            }
+            if let Some(ResolvedRecvType::Local { type_name, .. }) =
+                self.resolve_receiver_expr_type(
+                    graph,
+                    source,
+                    raw_recv,
+                    Some(ot),
+                    src_file,
+                    graph.owner_project(source),
+                    graph.runtime_family(source),
+                    0,
+                )
+                && (type_name == owner_name || type_name == owner_qname)
+            {
+                return Some(source);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_dsl_fn_receiver(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        fn_name: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<ResolvedRecvType> {
+        let entries = self.dsl_fn_receivers.get(fn_name)?;
+        let fn_cands: Vec<NodeIdx> = entries.iter().map(|(f, _)| *f).collect();
+        let best_fn = self.pick_best(
+            graph, source, &fn_cands, src_file, src_proj, src_family, true,
+        )?;
+        let raw_ty = entries.iter().find(|(f, _)| *f == best_fn)?.1.as_str();
+        self.classify_type_name(raw_ty, graph.owner_file(best_fn).or(src_file))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_synthetic_type_expr(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        raw: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<ResolvedRecvType> {
+        if let Some(rest) = raw.strip_prefix("$enumvar:")
+            && let Some((enum_name, variant)) = rest.split_once(':')
+        {
+            let payload = self
+                .enum_variants
+                .get(&(enum_name.to_owned(), variant.to_owned()))?;
+            return self.classify_type_name(payload, src_file);
+        }
+        if let Some(rest) = raw.strip_prefix("$vfield:") {
+            let mut parts = rest.splitn(3, ':');
+            let enum_name = parts.next()?;
+            let variant = parts.next()?;
+            let field = parts.next()?;
+            let field_ty = self.enum_variant_fields.get(&(
+                enum_name.to_owned(),
+                variant.to_owned(),
+                field.to_owned(),
+            ))?;
+            return self.classify_type_name(field_ty, src_file);
+        }
+        if let Some(rest) = raw.strip_prefix("$cbparam:") {
+            let mut parts = rest.rsplitn(3, ':');
+            let p_pos: usize = parts.next()?.parse().ok()?;
+            let arg_pos: usize = parts.next()?.parse().ok()?;
+            let callee = parts.next()?;
+            let entries = self
+                .cb_fn_params
+                .get(&(callee.to_owned(), arg_pos, p_pos))?;
+            let fn_cands: Vec<NodeIdx> = entries.iter().map(|(f, _)| *f).collect();
+            let best_fn = self.pick_best(
+                graph, source, &fn_cands, src_file, src_proj, src_family, true,
+            )?;
+            let raw_ty = entries.iter().find(|(f, _)| *f == best_fn)?.1.as_str();
+            return self.classify_type_name(raw_ty, graph.owner_file(best_fn).or(src_file));
+        }
+        None
+    }
+
+    fn fn_param_matches_type(
+        &self,
+        graph: &WorkGraph,
+        fn_idx: NodeIdx,
+        arg_pos: usize,
+        expected_ty: &str,
+    ) -> bool {
+        graph.out_edges(fn_idx).any(|e| {
+            e.kind == RelationshipKind::HasParameter
+                && matches!(
+                    graph.data(e.to),
+                    NodeData::Parameter(pp) if pp.position as usize == arg_pos
+                        && pp.data_type.as_deref().is_some_and(|dt| {
+                            let pty = extract_nested_or_clean_type_name(dt, &self.types_by_name);
+                            !pty.is_empty()
+                                && (pty == expected_ty
+                                    || self.type_inherits_from(expected_ty, &pty))
+                        })
+                )
+        })
+    }
+
+    fn type_declares_tparam(&self, ty_idx: NodeIdx, name: &str) -> bool {
+        if self
+            .type_declared_tparams
+            .get(&ty_idx)
+            .is_some_and(|tps| tps.contains(name))
+        {
+            return true;
+        }
+        if let Some(&outer) = self.type_owner_type.get(&ty_idx)
+            && self
+                .type_declared_tparams
+                .get(&outer)
+                .is_some_and(|tps| tps.contains(name))
+        {
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn classify_type_with_tparams(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        owner_ty_opt: Option<NodeIdx>,
+        src_file: Option<NodeIdx>,
+        raw: &str,
+        eval_file: Option<NodeIdx>,
+    ) -> Option<ResolvedRecvType> {
+        if raw.starts_with("$enumvar:")
+            || raw.starts_with("$vfield:")
+            || raw.starts_with("$cbparam:")
+        {
+            return self.resolve_synthetic_type_expr(
+                graph,
+                source,
+                raw,
+                src_file.or(eval_file),
+                graph.owner_project(source),
+                graph.runtime_family(source),
+            );
+        }
+        if let Some(rest) = raw.strip_prefix("$fnparam:")
+            && let Some((alias_ty, pos_str)) = rest.rsplit_once(':')
+            && let Ok(pos) = pos_str.parse::<usize>()
+        {
+            let alias_clean = clean_type_name(alias_ty);
+            if let Some(param_ty) = self.fn_alias_params.get(&(alias_clean.to_owned(), pos)) {
+                return self.classify_type_name(param_ty, src_file.or(eval_file));
+            }
+            return None;
+        }
+        let direct = self.classify_type_name(raw, eval_file);
+        let unresolved_local = match &direct {
+            Some(ResolvedRecvType::Local { type_name, .. }) => {
+                !self.types_by_name.contains_key(type_name)
+            }
+            None => true,
+            Some(ResolvedRecvType::External { .. }) => false,
+        };
+        let resolved = if unresolved_local {
+            let clean = clean_type_name(raw);
+            if !clean.is_empty() {
+                let key = format!("$tparam:{clean}");
+                if let Some(bound) =
+                    self.lookup_var_binding(graph, source, owner_ty_opt, src_file, &key)
+                {
+                    self.classify_type_name(bound, src_file.or(eval_file))
+                } else {
+                    direct
+                }
+            } else {
+                direct
+            }
+        } else {
+            direct
+        };
+        if let Some(ResolvedRecvType::Local { ref type_name, .. }) = resolved
+            && !self.has_visible_local_type(
+                graph,
+                source,
+                type_name,
+                src_file,
+                graph.owner_project(source),
+                graph.runtime_family(source),
+            )
+            && !owner_ty_opt.is_some_and(|ot| self.type_declares_tparam(ot, type_name))
+        {
+            return Some(ResolvedRecvType::External {
+                type_name: type_name.clone(),
+                is_static_or_ns: false,
+            });
+        }
+        resolved
     }
 
     fn classify_type_name(
@@ -2694,7 +3766,10 @@ impl SymbolIndex {
                         origin_file: None,
                     });
                 }
-                return Some(ResolvedRecvType::External);
+                return Some(ResolvedRecvType::External {
+                    type_name: String::new(),
+                    is_static_or_ns: true,
+                });
             }
             let short = clean_type_name(cleaned);
             if short.is_empty() {
@@ -2706,9 +3781,34 @@ impl SymbolIndex {
                 origin_file: eval_file,
             });
         }
-        let short = clean_type_name(cleaned);
-        (!short.is_empty()).then(|| ResolvedRecvType::Local {
-            type_name: short.to_owned(),
+        let cleaned_trim = cleaned.trim_start_matches("::");
+        if let Some((root, _)) = cleaned_trim.split_once("::")
+            && self.is_external_root_ident(root, eval_file, None)
+        {
+            return Some(ResolvedRecvType::External {
+                type_name: clean_type_name(cleaned).to_owned(),
+                is_static_or_ns: false,
+            });
+        }
+        let nested = extract_nested_or_clean_type_name(cleaned, &self.types_by_name);
+        if nested.is_empty() {
+            return None;
+        }
+        let is_intra_crate_qual = cleaned_trim
+            .split_once("::")
+            .is_some_and(|(r, _)| {
+                ce_semantics::lexicon::is_rust_intra_crate_root(&r.to_ascii_lowercase())
+            });
+        if !is_intra_crate_qual
+            && eval_file.is_some_and(|sf| self.external_file_imports.contains(&(sf, nested.clone())))
+        {
+            return Some(ResolvedRecvType::External {
+                type_name: nested,
+                is_static_or_ns: false,
+            });
+        }
+        Some(ResolvedRecvType::Local {
+            type_name: nested,
             go_dir: None,
             origin_file: eval_file,
         })
@@ -2726,7 +3826,58 @@ impl SymbolIndex {
         let callee_file = graph.owner_file(fn_idx);
         let is_go_fn = callee_file.is_some_and(|f| self.go_file_dir.contains_key(&f));
         let primary = extract_primary_return_type(rt, is_go_fn)?;
-        self.classify_type_name(primary, callee_file)
+        let stripped_self = strip_type_expr_wrappers(primary);
+        let self_leaf = stripped_self
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(stripped_self)
+            .trim();
+        if matches!(self_leaf, "Self" | "this")
+            && let Some(&owner_ty) = self.fn_owner_type.get(&fn_idx)
+        {
+            let eff_ty = if graph.node(owner_ty).name == "Companion" {
+                self.type_owner_type.get(&owner_ty).copied().unwrap_or(owner_ty)
+            } else {
+                owner_ty
+            };
+            let owner_file = graph.owner_file(eff_ty).or(callee_file);
+            let owner_dir = owner_file
+                .and_then(|f| self.go_file_dir.get(&f))
+                .cloned();
+            return Some(ResolvedRecvType::Local {
+                type_name: self.qualified_type_name(graph, eff_ty),
+                go_dir: owner_dir,
+                origin_file: owner_file,
+            });
+        }
+        let res = self.classify_type_name(primary, callee_file)?;
+        if let ResolvedRecvType::Local {
+            ref type_name,
+            ref go_dir,
+            origin_file,
+        } = res
+            && !type_name.contains('.')
+            && let Some(&owner_ty) = self.fn_owner_type.get(&fn_idx)
+        {
+            let mut scope_ty = owner_ty;
+            for _ in 0..2 {
+                if let Some(&nested_idx) = self
+                    .nested_types_by_owner
+                    .get(&(scope_ty, type_name.clone()))
+                {
+                    return Some(ResolvedRecvType::Local {
+                        type_name: self.qualified_type_name(graph, nested_idx),
+                        go_dir: go_dir.clone(),
+                        origin_file: graph.owner_file(nested_idx).or(origin_file),
+                    });
+                }
+                let Some(&parent_ty) = self.type_owner_type.get(&scope_ty) else {
+                    break;
+                };
+                scope_ty = parent_ty;
+            }
+        }
+        Some(res)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2748,12 +3899,91 @@ impl SymbolIndex {
         while let Some(inner) = strip_balanced_outer_parens(expr) {
             expr = inner.trim();
         }
-        expr = expr.trim_start_matches(['*', '&']).trim();
+        expr = expr
+            .trim_start_matches(['*', '&'])
+            .trim_end_matches(['?', '!'])
+            .trim();
         while let Some(inner) = strip_balanced_outer_parens(expr) {
             expr = inner.trim();
         }
+        expr = expr.trim_end_matches(['?', '!']).trim();
         if expr.is_empty() {
             return None;
+        }
+        if expr.starts_with("$enumvar:")
+            || expr.starts_with("$vfield:")
+            || expr.starts_with("$cbparam:")
+        {
+            return self.resolve_synthetic_type_expr(
+                graph, source, expr, src_file, src_proj, src_family,
+            );
+        }
+        // Inline explicit cast receiver: Kotlin/TS/C# `x as TypeName` / `x as? TypeName`
+        // or Java/C# `(TypeName) x` (after outer parens were stripped).
+        if let Some((_, rhs)) = expr.rsplit_once(" as? ").or_else(|| expr.rsplit_once(" as ")) {
+            let rhs_trim = rhs.trim();
+            if !rhs_trim.contains(['.', '(']) {
+                let cast_ty = extract_nested_or_clean_type_name(rhs_trim, &self.types_by_name);
+                if !cast_ty.is_empty() {
+                    if self.has_visible_local_type(
+                        graph, source, &cast_ty, src_file, src_proj, src_family,
+                    ) && let Some(tcands) = self.types_by_name.get(&cast_ty)
+                    {
+                        let ty_file = self
+                            .pick_best(graph, source, tcands, src_file, src_proj, src_family, true)
+                            .and_then(|ti| graph.owner_file(ti));
+                        return Some(ResolvedRecvType::Local {
+                            type_name: cast_ty,
+                            go_dir: None,
+                            origin_file: ty_file,
+                        });
+                    }
+                    if !owner_ty_opt.is_some_and(|ot| self.type_declares_tparam(ot, &cast_ty)) {
+                        return Some(ResolvedRecvType::External {
+                            type_name: cast_ty,
+                            is_static_or_ns: false,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(after_open) = expr.strip_prefix('(')
+            && let Some(close) = after_open.find(')')
+        {
+            let inner_ty = after_open[..close].trim();
+            let rest = after_open[close + 1..].trim();
+            if !inner_ty.is_empty()
+                && !inner_ty.contains(['(', ' ', ',', ';'])
+                && !rest.is_empty()
+                && rest
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'(')
+                && !rest.starts_with('(')
+            {
+                let cast_ty = extract_nested_or_clean_type_name(inner_ty, &self.types_by_name);
+                if !cast_ty.is_empty() {
+                    if self.has_visible_local_type(
+                        graph, source, &cast_ty, src_file, src_proj, src_family,
+                    ) && let Some(tcands) = self.types_by_name.get(&cast_ty)
+                    {
+                        let ty_file = self
+                            .pick_best(graph, source, tcands, src_file, src_proj, src_family, true)
+                            .and_then(|ti| graph.owner_file(ti));
+                        return Some(ResolvedRecvType::Local {
+                            type_name: cast_ty,
+                            go_dir: None,
+                            origin_file: ty_file,
+                        });
+                    }
+                    if !owner_ty_opt.is_some_and(|ot| self.type_declares_tparam(ot, &cast_ty)) {
+                        return Some(ResolvedRecvType::External {
+                            type_name: cast_ty,
+                            is_static_or_ns: false,
+                        });
+                    }
+                }
+            }
         }
         let is_go_src = src_file.is_some_and(|sf| self.go_file_dir.contains_key(&sf));
         let direct_key = expr
@@ -2780,6 +4010,25 @@ impl SymbolIndex {
             if let Some(base) = strip_trailing_index(bound)
                 && base != expr
             {
+                let elem_key = format!(
+                    "{}[]",
+                    base.strip_prefix("this.")
+                        .or_else(|| base.strip_prefix("self."))
+                        .unwrap_or(base)
+                        .trim()
+                );
+                if let Some(direct_elem) =
+                    self.lookup_var_binding(graph, source, owner_ty_opt, src_file, &elem_key)
+                {
+                    return self.classify_type_with_tparams(
+                        graph,
+                        source,
+                        owner_ty_opt,
+                        src_file,
+                        direct_elem,
+                        src_file,
+                    );
+                }
                 let base_res = self.resolve_receiver_expr_type(
                     graph,
                     source,
@@ -2820,7 +4069,14 @@ impl SymbolIndex {
                     );
                 }
             }
-            return self.classify_type_name(bound, src_file);
+            return self.classify_type_with_tparams(
+                graph,
+                source,
+                owner_ty_opt,
+                src_file,
+                bound,
+                src_file,
+            );
         }
 
         let segments = split_receiver_chain(expr);
@@ -2828,22 +4084,46 @@ impl SymbolIndex {
             return None;
         }
         if segments.len() == 1 {
-            let seg = segments[0];
+            let seg = segments[0].trim_end_matches(['?', '!']).trim();
             if seg == "this" || seg == "self" {
-                let ot = owner_ty_opt?;
-                let owner_file = graph.owner_file(ot);
-                let owner_dir = owner_file
-                    .and_then(|f| self.go_file_dir.get(&f))
-                    .cloned();
-                return Some(ResolvedRecvType::Local {
-                    type_name: graph.node(ot).name.clone(),
-                    go_dir: owner_dir,
-                    origin_file: owner_file,
-                });
+                if let Some(ot) = owner_ty_opt {
+                    let owner_file = graph.owner_file(ot);
+                    let owner_dir = owner_file
+                        .and_then(|f| self.go_file_dir.get(&f))
+                        .cloned();
+                    return Some(ResolvedRecvType::Local {
+                        type_name: self.qualified_type_name(graph, ot),
+                        go_dir: owner_dir,
+                        origin_file: owner_file,
+                    });
+                }
+                if let Some(ext_this_ty) = self.var_types.get(&(source, "this".to_owned())) {
+                    return self.classify_type_name(ext_this_ty, src_file);
+                }
+                return None;
             }
             if let Some(base) = strip_trailing_index(seg)
                 && base != expr
             {
+                let elem_key = format!(
+                    "{}[]",
+                    base.strip_prefix("this.")
+                        .or_else(|| base.strip_prefix("self."))
+                        .unwrap_or(base)
+                        .trim()
+                );
+                if let Some(direct_elem) =
+                    self.lookup_var_binding(graph, source, owner_ty_opt, src_file, &elem_key)
+                {
+                    return self.classify_type_with_tparams(
+                        graph,
+                        source,
+                        owner_ty_opt,
+                        src_file,
+                        direct_elem,
+                        src_file,
+                    );
+                }
                 let base_res = self.resolve_receiver_expr_type(
                     graph,
                     source,
@@ -2863,11 +4143,109 @@ impl SymbolIndex {
             {
                 let callee = callee_raw.trim();
                 if !callee.is_empty() {
+                    if let Some(ctor_raw) = callee.strip_prefix("new ") {
+                        let ctor_clean = clean_type_name(ctor_raw.trim());
+                        if !ctor_clean.is_empty() {
+                            if self.has_visible_local_type(
+                                graph, source, ctor_clean, src_file, src_proj, src_family,
+                            ) && let Some(tcands) = self.types_by_name.get(ctor_clean)
+                            {
+                                let ty_file = self
+                                    .pick_best(graph, source, tcands, src_file, src_proj, src_family, true)
+                                    .and_then(|ti| graph.owner_file(ti));
+                                return Some(ResolvedRecvType::Local {
+                                    type_name: ctor_clean.to_owned(),
+                                    go_dir: None,
+                                    origin_file: ty_file,
+                                });
+                            }
+                            return Some(ResolvedRecvType::External {
+                                type_name: ctor_clean.to_owned(),
+                                is_static_or_ns: false,
+                            });
+                        }
+                    }
+                    // Qualified `::`-path call (`crate::Deserializer::from_str(...)`, `zmij::Buffer::new()`,
+                    // `iter::repeat(...)`): classify external crate/stdlib roots immediately, otherwise
+                    // resolve the associated method on the qualified local type and return its return type.
+                    if let Some((qual_prefix, meth_name)) = callee.rsplit_once("::") {
+                        let qual_trim = qual_prefix.trim().trim_start_matches("::");
+                        let root = qual_trim.split("::").next().unwrap_or("");
+                        if self.is_external_root_ident(root, src_file, src_proj) {
+                            return Some(ResolvedRecvType::External {
+                                type_name: String::new(),
+                                is_static_or_ns: true,
+                            });
+                        }
+                        let ty_name_owned = if qual_trim == "Self" {
+                            owner_ty_opt.map(|ot| self.qualified_type_name(graph, ot))
+                        } else {
+                            let c = clean_type_name(qual_trim);
+                            (!c.is_empty()).then(|| c.to_owned())
+                        };
+                        if let Some(ty_name) = ty_name_owned
+                            && !meth_name.is_empty()
+                            && let Some(fn_idx) = self.lookup_method_with_hierarchy(
+                                graph,
+                                source,
+                                &ty_name,
+                                meth_name.trim(),
+                                false,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            )
+                        {
+                            return self.resolve_fn_return_type(graph, fn_idx);
+                        }
+                    }
                     let call_key = format!("{callee}()");
                     if let Some(bound) =
                         self.lookup_var_binding(graph, source, owner_ty_opt, src_file, &call_key)
                     {
-                        return self.classify_type_name(bound, src_file);
+                        return self.classify_type_with_tparams(
+                            graph,
+                            source,
+                            owner_ty_opt,
+                            src_file,
+                            bound,
+                            src_file,
+                        );
+                    }
+                    if let Some(ext_this_ty) = self.var_types.get(&(source, "this".to_owned())) {
+                        let recv_ty =
+                            extract_nested_or_clean_type_name(ext_this_ty, &self.types_by_name);
+                        if !recv_ty.is_empty()
+                            && let Some(fn_idx) = self.lookup_method_with_hierarchy(
+                                graph,
+                                source,
+                                &recv_ty,
+                                callee,
+                                false,
+                                src_file,
+                                src_proj,
+                                src_family,
+                            )
+                        {
+                            return self.resolve_fn_return_type(graph, fn_idx);
+                        }
+                    }
+                    if !matches!(src_family, 1 | 2 | 3 | 6)
+                        && let Some(ot) = owner_ty_opt
+                    {
+                        let tname = self.qualified_type_name(graph, ot);
+                        if let Some(fn_idx) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            &tname,
+                            callee,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        ) {
+                            return self.resolve_fn_return_type(graph, fn_idx);
+                        }
                     }
                     if let Some(cands) = self.fns_by_name.get(callee) {
                         let is_callable = |c: NodeIdx| match self.fn_owner_type.get(&c) {
@@ -2887,11 +4265,41 @@ impl SymbolIndex {
                             return self.resolve_fn_return_type(graph, fn_idx);
                         }
                     }
+                    let ctor_clean = clean_type_name(callee);
+                    if !ctor_clean.is_empty()
+                        && let Some(tcands) = self.types_by_name.get(ctor_clean)
+                    {
+                        let ty_file = self
+                            .pick_best(graph, source, tcands, src_file, src_proj, src_family, true)
+                            .and_then(|ti| graph.owner_file(ti));
+                        return Some(ResolvedRecvType::Local {
+                            type_name: ctor_clean.to_owned(),
+                            go_dir: None,
+                            origin_file: ty_file,
+                        });
+                    }
                 }
             } else if is_go_src
                 && src_file.is_some_and(|sf| self.go_external_imports.contains(&(sf, seg.to_owned())))
             {
-                return Some(ResolvedRecvType::External);
+                return Some(ResolvedRecvType::External {
+                    type_name: String::new(),
+                    is_static_or_ns: true,
+                });
+            } else if let Some((root, _)) = seg.trim_start_matches("::").split_once("::")
+                && self.is_external_root_ident(root, src_file, src_proj)
+            {
+                return Some(ResolvedRecvType::External {
+                    type_name: String::new(),
+                    is_static_or_ns: true,
+                });
+            } else if src_file
+                .is_some_and(|sf| self.external_file_imports.contains(&(sf, seg.to_owned())))
+            {
+                return Some(ResolvedRecvType::External {
+                    type_name: seg.to_owned(),
+                    is_static_or_ns: true,
+                });
             }
             return None;
         }
@@ -2902,7 +4310,24 @@ impl SymbolIndex {
         let mut cur = if is_go_src
             && src_file.is_some_and(|sf| self.go_external_imports.contains(&(sf, seg0.to_owned())))
         {
-            return Some(ResolvedRecvType::External);
+            return Some(ResolvedRecvType::External {
+                type_name: String::new(),
+                is_static_or_ns: true,
+            });
+        } else if let Some((root, _)) = seg0.trim_start_matches("::").split_once("::")
+            && self.is_external_root_ident(root, src_file, src_proj)
+        {
+            return Some(ResolvedRecvType::External {
+                type_name: String::new(),
+                is_static_or_ns: true,
+            });
+        } else if src_file
+            .is_some_and(|sf| self.external_file_imports.contains(&(sf, seg0.to_owned())))
+        {
+            return Some(ResolvedRecvType::External {
+                type_name: String::new(),
+                is_static_or_ns: true,
+            });
         } else if is_go_src
             && let Some(target_dir) =
                 src_file.and_then(|sf| self.go_import_dirs.get(&(sf, seg0.to_owned())).cloned())
@@ -2962,7 +4387,7 @@ impl SymbolIndex {
                 .and_then(|f| self.go_file_dir.get(&f))
                 .cloned();
             ResolvedRecvType::Local {
-                type_name: graph.node(ot).name.clone(),
+                type_name: self.qualified_type_name(graph, ot),
                 go_dir: owner_dir,
                 origin_file: owner_file,
             }
@@ -2995,9 +4420,57 @@ impl SymbolIndex {
             }
         };
 
+        let src_lang = src_file.and_then(|sf| match graph.data(sf) {
+            NodeData::File(fp) => fp.language.as_deref(),
+            _ => None,
+        });
         for &raw_seg in &segments[start_idx..] {
+            let raw_seg = raw_seg.trim_end_matches(['?', '!']).trim();
+            if raw_seg.is_empty() {
+                return None;
+            }
             let (cur_ty, cur_dir, cur_origin_file) = match cur {
-                ResolvedRecvType::External => return Some(ResolvedRecvType::External),
+                ResolvedRecvType::External {
+                    type_name,
+                    is_static_or_ns,
+                } => {
+                    if is_static_or_ns || is_go_src {
+                        return Some(ResolvedRecvType::External {
+                            type_name: String::new(),
+                            is_static_or_ns: true,
+                        });
+                    }
+                    let (seg, had_index) = match strip_trailing_index(raw_seg) {
+                        Some(base) => (base, true),
+                        None => (raw_seg, false),
+                    };
+                    if seg.ends_with(')')
+                        && let Some((meth_raw, _)) = seg.split_once('(')
+                        && let Some(fn_idx) = self.lookup_extension_method(
+                            graph,
+                            source,
+                            &type_name,
+                            false,
+                            true,
+                            meth_raw.trim(),
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
+                    {
+                        cur = self.resolve_fn_return_type(graph, fn_idx)?;
+                        if had_index {
+                            cur = self.resolve_indexed_element_type(
+                                graph, source, cur, src_file, src_proj, src_family,
+                            );
+                        }
+                        continue;
+                    }
+                    return Some(ResolvedRecvType::External {
+                        type_name: String::new(),
+                        is_static_or_ns: false,
+                    });
+                }
                 ResolvedRecvType::Local {
                     type_name,
                     go_dir,
@@ -3008,6 +4481,15 @@ impl SymbolIndex {
                 Some(base) => (base, true),
                 None => (raw_seg, false),
             };
+            // Java qualified outer `this` (`Outer.this.write(...)`, `Outer.this.field.call(...)`).
+            if seg == "this" && !had_index {
+                cur = ResolvedRecvType::Local {
+                    type_name: cur_ty,
+                    go_dir: cur_dir,
+                    origin_file: cur_origin_file,
+                };
+                continue;
+            }
             if seg.ends_with(')')
                 && let Some((meth_raw, _)) = seg.split_once('(')
             {
@@ -3015,7 +4497,16 @@ impl SymbolIndex {
                 if meth.is_empty() {
                     return None;
                 }
-                if let Some(fn_idx) = self.lookup_method_with_hierarchy_scoped(
+                if src_lang
+                    .is_some_and(|lang| ce_semantics::lexicon::is_self_returning_scope_method(lang, meth))
+                {
+                    // Language-standard self-returning scope methods (`x.apply { ... }`, `x.also { ... }`, `x.tap { ... }`).
+                    cur = ResolvedRecvType::Local {
+                        type_name: cur_ty,
+                        go_dir: cur_dir,
+                        origin_file: cur_origin_file,
+                    };
+                } else if let Some(fn_idx) = self.lookup_method_with_hierarchy_scoped(
                     graph,
                     source,
                     &cur_ty,
@@ -3027,14 +4518,80 @@ impl SymbolIndex {
                     src_proj,
                     src_family,
                 ) {
+                    let ret = self.resolve_fn_return_type(graph, fn_idx)?;
+                    let is_crtp_self = matches!(
+                        &ret,
+                        ResolvedRecvType::Local { type_name, .. }
+                            if !self.types_by_name.contains_key(type_name)
+                                && self
+                                    .fn_owner_type
+                                    .get(&fn_idx)
+                                    .is_some_and(|&ft| self.type_declares_tparam(ft, type_name))
+                    ) && self.fn_owner_type.get(&fn_idx).is_some_and(|&ft| {
+                        let ft_q = self.qualified_type_name(graph, ft);
+                        let ft_s = graph.node(ft).name.as_str();
+                        ft_q == cur_ty
+                            || ft_s == cur_ty
+                            || self.type_inherits_from(&cur_ty, &ft_q)
+                            || self.type_inherits_from(&cur_ty, ft_s)
+                    });
+                    cur = if is_crtp_self {
+                        ResolvedRecvType::Local {
+                            type_name: cur_ty,
+                            go_dir: cur_dir,
+                            origin_file: cur_origin_file,
+                        }
+                    } else {
+                        ret
+                    };
+                    if had_index {
+                        cur = self.resolve_indexed_element_type(
+                            graph, source, cur, src_file, src_proj, src_family,
+                        );
+                    }
+                } else if !is_go_src
+                    && let Some(fn_idx) = self.lookup_extension_method(
+                        graph,
+                        source,
+                        &cur_ty,
+                        true,
+                        false,
+                        meth,
+                        src_file,
+                        src_proj,
+                        src_family,
+                    )
+                {
                     cur = self.resolve_fn_return_type(graph, fn_idx)?;
                     if had_index {
                         cur = self.resolve_indexed_element_type(
                             graph, source, cur, src_file, src_proj, src_family,
                         );
                     }
+                } else if let Some(tcands) = self.types_by_name.get(&cur_ty)
+                    && let Some(ty_idx) =
+                        self.pick_best(graph, source, tcands, src_file, src_proj, src_family, true)
+                    && let Some(field_raw) = self
+                        .var_types
+                        .get(&(ty_idx, meth.to_owned()))
+                        .map(String::as_str)
+                        .or_else(|| self.lookup_inherited_var_type(graph, ty_idx, meth))
+                {
+                    // Python class-factory field call (`self.json_provider_class(self)`).
+                    let field_owner_file = graph.owner_file(ty_idx);
+                    cur = self.classify_type_with_tparams(
+                        graph,
+                        source,
+                        owner_ty_opt.or(Some(ty_idx)),
+                        src_file,
+                        field_raw,
+                        field_owner_file,
+                    )?;
                 } else if is_go_src {
-                    return Some(ResolvedRecvType::External);
+                    return Some(ResolvedRecvType::External {
+                        type_name: String::new(),
+                        is_static_or_ns: true,
+                    });
                 } else {
                     return None;
                 }
@@ -3063,19 +4620,74 @@ impl SymbolIndex {
                 } else {
                     self.pick_best(graph, source, tcands, src_file, src_proj, src_family, true)?
                 };
-                let field_raw = self
-                    .var_types
-                    .get(&(ty_idx, seg.to_owned()))
-                    .map(String::as_str)
-                    .or_else(|| {
-                        self.partial_var_types
-                            .get(&(cur_ty.clone(), seg.to_owned()))
-                            .map(String::as_str)
-                    })
-                    .or_else(|| self.lookup_inherited_var_type(graph, ty_idx, seg))?;
-                let field_owner_file = graph.owner_file(ty_idx);
-                cur = self.classify_type_name(field_raw, field_owner_file)?;
-                if had_index {
+                let mut consumed_index = false;
+                let direct_indexed = if had_index {
+                    let elem_key = format!("{seg}[]");
+                    self.var_types
+                        .get(&(ty_idx, elem_key.clone()))
+                        .map(String::as_str)
+                        .or_else(|| {
+                            self.partial_var_types
+                                .get(&(cur_ty.clone(), elem_key.clone()))
+                                .map(String::as_str)
+                        })
+                        .or_else(|| self.lookup_inherited_var_type(graph, ty_idx, &elem_key))
+                } else {
+                    None
+                };
+                let field_raw = if let Some(elem_ty) = direct_indexed {
+                    consumed_index = true;
+                    Some(elem_ty)
+                } else {
+                    self.var_types
+                        .get(&(ty_idx, seg.to_owned()))
+                        .map(String::as_str)
+                        .or_else(|| {
+                            self.partial_var_types
+                                .get(&(cur_ty.clone(), seg.to_owned()))
+                                .map(String::as_str)
+                        })
+                        .or_else(|| self.lookup_inherited_var_type(graph, ty_idx, seg))
+                };
+                if let Some(raw_ty) = field_raw {
+                    let field_owner_file = graph.owner_file(ty_idx);
+                    cur = if raw_ty.ends_with(')') && raw_ty != expr {
+                        self.resolve_receiver_expr_type(
+                            graph,
+                            source,
+                            raw_ty,
+                            Some(ty_idx),
+                            field_owner_file.or(src_file),
+                            src_proj,
+                            src_family,
+                            depth + 1,
+                        )?
+                    } else {
+                        self.classify_type_with_tparams(
+                            graph,
+                            source,
+                            owner_ty_opt.or(Some(ty_idx)),
+                            src_file,
+                            raw_ty,
+                            field_owner_file,
+                        )?
+                    };
+                } else {
+                    let getter_fn = self.lookup_method_with_hierarchy_scoped(
+                        graph,
+                        source,
+                        &cur_ty,
+                        cur_dir.as_deref(),
+                        cur_origin_file,
+                        seg,
+                        false,
+                        src_file,
+                        src_proj,
+                        src_family,
+                    )?;
+                    cur = self.resolve_fn_return_type(graph, getter_fn)?;
+                }
+                if had_index && !consumed_index {
                     cur = self.resolve_indexed_element_type(
                         graph, source, cur, src_file, src_proj, src_family,
                     );
@@ -3177,6 +4789,33 @@ impl SymbolIndex {
         None
     }
 
+    fn shares_type_nest(&self, graph: &WorkGraph, a: NodeIdx, b: NodeIdx) -> bool {
+        if same_or_partial_type(graph, a, b) {
+            return true;
+        }
+        let mut cur = a;
+        for _ in 0..4 {
+            let Some(&parent) = self.type_owner_type.get(&cur) else {
+                break;
+            };
+            if same_or_partial_type(graph, parent, b) {
+                return true;
+            }
+            cur = parent;
+        }
+        let mut cur = b;
+        for _ in 0..4 {
+            let Some(&parent) = self.type_owner_type.get(&cur) else {
+                break;
+            };
+            if same_or_partial_type(graph, parent, a) {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+
     fn owner_type_of(&self, idx: NodeIdx) -> Option<NodeIdx> {
         self.fn_owner_type
             .get(&idx)
@@ -3264,13 +4903,13 @@ impl SymbolIndex {
                         self.owner_type_of(source)
                     };
                     if let Some(so) = src_owner
-                        && same_or_partial_type(graph, so, cand_owner)
+                        && self.shares_type_nest(graph, so, cand_owner)
                     {
                         return true;
                     }
                     if graph.node(source).kind() == NodeKind::Type
                         && let Some(outer) = self.owner_type_of(source)
-                        && same_or_partial_type(graph, outer, cand_owner)
+                        && self.shares_type_nest(graph, outer, cand_owner)
                     {
                         return true;
                     }
@@ -3402,6 +5041,7 @@ impl SymbolIndex {
         let imported = src_file.and_then(|f| self.imported_files.get(&f));
         let direct_deps = src_proj.and_then(|p| self.direct_proj_deps.get(&p));
         let src_go_dir = src_file.and_then(|f| self.go_file_dir.get(&f).map(String::as_str));
+        let src_dir = src_file.and_then(|f| file_parent_dir(graph, f));
 
         let mut best_score: Option<u8> = None;
         let mut best_idx: Option<NodeIdx> = None;
@@ -3437,7 +5077,7 @@ impl SymbolIndex {
                 continue;
             }
 
-            let score = if src_file.is_some() && cand_file == src_file {
+            let tier = if src_file.is_some() && cand_file == src_file {
                 5
             } else if let (Some(sdir), Some(cf)) = (src_go_dir, cand_file)
                 && is_non_test_go_file(graph, cf)
@@ -3457,6 +5097,18 @@ impl SymbolIndex {
             } else {
                 0
             };
+            // Within the same scope tier, prefer concrete implementations over `abstract` / KMP
+            // `expect` declarations, and within Tier 2 prefer sibling files in the same directory
+            // (disambiguating KMP platform `actual` targets like `jvmMain` vs `nonJvmMain`).
+            let is_abstract_decl = matches!(
+                graph.data(cand),
+                NodeData::Function(fp) if fp.is_abstract
+            );
+            let same_dir_tier2 = tier == 2
+                && src_dir.is_some()
+                && cand_file.and_then(|cf| file_parent_dir(graph, cf)) == src_dir;
+            let score =
+                (tier << 2) | (u8::from(!is_abstract_decl) << 1) | u8::from(same_dir_tier2);
 
             let owner_ty = self.fn_owner_type.get(&cand).copied();
             match best_score {
@@ -3488,12 +5140,12 @@ impl SymbolIndex {
         }
 
         match (best_score, best_idx) {
-            (Some(score), Some(idx)) if score >= 3 => Some(idx),
+            (Some(score), Some(idx)) if (score >> 2) >= 3 => Some(idx),
             (Some(_), Some(idx)) if top_tier_count == 1 => Some(idx),
             (Some(_), Some(idx)) if allow_overloads => Some(idx),
             // Multiple overloads of the same method on the exact same owning type in same project or direct dep.
             (Some(score), Some(idx))
-                if (score == 1 || score == 2)
+                if ((score >> 2) == 1 || (score >> 2) == 2)
                     && top_tier_same_owner
                     && top_tier_owner.flatten().is_some() =>
             {
@@ -4818,6 +6470,50 @@ fn resolve_relative_import_path(importer_path: &str, spec: &str) -> Option<Strin
     }
 }
 
+fn file_parent_dir(graph: &WorkGraph, file_idx: NodeIdx) -> Option<&str> {
+    let p = graph.node(file_idx).path.as_deref()?;
+    let (dir, _) = p.rsplit_once(['/', '\\'])?;
+    (!dir.is_empty()).then_some(dir)
+}
+
+fn lookup_python_init_ctor(
+    graph: &WorkGraph,
+    ctors_by_type: &FxHashMap<NodeIdx, NodeIdx>,
+    start_ty: NodeIdx,
+) -> Option<NodeIdx> {
+    if let Some(&ctor_idx) = ctors_by_type.get(&start_ty)
+        && graph.node(ctor_idx).name == "__init__"
+    {
+        return Some(ctor_idx);
+    }
+    let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+    visited.insert(start_ty);
+    let mut frontier: Vec<NodeIdx> = vec![start_ty];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for ty in frontier {
+            for e in graph.out_edges(ty) {
+                if e.kind == RelationshipKind::InheritsFrom
+                    && graph.node(e.to).kind() == NodeKind::Type
+                    && visited.insert(e.to)
+                {
+                    if let Some(&ctor_idx) = ctors_by_type.get(&e.to)
+                        && graph.node(ctor_idx).name == "__init__"
+                    {
+                        return Some(ctor_idx);
+                    }
+                    next.push(e.to);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
+}
+
 fn project_matches_identifier(graph: &WorkGraph, proj_idx: NodeIdx, norm: &str) -> bool {
     if graph
         .node(proj_idx)
@@ -4956,7 +6652,10 @@ enum ResolvedRecvType {
         go_dir: Option<String>,
         origin_file: Option<NodeIdx>,
     },
-    External,
+    External {
+        type_name: String,
+        is_static_or_ns: bool,
+    },
 }
 
 fn strip_balanced_outer_parens(s: &str) -> Option<&str> {
@@ -5003,6 +6702,37 @@ fn strip_trailing_index(s: &str) -> Option<&str> {
     None
 }
 
+fn strip_rust_lifetime_prefix(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix('\'')?;
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    if i == 0 || !bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        return None;
+    }
+    Some(rest[i..].trim_start())
+}
+
+fn extract_nested_or_clean_type_name(
+    raw: &str,
+    types_by_name: &FxHashMap<String, Vec<NodeIdx>>,
+) -> String {
+    let cleaned = strip_type_expr_wrappers(raw);
+    if let Some((prefix, inner)) = cleaned.rsplit_once('.') {
+        let outer = prefix.rsplit(['.', ':']).next().unwrap_or(prefix).trim();
+        let inner_clean = inner.trim_end_matches(['?', '!', '[', ']']).trim();
+        if !outer.is_empty() && !inner_clean.is_empty() {
+            let candidate = format!("{outer}.{inner_clean}");
+            if types_by_name.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    clean_type_name(cleaned).to_owned()
+}
+
 fn strip_type_expr_wrappers(raw: &str) -> &str {
     let mut s = raw.trim();
     loop {
@@ -5019,6 +6749,8 @@ fn strip_type_expr_wrappers(raw: &str) -> &str {
         } else if let Some(rest) = s.strip_prefix("chan ") {
             s = rest;
         } else if let Some(rest) = s.strip_prefix("mut ") {
+            s = rest;
+        } else if let Some(rest) = strip_rust_lifetime_prefix(s) {
             s = rest;
         } else {
             s = s.trim_start_matches(['*', '&']);
@@ -5076,6 +6808,7 @@ fn split_receiver_chain(expr: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut paren_depth = 0i32;
     let mut bracket_depth = 0i32;
+    let mut angle_depth = 0i32;
     let mut start = 0usize;
     let bytes = expr.as_bytes();
     let mut i = 0usize;
@@ -5099,7 +6832,9 @@ fn split_receiver_chain(expr: &str) -> Vec<&str> {
             b')' => paren_depth = (paren_depth - 1).max(0),
             b'[' => bracket_depth += 1,
             b']' => bracket_depth = (bracket_depth - 1).max(0),
-            b'.' if paren_depth == 0 && bracket_depth == 0 => {
+            b'<' if paren_depth == 0 && bracket_depth == 0 => angle_depth += 1,
+            b'>' if paren_depth == 0 && bracket_depth == 0 => angle_depth = (angle_depth - 1).max(0),
+            b'.' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
                 let seg = expr[start..i].trim();
                 if !seg.is_empty() {
                     out.push(seg);
@@ -5120,11 +6855,19 @@ fn split_receiver_chain(expr: &str) -> Vec<&str> {
 /// Strips generic type arguments (`<T>`), nullable/slice/pointer decorators (`?`, `[]`, `&`, `*`),
 /// and leading namespace/module qualifiers to yield the bare type identifier.
 fn clean_type_name(raw: &str) -> &str {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches(['&', '*'])
-        .trim_start_matches("mut ")
-        .trim();
+    let mut trimmed = raw.trim();
+    loop {
+        let prev = trimmed;
+        trimmed = trimmed.trim().trim_start_matches(['&', '*']).trim();
+        if let Some(rest) = trimmed.strip_prefix("mut ") {
+            trimmed = rest;
+        } else if let Some(rest) = strip_rust_lifetime_prefix(trimmed) {
+            trimmed = rest;
+        }
+        if trimmed == prev {
+            break;
+        }
+    }
     let without_generic = trimmed.split(['<', '(']).next().unwrap_or(trimmed).trim();
     let leaf = without_generic
         .rsplit(['.', ':'])
@@ -5354,21 +7097,21 @@ mod tests {
             "core.cs",
             NodeData::File(FileProps::default()),
         ));
-        g.set_owner(f_core, Some(f_core), Some(proj_core), 1);
+        g.set_owner(f_core, Some(f_core), Some(proj_core), 4);
 
         let (f_friend, _) = g.add_node_or_get(GraphNode::new(
             "file:friend.cs",
             "friend.cs",
             NodeData::File(FileProps::default()),
         ));
-        g.set_owner(f_friend, Some(f_friend), Some(proj_friend), 1);
+        g.set_owner(f_friend, Some(f_friend), Some(proj_friend), 4);
 
         let (f_other, _) = g.add_node_or_get(GraphNode::new(
             "file:other.cs",
             "other.cs",
             NodeData::File(FileProps::default()),
         ));
-        g.set_owner(f_other, Some(f_other), Some(proj_other), 1);
+        g.set_owner(f_other, Some(f_other), Some(proj_other), 4);
 
         // Internal type in Core + InternalsVisibleTo("FriendApp")
         let (internal_ty, _) = g.add_node_or_get(GraphNode::new(
@@ -5380,7 +7123,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(internal_ty, Some(f_core), Some(proj_core), 1);
+        g.set_owner(internal_ty, Some(f_core), Some(proj_core), 4);
         scratch.config_kv.insert(
             f_core,
             vec![ConfigEntry {
@@ -5400,7 +7143,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(base_ty, Some(f_core), Some(proj_core), 1);
+        g.set_owner(base_ty, Some(f_core), Some(proj_core), 4);
         let (priv_fn, _) = g.add_node_or_get(GraphNode::new(
             "sym:core.cs:Function:SecretStep",
             "SecretStep",
@@ -5409,7 +7152,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(priv_fn, Some(f_core), Some(proj_core), 1);
+        g.set_owner(priv_fn, Some(f_core), Some(proj_core), 4);
         g.add_edge(base_ty, priv_fn, RelationshipKind::HasMethod, EdgeData::None);
 
         let (prot_fn, _) = g.add_node_or_get(GraphNode::new(
@@ -5420,7 +7163,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(prot_fn, Some(f_core), Some(proj_core), 1);
+        g.set_owner(prot_fn, Some(f_core), Some(proj_core), 4);
         g.add_edge(base_ty, prot_fn, RelationshipKind::HasMethod, EdgeData::None);
 
         // Derived class in FriendApp inherits BaseSvc
@@ -5433,7 +7176,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(derived_ty, Some(f_friend), Some(proj_friend), 1);
+        g.set_owner(derived_ty, Some(f_friend), Some(proj_friend), 4);
         scratch.type_hints.insert(
             derived_ty,
             TypeScratchHints {
@@ -5446,7 +7189,7 @@ mod tests {
             "Run",
             NodeData::Function(FunctionProps::default()),
         ));
-        g.set_owner(derived_fn, Some(f_friend), Some(proj_friend), 1);
+        g.set_owner(derived_fn, Some(f_friend), Some(proj_friend), 4);
         g.add_edge(derived_ty, derived_fn, RelationshipKind::HasMethod, EdgeData::None);
 
         // Unrelated caller in OtherApp
@@ -5455,7 +7198,7 @@ mod tests {
             "Invoke",
             NodeData::Function(FunctionProps::default()),
         ));
-        g.set_owner(other_fn, Some(f_other), Some(proj_other), 1);
+        g.set_owner(other_fn, Some(f_other), Some(proj_other), 4);
 
         // Test helper function (must not be resolved by non-test callers)
         let (test_fn, _) = g.add_node_or_get(GraphNode::new(
@@ -5467,7 +7210,7 @@ mod tests {
                 ..Default::default()
             }),
         ));
-        g.set_owner(test_fn, Some(f_other), Some(proj_other), 1);
+        g.set_owner(test_fn, Some(f_other), Some(proj_other), 4);
 
         // FriendApp -> InternalHelper (ALLOWED via InternalsVisibleTo)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5477,7 +7220,7 @@ mod tests {
             kind: RelationshipKind::UsesType,
             line: Some(10),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // OtherApp -> InternalHelper (BLOCKED: not a friend project)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5487,7 +7230,7 @@ mod tests {
             kind: RelationshipKind::UsesType,
             line: Some(11),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // DerivedSvc -> ProtectedHook (ALLOWED via inheritance)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5497,7 +7240,7 @@ mod tests {
             kind: RelationshipKind::Calls,
             line: Some(12),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // DerivedSvc -> SecretStep (BLOCKED: private on BaseSvc)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5507,7 +7250,7 @@ mod tests {
             kind: RelationshipKind::Calls,
             line: Some(13),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // OtherApp -> ProtectedHook (BLOCKED: unrelated class)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5517,7 +7260,7 @@ mod tests {
             kind: RelationshipKind::Calls,
             line: Some(14),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // OtherApp (non-test) -> TestOnlyHelper (BLOCKED: test isolation)
         scratch.unresolved_refs.push(ScratchUnresolvedRef {
@@ -5527,7 +7270,7 @@ mod tests {
             kind: RelationshipKind::Calls,
             line: Some(15),
             col: None,
-            runtime_family: 1,
+            runtime_family: 4,
         });
         // Exercise `call_slices` InternalsVisibleTo path too (no-op duplicate).
         scratch.call_slices.push(CallSliceSignal {
@@ -6699,5 +8442,1347 @@ mod tests {
             py_caller_calls.contains(&fn_sub_init),
             "Python class instantiation must emit Calls -> __init__"
         );
+    }
+
+    #[test]
+    fn accessor_priority_nested_builders_crtp_self_fn_aliases_and_expect_actual() {
+        let mut g = WorkGraph::new();
+        let (proj, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:app",
+                "app",
+                NodeData::Project(ProjectProps {
+                    ecosystem: "npm".into(),
+                    ..Default::default()
+                }),
+            )
+            .with_path(""),
+        );
+        let mk_file = |g: &mut WorkGraph, id: &str, path: &str, lang: &str, fam: u8| {
+            let (f, _) = g.add_node_or_get(
+                GraphNode::new(
+                    id,
+                    path,
+                    NodeData::File(FileProps {
+                        language: Some(lang.into()),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(f, None, Some(proj), fam);
+            f
+        };
+        let mk_type = |g: &mut WorkGraph, f: NodeIdx, id: &str, name: &str, lang: &str, kind: TypeKind, fam: u8| {
+            let (t, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Type(TypeProps {
+                    kind,
+                    language: Some(lang.into()),
+                    visibility: Visibility::Public,
+                    is_exported: true,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(t, Some(f), Some(proj), fam);
+            t
+        };
+
+        // 1. TS: explicit getter `get req(): HonoRequest` must beat `constructor(req: Request)`,
+        //    and function-type alias `$fnparam:0 -> Context` must type untyped middleware params.
+        let f_ctx = mk_file(&mut g, "f:ctx", "src/context.ts", "typescript", 1);
+        let f_req = mk_file(&mut g, "f:req", "src/request.ts", "typescript", 1);
+        let f_mw = mk_file(&mut g, "f:mw", "src/mw.ts", "typescript", 1);
+        let t_ctx = mk_type(&mut g, f_ctx, "t:Context", "Context", "typescript", TypeKind::Class, 1);
+        let t_req = mk_type(&mut g, f_req, "t:HonoRequest", "HonoRequest", "typescript", TypeKind::Class, 1);
+        let t_mw_alias = mk_type(&mut g, f_ctx, "t:MiddlewareHandler", "MiddlewareHandler", "typescript", TypeKind::TypeAlias, 1);
+
+        let (fn_ctx_ctor, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Context.ctor",
+            "constructor",
+            NodeData::Function(FunctionProps {
+                kind: ce_ontology::FunctionKind::Constructor,
+                visibility: Visibility::Public,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_ctx_ctor, Some(f_ctx), Some(proj), 1);
+        g.add_edge(t_ctx, fn_ctx_ctor, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (fn_ctx_req_getter, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Context.req",
+            "req",
+            NodeData::Function(FunctionProps {
+                kind: ce_ontology::FunctionKind::PropertyAccessor,
+                return_type: Some("HonoRequest<P>".into()),
+                visibility: Visibility::Public,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_ctx_req_getter, Some(f_ctx), Some(proj), 1);
+        g.add_edge(t_ctx, fn_ctx_req_getter, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (fn_req_header, _) = g.add_node_or_get(GraphNode::new(
+            "fn:HonoRequest.header",
+            "header",
+            NodeData::Function(FunctionProps {
+                visibility: Visibility::Public,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_req_header, Some(f_req), Some(proj), 1);
+        g.add_edge(t_req, fn_req_header, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (fn_mw, _) = g.add_node_or_get(GraphNode::new(
+            "fn:mw",
+            "mw",
+            NodeData::Function(FunctionProps {
+                visibility: Visibility::Public,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_mw, Some(f_mw), Some(proj), 1);
+
+        // 2. Kotlin: two `Builder` nested classes (`FunSpec.Builder` vs `CodeBlock.Builder`),
+        //    extension function unqualified call, and `expect` vs `actual` concrete tie-break.
+        let f_fun = mk_file(&mut g, "f:fun", "src/FunSpec.kt", "kotlin", 5);
+        let f_cb = mk_file(&mut g, "f:cb", "src/CodeBlock.kt", "kotlin", 5);
+        let f_util_common = mk_file(&mut g, "f:util_common", "src/Util.kt", "kotlin", 5);
+        let f_util_jvm = mk_file(&mut g, "f:util_jvm", "src/Util.jvm.kt", "kotlin", 5);
+        let t_fun = mk_type(&mut g, f_fun, "t:FunSpec", "FunSpec", "kotlin", TypeKind::Class, 5);
+        let t_fun_b = mk_type(&mut g, f_fun, "t:FunSpec.Builder", "Builder", "kotlin", TypeKind::Class, 5);
+        g.add_edge(t_fun, t_fun_b, RelationshipKind::Declares, EdgeData::None);
+        let t_cb = mk_type(&mut g, f_cb, "t:CodeBlock", "CodeBlock", "kotlin", TypeKind::Class, 5);
+        let t_cb_b = mk_type(&mut g, f_cb, "t:CodeBlock.Builder", "Builder", "kotlin", TypeKind::Class, 5);
+        g.add_edge(t_cb, t_cb_b, RelationshipKind::Declares, EdgeData::None);
+
+        let (fn_fun_add, _) = g.add_node_or_get(GraphNode::new(
+            "fn:FunSpec.Builder.addAnnotation",
+            "addAnnotation",
+            NodeData::Function(FunctionProps { visibility: Visibility::Public, ..Default::default() }),
+        ));
+        g.set_owner(fn_fun_add, Some(f_fun), Some(proj), 5);
+        g.add_edge(t_fun_b, fn_fun_add, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (fn_cb_add, _) = g.add_node_or_get(GraphNode::new(
+            "fn:CodeBlock.Builder.addAnnotation",
+            "addAnnotation",
+            NodeData::Function(FunctionProps { visibility: Visibility::Public, ..Default::default() }),
+        ));
+        g.set_owner(fn_cb_add, Some(f_cb), Some(proj), 5);
+        g.add_edge(t_cb_b, fn_cb_add, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (fn_ext_jvm, _) = g.add_node_or_get(GraphNode::new(
+            "fn:jvmStatic",
+            "jvmStatic",
+            NodeData::Function(FunctionProps { visibility: Visibility::Public, ..Default::default() }),
+        ));
+        g.set_owner(fn_ext_jvm, Some(f_util_jvm), Some(proj), 5);
+
+        let (fn_expect_imm, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Util.kt:toImmutableList",
+            "toImmutableList",
+            NodeData::Function(FunctionProps {
+                visibility: Visibility::Internal,
+                is_abstract: true,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_expect_imm, Some(f_util_common), Some(proj), 5);
+
+        let (fn_actual_imm, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Util.jvm.kt:toImmutableList",
+            "toImmutableList",
+            NodeData::Function(FunctionProps {
+                visibility: Visibility::Internal,
+                is_abstract: false,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(fn_actual_imm, Some(f_util_jvm), Some(proj), 5);
+
+        let mut scratch = AnalysisScratch::default();
+        // TS constructor param `req: Request` must NOT shadow `get req(): HonoRequest`
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_ctx_ctor,
+            var_name: "req".into(),
+            type_name: "Request".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: t_mw_alias,
+            var_name: "$fnparam:0".into(),
+            type_name: "Context".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_mw,
+            var_name: "c".into(),
+            type_name: "$fnparam:MiddlewareHandler:0".into(),
+        });
+        // Kotlin top-level extension receiver `this -> FunSpec.Builder`
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_ext_jvm,
+            var_name: "this".into(),
+            type_name: "FunSpec.Builder".into(),
+        });
+
+        // TS: `c.req.header()` inside middleware with untyped `c`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_mw,
+            target_name: "header".into(),
+            receiver: Some("c.req".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(10),
+            col: None,
+            runtime_family: 1,
+        });
+        // Kotlin: bare `addAnnotation()` inside `fun FunSpec.Builder.jvmStatic()`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_ext_jvm,
+            target_name: "addAnnotation".into(),
+            receiver: None,
+            kind: RelationshipKind::Calls,
+            line: Some(20),
+            col: None,
+            runtime_family: 5,
+        });
+        // Kotlin: `toImmutableList()` resolves to concrete `actual` over `expect`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_ext_jvm,
+            target_name: "toImmutableList".into(),
+            receiver: None,
+            kind: RelationshipKind::Calls,
+            line: Some(21),
+            col: None,
+            runtime_family: 5,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        let mw_calls: Vec<NodeIdx> = g
+            .out_edges(fn_mw)
+            .filter(|e| e.kind == RelationshipKind::Calls)
+            .map(|e| e.to)
+            .collect();
+        assert!(
+            mw_calls.contains(&fn_req_header),
+            "c.req.header() must resolve via $fnparam alias and getter priority over constructor param"
+        );
+
+        let ext_calls: Vec<NodeIdx> = g
+            .out_edges(fn_ext_jvm)
+            .filter(|e| e.kind == RelationshipKind::Calls)
+            .map(|e| e.to)
+            .collect();
+        assert!(
+            ext_calls.contains(&fn_fun_add) && !ext_calls.contains(&fn_cb_add),
+            "bare addAnnotation() in FunSpec.Builder extension must hit FunSpec.Builder, not CodeBlock.Builder"
+        );
+        assert!(
+            ext_calls.contains(&fn_actual_imm) && !ext_calls.contains(&fn_expect_imm),
+            "KMP call must prefer concrete actual implementation over expect declaration"
+        );
+    }
+
+    #[test]
+    fn batch_d_outer_this_nested_private_no_implicit_self_dsl_cb_enum_and_factory() {
+        let mut g = WorkGraph::new();
+        let (proj, _) = g.add_node_or_get(GraphNode::new(
+            "proj:app",
+            "app",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let mk_file = |g: &mut WorkGraph, id: &str, path: &str, lang: &str, fam: u8| {
+            let (f, _) = g.add_node_or_get(
+                GraphNode::new(
+                    id,
+                    path,
+                    NodeData::File(FileProps {
+                        language: Some(lang.into()),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(f, None, Some(proj), fam);
+            f
+        };
+        let mk_type = |g: &mut WorkGraph, f: NodeIdx, id: &str, name: &str, lang: &str, kind: TypeKind, fam: u8| {
+            let (t, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Type(TypeProps {
+                    kind,
+                    language: Some(lang.into()),
+                    visibility: Visibility::Public,
+                    is_exported: true,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(t, Some(f), Some(proj), fam);
+            t
+        };
+        let add_fn = |g: &mut WorkGraph,
+                      id: &str,
+                      name: &str,
+                      file: NodeIdx,
+                      owner_ty: Option<NodeIdx>,
+                      vis: Visibility,
+                      fam: u8| {
+            let (fidx, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Function(FunctionProps {
+                    visibility: vis,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(fidx, Some(file), Some(proj), fam);
+            if let Some(ty) = owner_ty {
+                g.add_edge(ty, fidx, RelationshipKind::HasMethod, EdgeData::None);
+            }
+            fidx
+        };
+
+        // 1. Java: Outer.this & nested-class access to outer private static method
+        let f_java = mk_file(&mut g, "f:java", "src/TypeAdapter.java", "java", 5);
+        g.set_owner(f_java, None, Some(proj), 5);
+        let t_adapter = mk_type(&mut g, f_java, "t:TypeAdapter", "TypeAdapter", "java", TypeKind::Class, 5);
+        g.set_owner(t_adapter, Some(f_java), Some(proj), 5);
+        let fn_outer_write = add_fn(&mut g, "fn:TA.write", "write", f_java, Some(t_adapter), Visibility::Public, 5);
+        let fn_outer_priv = add_fn(&mut g, "fn:TA.createErr", "createErr", f_java, Some(t_adapter), Visibility::Private, 5);
+        let t_nullsafe = mk_type(&mut g, f_java, "t:NullSafe", "NullSafeTypeAdapter", "java", TypeKind::Class, 5);
+        g.set_owner(t_nullsafe, Some(f_java), Some(proj), 5);
+        g.add_edge(t_adapter, t_nullsafe, RelationshipKind::Declares, EdgeData::None);
+        let fn_inner_write = add_fn(&mut g, "fn:NS.write", "write", f_java, Some(t_nullsafe), Visibility::Public, 5);
+
+        // 2. Python: no implicit `self` on bare calls, map value indexing `self.tags[key]`
+        let f_json = mk_file(&mut g, "f:json", "src/json_mod.py", "python", 2);
+        g.set_owner(f_json, None, Some(proj), 2);
+        let fn_mod_dumps = add_fn(&mut g, "fn:json.dumps", "dumps", f_json, None, Visibility::Public, 2);
+        let f_tag = mk_file(&mut g, "f:tag", "src/tag.py", "python", 2);
+        g.set_owner(f_tag, None, Some(proj), 2);
+        g.add_edge(f_tag, f_json, RelationshipKind::DependsOn, EdgeData::None);
+        let t_json_tag = mk_type(&mut g, f_tag, "t:JSONTag", "JSONTag", "python", TypeKind::Class, 2);
+        g.set_owner(t_json_tag, Some(f_tag), Some(proj), 2);
+        let fn_to_python = add_fn(&mut g, "fn:JSONTag.to_python", "to_python", f_tag, Some(t_json_tag), Visibility::Public, 2);
+        let t_serializer = mk_type(&mut g, f_tag, "t:Ser", "TaggedJSONSerializer", "python", TypeKind::Class, 2);
+        g.set_owner(t_serializer, Some(f_tag), Some(proj), 2);
+        let fn_ser_dumps = add_fn(&mut g, "fn:Ser.dumps", "dumps", f_tag, Some(t_serializer), Visibility::Public, 2);
+        let fn_ser_untag = add_fn(&mut g, "fn:Ser.untag", "untag", f_tag, Some(t_serializer), Visibility::Public, 2);
+
+        // 3. Rust: cross-file enum variant `$enumvar:Value:Object` -> `Map::insert`
+        let f_val = mk_file(&mut g, "f:val", "src/value.rs", "rust", 6);
+        g.set_owner(f_val, None, Some(proj), 6);
+        let t_val = mk_type(&mut g, f_val, "t:Value", "Value", "rust", TypeKind::Enum, 6);
+        g.set_owner(t_val, Some(f_val), Some(proj), 6);
+        let t_map = mk_type(&mut g, f_val, "t:Map", "Map", "rust", TypeKind::Struct, 6);
+        g.set_owner(t_map, Some(f_val), Some(proj), 6);
+        let fn_map_insert = add_fn(&mut g, "fn:Map.insert", "insert", f_val, Some(t_map), Visibility::Public, 6);
+        let f_de = mk_file(&mut g, "f:de", "src/de.rs", "rust", 6);
+        g.set_owner(f_de, None, Some(proj), 6);
+        let fn_de_val = add_fn(&mut g, "fn:de.deserialize", "deserialize", f_de, None, Visibility::Public, 6);
+
+        // 4. Kotlin DSL (`$dsl:$dslfn:buildCodeBlock`) + C# callback (`$cbparam:Validate:1:0`)
+        let f_kt = mk_file(&mut g, "f:kt", "src/CodeBlock.kt", "kotlin", 5);
+        g.set_owner(f_kt, None, Some(proj), 5);
+        let t_cb = mk_type(&mut g, f_kt, "t:CodeBlock", "CodeBlock", "kotlin", TypeKind::Class, 5);
+        g.set_owner(t_cb, Some(f_kt), Some(proj), 5);
+        let t_cb_builder = mk_type(&mut g, f_kt, "t:CodeBlock.Builder", "Builder", "kotlin", TypeKind::Class, 5);
+        g.set_owner(t_cb_builder, Some(f_kt), Some(proj), 5);
+        g.add_edge(t_cb, t_cb_builder, RelationshipKind::Declares, EdgeData::None);
+        let fn_cb_add = add_fn(&mut g, "fn:CB.Builder.add", "add", f_kt, Some(t_cb_builder), Visibility::Public, 5);
+        let fn_build_cb = add_fn(&mut g, "fn:buildCodeBlock", "buildCodeBlock", f_kt, None, Visibility::Public, 5);
+        let fn_kt_caller = add_fn(&mut g, "fn:emitBlock", "emitBlock", f_kt, None, Visibility::Public, 5);
+
+        let f_cs = mk_file(&mut g, "f:cs", "src/Validate.cs", "csharp", 4);
+        g.set_owner(f_cs, None, Some(proj), 4);
+        let t_strategy = mk_type(&mut g, f_cs, "t:ValidationStrategy", "ValidationStrategy", "csharp", TypeKind::Class, 4);
+        g.set_owner(t_strategy, Some(f_cs), Some(proj), 4);
+        let fn_throw_on_fail = add_fn(&mut g, "fn:VS.ThrowOnFailures", "ThrowOnFailures", f_cs, Some(t_strategy), Visibility::Public, 4);
+        let fn_cs_validate = add_fn(&mut g, "fn:Validate", "Validate", f_cs, None, Visibility::Public, 4);
+        let fn_cs_caller = add_fn(&mut g, "fn:ValidateAndThrow", "ValidateAndThrow", f_cs, None, Visibility::Public, 4);
+
+        let mut scratch = AnalysisScratch::default();
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: t_serializer,
+            var_name: "tags[]".into(),
+            type_name: "JSONTag".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: t_val,
+            var_name: "$variant:Object".into(),
+            type_name: "Map".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_build_cb,
+            var_name: "$dslparam".into(),
+            type_name: "CodeBlock.Builder".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_cs_validate,
+            var_name: "$cbparam:1:0".into(),
+            type_name: "ValidationStrategy".into(),
+        });
+
+        // Java: TypeAdapter.this.write(...) + outer private static createErr()
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_inner_write,
+            target_name: "write".into(),
+            receiver: Some("TypeAdapter.this".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(10),
+            col: None,
+            runtime_family: 5,
+        });
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_inner_write,
+            target_name: "createErr".into(),
+            receiver: None,
+            kind: RelationshipKind::Calls,
+            line: Some(11),
+            col: None,
+            runtime_family: 5,
+        });
+        // Python: bare `dumps(...)` inside `TaggedJSONSerializer.dumps` -> module `dumps`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_ser_dumps,
+            target_name: "dumps".into(),
+            receiver: None,
+            kind: RelationshipKind::Calls,
+            line: Some(20),
+            col: None,
+            runtime_family: 2,
+        });
+        // Python: `self.tags[key].to_python(...)`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_ser_untag,
+            target_name: "to_python".into(),
+            receiver: Some("self.tags[key]".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(21),
+            col: None,
+            runtime_family: 2,
+        });
+        // Rust: `$enumvar:Value:Object.insert(...)`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_de_val,
+            target_name: "insert".into(),
+            receiver: Some("$enumvar:Value:Object".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(30),
+            col: None,
+            runtime_family: 6,
+        });
+        // Kotlin: `$dsl:$dslfn:buildCodeBlock` calling `add(...)`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_kt_caller,
+            target_name: "add".into(),
+            receiver: Some("$dsl:$dslfn:buildCodeBlock".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(40),
+            col: None,
+            runtime_family: 5,
+        });
+        // C#: `$cbparam:Validate:1:0` calling `ThrowOnFailures()`
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: fn_cs_caller,
+            target_name: "ThrowOnFailures".into(),
+            receiver: Some("$cbparam:Validate:1:0".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(50),
+            col: None,
+            runtime_family: 4,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        let calls_of = |src: NodeIdx| -> Vec<NodeIdx> {
+            g.out_edges(src)
+                .filter(|e| e.kind == RelationshipKind::Calls)
+                .map(|e| e.to)
+                .collect()
+        };
+        assert!(calls_of(fn_inner_write).contains(&fn_outer_write), "TypeAdapter.this.write must resolve");
+        assert!(calls_of(fn_inner_write).contains(&fn_outer_priv), "nested class must see outer private method");
+        assert!(
+            calls_of(fn_ser_dumps).contains(&fn_mod_dumps) && !calls_of(fn_ser_dumps).contains(&fn_ser_dumps),
+            "Python bare dumps() inside method must resolve to imported module function, not self"
+        );
+        assert!(calls_of(fn_ser_untag).contains(&fn_to_python), "self.tags[key].to_python must resolve via tags[]");
+        assert!(calls_of(fn_de_val).contains(&fn_map_insert), "$enumvar:Value:Object must resolve to Map::insert");
+        assert!(calls_of(fn_kt_caller).contains(&fn_cb_add), "Kotlin DSL $dslfn:buildCodeBlock must resolve to CodeBlock.Builder.add");
+        assert!(calls_of(fn_cs_caller).contains(&fn_throw_on_fail), "C# $cbparam:Validate:1:0 must resolve to ValidationStrategy.ThrowOnFailures");
+    }
+
+    #[test]
+    fn batch_e_kmp_disambiguation_ufcs_casts_extension_chains_and_inherited_init() {
+        let mut g = WorkGraph::new();
+        let (proj_kt, _) = g.add_node_or_get(GraphNode::new(
+            "proj:kt",
+            "kotlinpoet",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let (proj_rs, _) = g.add_node_or_get(GraphNode::new(
+            "proj:rs",
+            "serde_json",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let (proj_py, _) = g.add_node_or_get(GraphNode::new(
+            "proj:py",
+            "flask",
+            NodeData::Project(ProjectProps::default()),
+        ));
+
+        let mk_file = |g: &mut WorkGraph, proj: NodeIdx, path: &str, lang: &str, fam: u8| -> NodeIdx {
+            let (f, _) = g.add_node_or_get(
+                GraphNode::new(
+                    format!("file:{path}"),
+                    path,
+                    NodeData::File(FileProps {
+                        language: Some(lang.into()),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(f, None, Some(proj), fam);
+            f
+        };
+        let mk_type = |g: &mut WorkGraph, file: NodeIdx, proj: NodeIdx, id: &str, name: &str, fam: u8| -> NodeIdx {
+            let (t, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Type(TypeProps {
+                    visibility: Visibility::Public,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(t, Some(file), Some(proj), fam);
+            t
+        };
+        let mk_fn = |g: &mut WorkGraph,
+                     file: NodeIdx,
+                     proj: NodeIdx,
+                     owner_ty: Option<NodeIdx>,
+                     id: &str,
+                     name: &str,
+                     props: FunctionProps,
+                     fam: u8|
+         -> NodeIdx {
+            let (f, _) = g.add_node_or_get(GraphNode::new(id, name, NodeData::Function(props)));
+            g.set_owner(f, Some(file), Some(proj), fam);
+            if let Some(ty) = owner_ty {
+                g.add_edge(ty, f, RelationshipKind::HasMethod, EdgeData::None);
+            }
+            f
+        };
+
+        // 1. Kotlin KMP same-dir actual tie-break + joinToCode overloads + test-method isolation + extension chain + cast
+        let f_cb_jvm = mk_file(&mut g, proj_kt, "src/jvmMain/kotlin/CodeBlock.kt", "kotlin", 5);
+        let f_util_common = mk_file(&mut g, proj_kt, "src/commonMain/kotlin/Util.kt", "kotlin", 5);
+        let f_util_jvm = mk_file(&mut g, proj_kt, "src/jvmMain/kotlin/Util.jvm.kt", "kotlin", 5);
+        let f_util_nonjvm = mk_file(&mut g, proj_kt, "src/nonJvmMain/kotlin/Util.nonJvm.kt", "kotlin", 5);
+        let f_cb_test = mk_file(&mut g, proj_kt, "src/jvmTest/kotlin/CodeBlockTest.kt", "kotlin", 5);
+
+        let ty_cb = mk_type(&mut g, f_cb_jvm, proj_kt, "ty:cb", "CodeBlock", 5);
+        let ty_cb_builder = mk_type(&mut g, f_cb_jvm, proj_kt, "ty:cb_b", "Builder", 5);
+        g.add_edge(ty_cb, ty_cb_builder, RelationshipKind::Declares, EdgeData::None);
+        let ty_type_name = mk_type(&mut g, f_cb_jvm, proj_kt, "ty:tn", "TypeName", 5);
+        let ty_cb_test = mk_type(&mut g, f_cb_test, proj_kt, "ty:cbt", "CodeBlockTest", 5);
+
+        let fn_expect_imm = mk_fn(
+            &mut g, f_util_common, proj_kt, None, "fn:imm_exp", "toImmutableList",
+            FunctionProps { visibility: Visibility::Internal, is_abstract: true, ..Default::default() },
+            5,
+        );
+        let fn_jvm_imm = mk_fn(
+            &mut g, f_util_jvm, proj_kt, None, "fn:imm_jvm", "toImmutableList",
+            FunctionProps { visibility: Visibility::Internal, ..Default::default() },
+            5,
+        );
+        let fn_nonjvm_imm = mk_fn(
+            &mut g, f_util_nonjvm, proj_kt, None, "fn:imm_nonjvm", "toImmutableList",
+            FunctionProps { visibility: Visibility::Internal, ..Default::default() },
+            5,
+        );
+        let fn_join_1 = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, None, "fn:join1", "joinToCode",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+        let fn_join_2 = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, None, "fn:join2", "joinToCode",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+        let _fn_join_test = mk_fn(
+            &mut g, f_cb_test, proj_kt, Some(ty_cb_test), "fn:join_test", "joinToCode",
+            FunctionProps { visibility: Visibility::Public, is_test: true, ..Default::default() },
+            5,
+        );
+        let fn_ensure_nl = mk_fn(
+            &mut g, f_util_jvm, proj_kt, None, "fn:ensure_nl", "ensureEndsWithNewLine",
+            FunctionProps { visibility: Visibility::Internal, return_type: Some("CodeBlock".into()), ..Default::default() },
+            5,
+        );
+        let _fn_to_builder = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, Some(ty_cb), "fn:to_b", "toBuilder",
+            FunctionProps { visibility: Visibility::Public, return_type: Some("CodeBlock.Builder".into()), ..Default::default() },
+            5,
+        );
+        let _fn_indent = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, Some(ty_cb_builder), "fn:indent", "indent",
+            FunctionProps { visibility: Visibility::Public, return_type: Some("CodeBlock.Builder".into()), ..Default::default() },
+            5,
+        );
+        let fn_unindent = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, Some(ty_cb_builder), "fn:unindent", "unindent",
+            FunctionProps { visibility: Visibility::Public, return_type: Some("CodeBlock.Builder".into()), ..Default::default() },
+            5,
+        );
+        let fn_cb_build = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, Some(ty_cb_builder), "fn:cb_build", "build",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+        let fn_tn_copy = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, Some(ty_type_name), "fn:tn_copy", "copy",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+        let fn_with_indent = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, None, "fn:with_indent", "withIndent",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+        let fn_kt_caller = mk_fn(
+            &mut g, f_cb_jvm, proj_kt, None, "fn:kt_caller", "render",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            5,
+        );
+
+        // 2. Rust UFCS self-forwarding + struct-enum variant field
+        let f_ser = mk_file(&mut g, proj_rs, "src/ser.rs", "rust", 6);
+        let ty_compound = mk_type(&mut g, f_ser, proj_rs, "ty:compound", "Compound", 6);
+        let ty_ser = mk_type(&mut g, f_ser, proj_rs, "ty:ser", "Serializer", 6);
+        let fn_seq_elem = mk_fn(
+            &mut g, f_ser, proj_rs, Some(ty_compound), "fn:a_seq_elem", "serialize_element",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            6,
+        );
+        let fn_tup_elem = mk_fn(
+            &mut g, f_ser, proj_rs, Some(ty_compound), "fn:b_tup_elem", "serialize_element",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            6,
+        );
+        let fn_ser_str = mk_fn(
+            &mut g, f_ser, proj_rs, Some(ty_ser), "fn:ser_str", "serialize_str",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            6,
+        );
+
+        // 3. Python inherited `__init__` via class-attribute call (`self.null_session_class()`)
+        let f_sess = mk_file(&mut g, proj_py, "src/flask/sessions.py", "python", 2);
+        let ty_base_sess = mk_type(&mut g, f_sess, proj_py, "ty:base_sess", "SecureCookieSession", 2);
+        let ty_null_sess = mk_type(&mut g, f_sess, proj_py, "ty:null_sess", "NullSession", 2);
+        g.add_edge(ty_null_sess, ty_base_sess, RelationshipKind::InheritsFrom, EdgeData::None);
+        let ty_sess_iface = mk_type(&mut g, f_sess, proj_py, "ty:sess_if", "SessionInterface", 2);
+
+        let fn_base_init = mk_fn(
+            &mut g, f_sess, proj_py, Some(ty_base_sess), "fn:base_init", "__init__",
+            FunctionProps { kind: ce_ontology::FunctionKind::Constructor, visibility: Visibility::Public, ..Default::default() },
+            2,
+        );
+        let fn_make_null = mk_fn(
+            &mut g, f_sess, proj_py, Some(ty_sess_iface), "fn:make_null", "make_null_session",
+            FunctionProps { visibility: Visibility::Public, ..Default::default() },
+            2,
+        );
+
+        let mut scratch = AnalysisScratch::default();
+        for (fidx, recv) in [
+            (fn_expect_imm, "Collection"),
+            (fn_jvm_imm, "Collection"),
+            (fn_nonjvm_imm, "Collection"),
+            (fn_join_1, "Collection"),
+            (fn_join_2, "Collection"),
+            (fn_ensure_nl, "CodeBlock"),
+        ] {
+            scratch.fn_hints.insert(
+                fidx,
+                crate::graph::scratch::FunctionScratchHints {
+                    receiver_type: Some(recv.into()),
+                    is_extension: true,
+                    ..Default::default()
+                },
+            );
+        }
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_kt_caller,
+            var_name: "kdoc".into(),
+            type_name: "CodeBlock".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: fn_with_indent,
+            var_name: "this".into(),
+            type_name: "CodeBlock.Builder".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: ty_compound,
+            var_name: "$vfield:Map:ser".into(),
+            type_name: "Serializer".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: ty_sess_iface,
+            var_name: "null_session_class".into(),
+            type_name: "NullSession".into(),
+        });
+
+        // Refs to resolve:
+        scratch.unresolved_refs.extend([
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "toImmutableList".into(),
+                receiver: Some("items".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(1),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "joinToCode".into(),
+                receiver: Some("blocks".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(2),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "build".into(),
+                receiver: Some("$dsl:kdoc.ensureEndsWithNewLine()?.toBuilder()".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(3),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "copy".into(),
+                receiver: Some("(arg as TypeName)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(4),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_with_indent,
+                target_name: "unindent".into(),
+                receiver: Some("indent().also(builderAction)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(5),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_tup_elem,
+                target_name: "serialize_element".into(),
+                receiver: Some("$ufcs:ser::SerializeSeq".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(10),
+                col: None,
+                runtime_family: 6,
+            },
+            ScratchUnresolvedRef {
+                source: fn_tup_elem,
+                target_name: "serialize_str".into(),
+                receiver: Some("$vfield:Compound:Map:ser".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(11),
+                col: None,
+                runtime_family: 6,
+            },
+            ScratchUnresolvedRef {
+                source: fn_make_null,
+                target_name: "null_session_class".into(),
+                receiver: Some("self".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(20),
+                col: None,
+                runtime_family: 2,
+            },
+        ]);
+
+        run_pass(&mut g, &mut scratch);
+
+        let calls_of = |src: NodeIdx| -> Vec<NodeIdx> {
+            g.out_edges(src)
+                .filter(|e| e.kind == RelationshipKind::Calls)
+                .map(|e| e.to)
+                .collect()
+        };
+        assert!(calls_of(fn_kt_caller).contains(&fn_jvm_imm), "KMP same-dir actual must beat nonJvm actual");
+        assert!(!calls_of(fn_kt_caller).contains(&fn_expect_imm), "must not resolve to expect decl");
+        assert!(
+            calls_of(fn_kt_caller).contains(&fn_join_1) || calls_of(fn_kt_caller).contains(&fn_join_2),
+            "same-file extension overloads must resolve while ignoring test-class method"
+        );
+        assert!(calls_of(fn_kt_caller).contains(&fn_cb_build), "chained extension method + safe-call must resolve");
+        assert!(calls_of(fn_kt_caller).contains(&fn_tn_copy), "Kotlin inline (arg as TypeName) cast must resolve");
+        assert!(calls_of(fn_with_indent).contains(&fn_unindent), "extension fn implicit-this indent().also().unindent() must resolve");
+        assert!(calls_of(fn_tup_elem).contains(&fn_seq_elem), "Rust $ufcs: self-forwarding must resolve to sibling trait impl");
+        assert!(calls_of(fn_tup_elem).contains(&fn_ser_str), "Rust $vfield: struct-variant field must resolve");
+        assert!(calls_of(fn_make_null).contains(&fn_base_init), "Python class-attr call must inherit base __init__");
+    }
+
+    #[test]
+    fn sound_crtp_kotlin_scope_isolation_and_dsl_signature_disambiguation() {
+        let mut g = WorkGraph::new();
+        let (proj, _) = g.add_node_or_get(GraphNode::new(
+            "proj:app",
+            "app",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let mk_file = |g: &mut WorkGraph, path: &str, lang: &str, fam: u8| -> NodeIdx {
+            let (f, _) = g.add_node_or_get(
+                GraphNode::new(
+                    format!("file:{path}"),
+                    path,
+                    NodeData::File(FileProps {
+                        language: Some(lang.into()),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(f, None, Some(proj), fam);
+            f
+        };
+        let mk_type = |g: &mut WorkGraph, file: NodeIdx, id: &str, name: &str, fam: u8| -> NodeIdx {
+            let (t, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Type(TypeProps {
+                    visibility: Visibility::Public,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(t, Some(file), Some(proj), fam);
+            t
+        };
+        let mk_fn = |g: &mut WorkGraph,
+                     file: NodeIdx,
+                     owner_ty: Option<NodeIdx>,
+                     id: &str,
+                     name: &str,
+                     ret: Option<&str>,
+                     fam: u8|
+         -> NodeIdx {
+            let (f, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Function(FunctionProps {
+                    visibility: Visibility::Public,
+                    return_type: ret.map(str::to_owned),
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(f, Some(file), Some(proj), fam);
+            if let Some(ty) = owner_ty {
+                g.add_edge(ty, f, RelationshipKind::HasMethod, EdgeData::None);
+            }
+            f
+        };
+        let add_param = |g: &mut WorkGraph, fn_idx: NodeIdx, pos: u16, pname: &str, dt: &str| {
+            let (p, _) = g.add_node_or_get(GraphNode::new(
+                format!("pm:{}:{pos}:{pname}", g.node(fn_idx).id),
+                pname,
+                NodeData::Parameter(ce_ontology::ParameterProps {
+                    position: pos,
+                    data_type: Some(dt.into()),
+                    ..Default::default()
+                }),
+            ));
+            g.add_edge(fn_idx, p, RelationshipKind::HasParameter, EdgeData::None);
+        };
+
+        // 1. Java: external return type (`HttpResponse`) must NOT trigger CRTP self-return,
+        //    and Java `Function.apply()` must NOT act like Kotlin `T.apply`.
+        let f_java = mk_file(&mut g, "src/Client.java", "java", 5);
+        let ty_base_b = mk_type(&mut g, f_java, "ty:BaseBuilder", "BaseBuilder", 5);
+        let ty_sub_b = mk_type(&mut g, f_java, "ty:SubBuilder", "SubBuilder", 5);
+        g.add_edge(ty_sub_b, ty_base_b, RelationshipKind::InheritsFrom, EdgeData::None);
+        let _fn_base_tag = mk_fn(&mut g, f_java, Some(ty_base_b), "fn:Base.tag", "tag", Some("T"), 5);
+        let fn_sub_build = mk_fn(&mut g, f_java, Some(ty_sub_b), "fn:Sub.build", "build", None, 5);
+
+        let ty_client = mk_type(&mut g, f_java, "ty:Client", "Client", 5);
+        let _fn_send = mk_fn(&mut g, f_java, Some(ty_client), "fn:Client.send", "send", Some("ExternalHttpResponse"), 5);
+        let fn_client_close = mk_fn(&mut g, f_java, Some(ty_client), "fn:Client.close", "close", None, 5);
+        let ty_mapper = mk_type(&mut g, f_java, "ty:Mapper", "Mapper", 5);
+        let fn_mapper_reset = mk_fn(&mut g, f_java, Some(ty_mapper), "fn:Mapper.reset", "reset", None, 5);
+        let ty_other = mk_type(&mut g, f_java, "ty:Other", "Other", 5);
+        let _fn_other_reset = mk_fn(&mut g, f_java, Some(ty_other), "fn:Other.reset", "reset", None, 5);
+        let fn_java_caller = mk_fn(&mut g, f_java, None, "fn:jcaller", "run", None, 5);
+
+        // 2. Kotlin: `$dsl@0:` signature-guided disambiguation.
+        let f_kt = mk_file(&mut g, "src/Spec.kt", "kotlin", 5);
+        let ty_writer = mk_type(&mut g, f_kt, "ty:CodeWriter", "CodeWriter", 5);
+        let ty_spec = mk_type(&mut g, f_kt, "ty:FunSpec", "FunSpec", 5);
+        let fn_writer_emit = mk_fn(&mut g, f_kt, Some(ty_writer), "fn:CW.emit", "emit", None, 5);
+        add_param(&mut g, fn_writer_emit, 0, "code", "String");
+        let fn_writer_reg = mk_fn(&mut g, f_kt, Some(ty_writer), "fn:CW.register", "register", None, 5);
+        add_param(&mut g, fn_writer_reg, 0, "other", "CodeWriter");
+        let fn_spec_emit = mk_fn(&mut g, f_kt, Some(ty_spec), "fn:FS.emit", "emit", None, 5);
+        add_param(&mut g, fn_spec_emit, 0, "codeWriter", "CodeWriter");
+        let fn_spec_reg = mk_fn(&mut g, f_kt, Some(ty_spec), "fn:FS.register", "register", None, 5);
+        add_param(&mut g, fn_spec_reg, 0, "codeWriter", "CodeWriter");
+        let fn_build_str = mk_fn(&mut g, f_kt, None, "fn:buildCodeString", "buildCodeString", None, 5);
+        let fn_spec_tostr = mk_fn(&mut g, f_kt, Some(ty_spec), "fn:FS.toString", "toString", None, 5);
+
+        let mut scratch = AnalysisScratch::default();
+        scratch.var_bindings.extend([
+            crate::graph::scratch::VarBinding {
+                scope: ty_base_b,
+                var_name: "$tdecl:T".into(),
+                type_name: "T".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_java_caller,
+                var_name: "b".into(),
+                type_name: "SubBuilder".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_java_caller,
+                var_name: "c".into(),
+                type_name: "Client".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_java_caller,
+                var_name: "m".into(),
+                type_name: "Mapper".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_build_str,
+                var_name: "$dslparam".into(),
+                type_name: "CodeWriter".into(),
+            },
+        ]);
+        scratch.unresolved_refs.extend([
+            // Valid CRTP: `b.tag().build()` -> `SubBuilder.build`
+            ScratchUnresolvedRef {
+                source: fn_java_caller,
+                target_name: "build".into(),
+                receiver: Some("b.tag()".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(1),
+                col: None,
+                runtime_family: 5,
+            },
+            // External return type: `c.send().close()` must NOT resolve to `Client.close`
+            ScratchUnresolvedRef {
+                source: fn_java_caller,
+                target_name: "close".into(),
+                receiver: Some("c.send()".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(2),
+                col: None,
+                runtime_family: 5,
+            },
+            // Java `m.apply(x).reset()` must NOT treat `.apply()` as Kotlin scope function
+            ScratchUnresolvedRef {
+                source: fn_java_caller,
+                target_name: "reset".into(),
+                receiver: Some("m.apply(x)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(3),
+                col: None,
+                runtime_family: 5,
+            },
+            // Kotlin `$dsl@0:`: `emit(this)` -> `FunSpec.emit(CodeWriter)` (not `CodeWriter.emit(String)`)
+            ScratchUnresolvedRef {
+                source: fn_spec_tostr,
+                target_name: "emit".into(),
+                receiver: Some("$dsl@0:$dslfn:buildCodeString".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(10),
+                col: None,
+                runtime_family: 5,
+            },
+            // Kotlin `$dsl@0:`: `register(this)` -> `CodeWriter.register(CodeWriter)` (DSL receiver itself accepts `CodeWriter`)
+            ScratchUnresolvedRef {
+                source: fn_spec_tostr,
+                target_name: "register".into(),
+                receiver: Some("$dsl@0:$dslfn:buildCodeString".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(11),
+                col: None,
+                runtime_family: 5,
+            },
+        ]);
+
+        run_pass(&mut g, &mut scratch);
+
+        let calls_of = |src: NodeIdx| -> Vec<NodeIdx> {
+            g.out_edges(src)
+                .filter(|e| e.kind == RelationshipKind::Calls)
+                .map(|e| e.to)
+                .collect()
+        };
+        assert!(calls_of(fn_java_caller).contains(&fn_sub_build), "declared CRTP <T> must resolve to SubBuilder.build");
+        assert!(!calls_of(fn_java_caller).contains(&fn_client_close), "external return type must NOT trigger CRTP self-return");
+        assert!(!calls_of(fn_java_caller).contains(&fn_mapper_reset), "Java .apply() must NOT be treated as Kotlin scope function");
+        assert!(
+            calls_of(fn_spec_tostr).contains(&fn_spec_emit) && !calls_of(fn_spec_tostr).contains(&fn_writer_emit),
+            "Kotlin $dsl@0: emit(this) must pick FunSpec.emit(CodeWriter) over CodeWriter.emit(String)"
+        );
+        assert!(
+            calls_of(fn_spec_tostr).contains(&fn_writer_reg) && !calls_of(fn_spec_tostr).contains(&fn_spec_reg),
+            "Kotlin $dsl@0: register(this) must stay on CodeWriter.register(CodeWriter) when DSL receiver accepts CodeWriter"
+        );
+    }
+
+    #[test]
+    fn external_receiver_context_scoping_blocks_stdlib_shadowing() {
+        let mut g = WorkGraph::new();
+        let (proj_java, _) = g.add_node_or_get(GraphNode::new(
+            "proj:java",
+            "app-java",
+            NodeData::Project(ce_ontology::ProjectProps {
+                ecosystem: "maven".into(),
+                ..Default::default()
+            }),
+        ));
+        let (proj_cs, _) = g.add_node_or_get(GraphNode::new(
+            "proj:cs",
+            "app-cs",
+            NodeData::Project(ce_ontology::ProjectProps {
+                ecosystem: "dotnet".into(),
+                ..Default::default()
+            }),
+        ));
+        let (proj_rs, _) = g.add_node_or_get(GraphNode::new(
+            "proj:rs",
+            "app-rs",
+            NodeData::Project(ce_ontology::ProjectProps {
+                ecosystem: "cargo".into(),
+                ..Default::default()
+            }),
+        ));
+        let (pkg_serde, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:serde",
+            "serde",
+            NodeData::Package(ce_ontology::PackageProps {
+                ecosystem: "cargo".into(),
+                ..Default::default()
+            }),
+        ));
+        let (pkg_zmij, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:zmij",
+            "zmij",
+            NodeData::Package(ce_ontology::PackageProps {
+                ecosystem: "cargo".into(),
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(proj_rs, pkg_serde, RelationshipKind::DependsOn, EdgeData::None);
+        g.add_edge(proj_rs, pkg_zmij, RelationshipKind::DependsOn, EdgeData::None);
+
+        let mk_file = |g: &mut WorkGraph, proj: NodeIdx, path: &str, lang: &str, ns: Option<&str>, is_test: bool, fam: u8| {
+            let (f, _) = g.add_node_or_get(
+                GraphNode::new(
+                    format!("file:{path}"),
+                    path,
+                    NodeData::File(ce_ontology::FileProps {
+                        language: Some(lang.into()),
+                        namespace: ns.map(str::to_owned),
+                        is_test,
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(f, None, Some(proj), fam);
+            f
+        };
+        let mk_type = |g: &mut WorkGraph, proj: NodeIdx, file: NodeIdx, id: &str, name: &str, ns: Option<&str>, is_test: bool, fam: u8| {
+            let (t, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Type(ce_ontology::TypeProps {
+                    kind: ce_ontology::TypeKind::Class,
+                    namespace: ns.map(str::to_owned),
+                    is_test,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(t, Some(file), Some(proj), fam);
+            t
+        };
+        let mk_fn = |g: &mut WorkGraph, proj: NodeIdx, file: NodeIdx, owner: Option<NodeIdx>, id: &str, name: &str, ret: Option<&str>, is_test: bool, fam: u8| {
+            let (f, _) = g.add_node_or_get(GraphNode::new(
+                id,
+                name,
+                NodeData::Function(ce_ontology::FunctionProps {
+                    return_type: ret.map(str::to_owned),
+                    is_test,
+                    ..Default::default()
+                }),
+            ));
+            g.set_owner(f, Some(file), Some(proj), fam);
+            if let Some(ty) = owner {
+                g.add_edge(ty, f, RelationshipKind::HasMethod, EdgeData::None);
+            }
+            f
+        };
+
+        // 1. Java: external cast `((ParameterizedType) x).getActualTypeArguments()` and
+        //    production `Map.Entry.getKey()` shadowed by a test-only `Entry` class.
+        let f_java_prod = mk_file(&mut g, proj_java, "src/Types.java", "java", Some("com.acme"), false, 5);
+        let f_java_test = mk_file(&mut g, proj_java, "test/TypesTest.java", "java", Some("com.acme"), true, 5);
+        let ty_pt_impl = mk_type(&mut g, proj_java, f_java_prod, "ty:PTImpl", "ParameterizedTypeImpl", Some("com.acme"), false, 5);
+        let fn_pt_args = mk_fn(&mut g, proj_java, f_java_prod, Some(ty_pt_impl), "fn:PTImpl.getActualTypeArguments", "getActualTypeArguments", None, false, 5);
+        let ty_node = mk_type(&mut g, proj_java, f_java_prod, "ty:Node", "Node", Some("com.acme"), false, 5);
+        let fn_node_key = mk_fn(&mut g, proj_java, f_java_prod, Some(ty_node), "fn:Node.getKey", "getKey", None, false, 5);
+        let _ty_test_entry = mk_type(&mut g, proj_java, f_java_test, "ty:TestEntry", "Entry", Some("com.acme"), true, 5);
+        let fn_java_prod = mk_fn(&mut g, proj_java, f_java_prod, None, "fn:Types.inspect", "inspect", None, false, 5);
+
+        // 2. C# / Kotlin: external receiver `List<Item>` must NOT hijack workspace extension `IRuleBuilder.Where`,
+        //    static external `Enumerable.Empty()` and imported `Objects.deepEquals()` must NOT hijack extensions,
+        //    while PascalCase property chain `member?.Name.SplitPascalCase()` and `TypeMirror.asTypeName()` MUST resolve.
+        let f_cs = mk_file(&mut g, proj_cs, "src/Validator.cs", "csharp", Some("Acme.Val"), false, 4);
+        let ty_rb = mk_type(&mut g, proj_cs, f_cs, "ty:IRuleBuilder", "IRuleBuilder", Some("Acme.Val"), false, 4);
+        let ty_ext_cls = mk_type(&mut g, proj_cs, f_cs, "ty:ExtCls", "ExtCls", Some("Acme.Val"), false, 4);
+        let fn_ext_where = mk_fn(&mut g, proj_cs, f_cs, Some(ty_ext_cls), "fn:Ext.Where", "Where", None, false, 4);
+        let fn_ext_empty = mk_fn(&mut g, proj_cs, f_cs, Some(ty_ext_cls), "fn:Ext.Empty", "Empty", None, false, 4);
+        let fn_ext_split = mk_fn(&mut g, proj_cs, f_cs, Some(ty_ext_cls), "fn:Ext.SplitPascalCase", "SplitPascalCase", None, false, 4);
+        let fn_cs_caller = mk_fn(&mut g, proj_cs, f_cs, Some(ty_rb), "fn:CS.check", "check", None, false, 4);
+
+        let f_kt = mk_file(&mut g, proj_java, "src/Spec.kt", "kotlin", Some("com.acme"), false, 5);
+        let ty_tname = mk_type(&mut g, proj_java, f_kt, "ty:TypeName", "TypeName", Some("com.acme"), false, 5);
+        let fn_kt_deep = mk_fn(&mut g, proj_java, f_kt, None, "fn:KT.deepEquals", "deepEquals", None, false, 5);
+        let fn_kt_astype = mk_fn(&mut g, proj_java, f_kt, None, "fn:KT.asTypeName", "asTypeName", Some("TypeName"), false, 5);
+        let fn_kt_caller = mk_fn(&mut g, proj_java, f_kt, Some(ty_tname), "fn:KT.run", "run", None, false, 5);
+
+        // 3. Rust: external crate chain `zmij::Buffer::new().to_owned()` and `de::Error::custom()` must NOT shadow,
+        //    while `crate::Deserializer::from_str(&s).deserialize_bool(v)` and `$ufcs:ser::SerializeSeq` MUST resolve.
+        let f_rs_de = mk_file(&mut g, proj_rs, "src/de.rs", "rust", None, false, 6);
+        let f_rs_err = mk_file(&mut g, proj_rs, "src/error.rs", "rust", None, false, 6);
+        let f_rs_raw = mk_file(&mut g, proj_rs, "src/raw.rs", "rust", None, false, 6);
+        let ty_rs_de = mk_type(&mut g, proj_rs, f_rs_de, "ty:Deserializer", "Deserializer", None, false, 6);
+        let _fn_rs_from_str = mk_fn(&mut g, proj_rs, f_rs_de, Some(ty_rs_de), "fn:De.from_str", "from_str", Some("Self"), false, 6);
+        let fn_rs_de_bool = mk_fn(&mut g, proj_rs, f_rs_de, Some(ty_rs_de), "fn:De.deserialize_bool", "deserialize_bool", None, false, 6);
+        let ty_rs_err = mk_type(&mut g, proj_rs, f_rs_err, "ty:Error", "Error", None, false, 6);
+        let fn_rs_custom = mk_fn(&mut g, proj_rs, f_rs_err, Some(ty_rs_err), "fn:Error.custom", "custom", None, false, 6);
+        let ty_rs_raw = mk_type(&mut g, proj_rs, f_rs_raw, "ty:RawVal", "RawVal", None, false, 6);
+        let fn_rs_to_owned = mk_fn(&mut g, proj_rs, f_rs_raw, Some(ty_rs_raw), "fn:RawVal.to_owned", "to_owned", None, false, 6);
+        let fn_rs_ser_elem = mk_fn(&mut g, proj_rs, f_rs_raw, Some(ty_rs_raw), "fn:RawVal.serialize_element", "serialize_element", None, false, 6);
+        let fn_rs_caller = mk_fn(&mut g, proj_rs, f_rs_raw, Some(ty_rs_raw), "fn:RawVal.work", "work", None, false, 6);
+
+        let mut scratch = AnalysisScratch::default();
+        scratch.type_hints.insert(
+            ty_node,
+            crate::graph::scratch::TypeScratchHints {
+                base_types: vec!["Map.Entry".into()],
+                ..Default::default()
+            },
+        );
+        scratch.fn_hints.insert(
+            fn_ext_where,
+            crate::graph::scratch::FunctionScratchHints {
+                is_extension: true,
+                receiver_type: Some("IRuleBuilder".into()),
+                ..Default::default()
+            },
+        );
+        scratch.fn_hints.insert(
+            fn_ext_empty,
+            crate::graph::scratch::FunctionScratchHints {
+                is_extension: true,
+                receiver_type: Some("IRuleBuilder".into()),
+                ..Default::default()
+            },
+        );
+        scratch.fn_hints.insert(
+            fn_ext_split,
+            crate::graph::scratch::FunctionScratchHints {
+                is_extension: true,
+                receiver_type: Some("string".into()),
+                ..Default::default()
+            },
+        );
+        scratch.fn_hints.insert(
+            fn_kt_deep,
+            crate::graph::scratch::FunctionScratchHints {
+                is_extension: true,
+                receiver_type: Some("List".into()),
+                ..Default::default()
+            },
+        );
+        scratch.fn_hints.insert(
+            fn_kt_astype,
+            crate::graph::scratch::FunctionScratchHints {
+                is_extension: true,
+                receiver_type: Some("TypeMirror".into()),
+                ..Default::default()
+            },
+        );
+        scratch.file_imported_symbols.insert(
+            f_kt,
+            vec![
+                ("Objects".into(), "Objects".into(), "java.util".into()),
+                ("TypeMirror".into(), "TypeMirror".into(), "javax.lang.model.type".into()),
+            ],
+        );
+        scratch.file_imported_symbols.insert(
+            f_rs_raw,
+            vec![
+                ("de".into(), "de".into(), "serde::de".into()),
+                ("ser".into(), "ser".into(), "serde::ser".into()),
+            ],
+        );
+        scratch.var_bindings.extend([
+            crate::graph::scratch::VarBinding {
+                scope: fn_java_prod,
+                var_name: "entry".into(),
+                type_name: "Map.Entry".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_cs_caller,
+                var_name: "items".into(),
+                type_name: "List<Item>".into(),
+            },
+            crate::graph::scratch::VarBinding {
+                scope: fn_kt_caller,
+                var_name: "tm".into(),
+                type_name: "TypeMirror".into(),
+            },
+        ]);
+        scratch.unresolved_refs.extend([
+            // Java negative: external cast & test-only interface shadow
+            ScratchUnresolvedRef {
+                source: fn_java_prod,
+                target_name: "getActualTypeArguments".into(),
+                receiver: Some("((ParameterizedType) raw)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(1),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_java_prod,
+                target_name: "getKey".into(),
+                receiver: Some("entry".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(2),
+                col: None,
+                runtime_family: 5,
+            },
+            // C# negative & positive
+            ScratchUnresolvedRef {
+                source: fn_cs_caller,
+                target_name: "Where".into(),
+                receiver: Some("items".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(3),
+                col: None,
+                runtime_family: 4,
+            },
+            ScratchUnresolvedRef {
+                source: fn_cs_caller,
+                target_name: "Empty".into(),
+                receiver: Some("Enumerable".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(4),
+                col: None,
+                runtime_family: 4,
+            },
+            ScratchUnresolvedRef {
+                source: fn_cs_caller,
+                target_name: "SplitPascalCase".into(),
+                receiver: Some("member?.Name".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(5),
+                col: None,
+                runtime_family: 4,
+            },
+            // Kotlin negative & positive
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "deepEquals".into(),
+                receiver: Some("Objects".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(6),
+                col: None,
+                runtime_family: 5,
+            },
+            ScratchUnresolvedRef {
+                source: fn_kt_caller,
+                target_name: "asTypeName".into(),
+                receiver: Some("tm".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(7),
+                col: None,
+                runtime_family: 5,
+            },
+            // Rust negative & positive
+            ScratchUnresolvedRef {
+                source: fn_rs_caller,
+                target_name: "to_owned".into(),
+                receiver: Some("zmij::Buffer::new().format_finite(f)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(8),
+                col: None,
+                runtime_family: 6,
+            },
+            ScratchUnresolvedRef {
+                source: fn_rs_caller,
+                target_name: "custom".into(),
+                receiver: Some("de::Error".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(9),
+                col: None,
+                runtime_family: 6,
+            },
+            ScratchUnresolvedRef {
+                source: fn_rs_caller,
+                target_name: "deserialize_bool".into(),
+                receiver: Some("crate::Deserializer::from_str(&s)".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(10),
+                col: None,
+                runtime_family: 6,
+            },
+            ScratchUnresolvedRef {
+                source: fn_rs_caller,
+                target_name: "serialize_element".into(),
+                receiver: Some("$ufcs:ser::SerializeSeq".into()),
+                kind: RelationshipKind::Calls,
+                line: Some(11),
+                col: None,
+                runtime_family: 6,
+            },
+        ]);
+
+        run_pass(&mut g, &mut scratch);
+
+        let calls_of = |src: NodeIdx| -> Vec<NodeIdx> {
+            g.out_edges(src)
+                .filter(|e| e.kind == RelationshipKind::Calls)
+                .map(|e| e.to)
+                .collect()
+        };
+        assert!(!calls_of(fn_java_prod).contains(&fn_pt_args), "external cast must NOT fall through to unique project method");
+        assert!(!calls_of(fn_java_prod).contains(&fn_node_key), "production Map.Entry must NOT dispatch via test-only Entry class");
+        assert!(!calls_of(fn_cs_caller).contains(&fn_ext_where), "external List<Item> must NOT match workspace-typed IRuleBuilder.Where extension");
+        assert!(!calls_of(fn_cs_caller).contains(&fn_ext_empty), "static external Enumerable.Empty must NOT match IRuleBuilder.Empty extension");
+        assert!(calls_of(fn_cs_caller).contains(&fn_ext_split), "PascalCase property chain member?.Name must still resolve string.SplitPascalCase");
+        assert!(!calls_of(fn_kt_caller).contains(&fn_kt_deep), "imported java.util.Objects.deepEquals must NOT match List.deepEquals extension");
+        assert!(calls_of(fn_kt_caller).contains(&fn_kt_astype), "external instance tm: TypeMirror must still match TypeMirror.asTypeName extension");
+        assert!(!calls_of(fn_rs_caller).contains(&fn_rs_to_owned), "external crate chain zmij::Buffer::new() must NOT fall through to unique RawVal::to_owned");
+        assert!(!calls_of(fn_rs_caller).contains(&fn_rs_custom), "external imported de::Error::custom must NOT strip prefix and match local Error::custom");
+        assert!(calls_of(fn_rs_caller).contains(&fn_rs_de_bool), "crate::Deserializer::from_str(&s).deserialize_bool must chain via Self return type");
+        assert!(calls_of(fn_rs_caller).contains(&fn_rs_ser_elem), "Rust $ufcs:ser::SerializeSeq forwarding self must still dispatch onto local owner type");
     }
 }

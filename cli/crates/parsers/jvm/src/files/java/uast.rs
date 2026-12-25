@@ -966,6 +966,11 @@ fn collect_body_members(
         if c.is_named() && !is_comment(c, k) {
             if c.kind_id() == k.enum_body_declarations {
                 collect_body_members(arena, c, source, out);
+            } else if c.kind_id() == k.enum_constant {
+                out.push(convert_node(arena, c, source));
+                if let Some(cb) = first_child_of_kind_id(c, k.class_body) {
+                    collect_body_members(arena, cb, source, out);
+                }
             } else {
                 out.push(convert_node(arena, c, source));
             }
@@ -1352,5 +1357,29 @@ mod tests {
             !broken_arena.syntax_errors.is_empty(),
             "expected syntax errors on malformed Java"
         );
+    }
+
+    #[test]
+    fn enum_constant_body_methods_are_collected() {
+        let src = concat!(
+            "enum Policy {\n",
+            "    UPPER {\n",
+            "        @Override String apply(String s) { return helper(s); }\n",
+            "    };\n",
+            "    static String helper(String s) { return s; }\n",
+            "    abstract String apply(String s);\n",
+            "}\n",
+        );
+        let (arena, _) = parse_java_to_uast(src).expect("parse Java enum with constant body");
+        assert!(arena.syntax_errors.is_empty());
+        let apply_count = arena
+            .nodes
+            .iter()
+            .filter(|n| matches!(
+                n.payload,
+                NodePayload::FunctionDeclaration { name, .. } if name.as_trimmed(src) == "apply"
+            ))
+            .count();
+        assert_eq!(apply_count, 2, "must collect both enum-constant body apply() and abstract apply()");
     }
 }

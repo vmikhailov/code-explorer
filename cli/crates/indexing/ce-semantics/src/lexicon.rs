@@ -1514,15 +1514,81 @@ pub fn is_build_script_file(path: &str) -> bool {
     BUILD_SCRIPT_FILES.contains(fname.as_str())
 }
 
-static TRANSPARENT_TYPE_WRAPPERS: LazyLock<FxHashSet<&'static str>> =
-    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "transparent_type_wrappers"));
+struct TypeResolverLexicon {
+    transparent_type_wrappers: FxHashSet<&'static str>,
+    generic_collection_containers: FxHashSet<&'static str>,
+    generic_map_containers: FxHashSet<&'static str>,
+    non_callable_generic_bound_markers: FxHashSet<&'static str>,
+    self_returning_scope_methods: FxHashSet<(&'static str, &'static str)>,
+}
+
+impl TypeResolverLexicon {
+    fn load(s: &Sections) -> Self {
+        let self_returning_scope_methods = words_set(s, "self_returning_scope_methods")
+            .into_iter()
+            .filter_map(|tok| tok.split_once(':'))
+            .collect();
+        Self {
+            transparent_type_wrappers: words_set(s, "transparent_type_wrappers"),
+            generic_collection_containers: words_set(s, "generic_collection_containers"),
+            generic_map_containers: words_set(s, "generic_map_containers"),
+            non_callable_generic_bound_markers: words_set(s, "non_callable_generic_bound_markers"),
+            self_returning_scope_methods,
+        }
+    }
+}
+
+static TYPE_RESOLVER_LEXICON: LazyLock<TypeResolverLexicon> =
+    LazyLock::new(|| TypeResolverLexicon::load(&SEMANTIC_SECTIONS));
 
 /// Returns `true` when `outer_type` is a transparent generic wrapper (`Task<T>`, `Lazy<T>`,
 /// `Option<T>`, `Arc<T>`, `Promise<T>`) whose inner type should be unwrapped for receiver typing.
 #[inline]
 pub fn is_transparent_type_wrapper(outer_type: &str) -> bool {
     let low = outer_type.trim().to_ascii_lowercase();
-    TRANSPARENT_TYPE_WRAPPERS.contains(low.as_str())
+    TYPE_RESOLVER_LEXICON
+        .transparent_type_wrappers
+        .contains(low.as_str())
+}
+
+/// Returns `true` when `outer_type` is a standard generic collection container (`List<T>`,
+/// `IEnumerable<T>`, `Vec<T>`, `MutableList<T>`, `Array<T>`) whose first type argument is its
+/// element type.
+#[inline]
+pub fn is_generic_collection_container(outer_type: &str) -> bool {
+    let low = outer_type.trim().to_ascii_lowercase();
+    TYPE_RESOLVER_LEXICON
+        .generic_collection_containers
+        .contains(low.as_str())
+}
+
+/// Returns `true` when `outer_type` is a standard generic map/dictionary container (`dict[K, V]`,
+/// `Map<K, V>`, `HashMap<K, V>`, `Dictionary<K, V>`) whose second type argument is its value type.
+#[inline]
+pub fn is_generic_map_container(outer_type: &str) -> bool {
+    let low = outer_type.trim().to_ascii_lowercase();
+    TYPE_RESOLVER_LEXICON
+        .generic_map_containers
+        .contains(low.as_str())
+}
+
+/// Returns `true` when `bound` is a non-callable marker trait or generic constraint (`Sized`,
+/// `Send`, `Sync`, `Clone`, `class`, `struct`, `Object`, etc.) that should be skipped in favor
+/// of behavioral trait/interface bounds.
+#[inline]
+pub fn is_non_callable_generic_bound_marker(bound: &str) -> bool {
+    TYPE_RESOLVER_LEXICON
+        .non_callable_generic_bound_markers
+        .contains(bound.trim())
+}
+
+/// Returns `true` when `(language, method)` is a standard library scope/tap method that always
+/// returns its receiver unchanged (e.g., Kotlin `apply` / `also`, Ruby `tap`).
+#[inline]
+pub fn is_self_returning_scope_method(language: &str, method: &str) -> bool {
+    TYPE_RESOLVER_LEXICON
+        .self_returning_scope_methods
+        .contains(&(language, method))
 }
 
 static NON_DATASTORE_RECEIVER_TYPES: LazyLock<FxHashSet<&'static str>> =

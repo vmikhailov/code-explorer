@@ -9,6 +9,7 @@ define_node_kinds! {
         additive_expression => "additive_expression",
         annotated_lambda => "annotated_lambda",
         annotation => "annotation",
+        as_expression => "as_expression",
         bin_literal => "bin_literal",
         boolean_literal => "boolean_literal",
         call_expression => "call_expression",
