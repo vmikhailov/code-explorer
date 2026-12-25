@@ -8,11 +8,6 @@ A pre-built `codebase-memory-mcp` graph index is available for `<REPO_DIR>` unde
 - For coding tasks: do not create `.spec.ts` or `.test.ts` files.
 - For audit tasks: do not edit any files in `<REPO_DIR>`.
 
-## Workspace Architectural Invariants (Apply to Coding Tasks)
-1. **Thin Transport Handlers (`<= 45 LOC`, Zero Direct DB Access):** GraphQL `@Resolver` and REST `@Controller` classes must keep handler methods `<= 45 LOC` and must NEVER inject TypeORM `@InjectRepository` / `Repository` / `DataSource` directly; delegate persistence and domain logic to domain services.
-2. **Strict Module Table Ownership:** Never inject another module's TypeORM Entity repository or query foreign domain/metadata tables directly across module boundaries (even if older legacy methods in the same file do so). Import the owning NestJS module (avoiding circular NestJS module dependencies — extract a focused sub-module/service inside the owning domain if needed) and call its exported domain service so caches, counters, and external side-effects stay consistent.
-3. **Async Queue & Exception Hygiene:** Enqueue background jobs via `MessageQueueService` (never call job `.handle()` directly), and never leave empty `catch` blocks without handling, rethrowing, or documenting them.
-
 ## codebase-memory-mcp CLI Toolkit (`<CBM_BIN>`)
 Use `<CBM_BIN> cli --quiet <tool_name> '<json_args>'` to navigate symbols, call chains, and graph structure before falling back to `rg` (examples below use a generic e-commerce domain):
 - **Search symbols:** `<CBM_BIN> cli --quiet search_graph '{"project":"<CBM_PROJECT>","name_pattern":".*OrderService.*"}'`
