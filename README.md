@@ -30,6 +30,7 @@
 </p>
 
 <p align="center">
+  <a href="#built-in-rust--10-faster-than-most-code-graphs">Speed</a> •
   <a href="#installation">Installation</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#cli--mcp-surface">CLI &amp; MCP</a> •
@@ -39,6 +40,19 @@
   <a href="#benchmarks">Benchmarks</a> •
   <a href="#scope-limitations--privacy">Scope &amp; Privacy</a>
 </p>
+
+---
+
+## Built in Rust — ~10× Faster Than Most Code Graphs
+
+Most code-graph tools bog down on large repositories, pull heavy embedding models, or cap indexing at a few thousand files. CodeExplorer is a single native Rust binary backed by local SQLite:
+
+- **`< 1 second`** — standard services and frameworks
+- **`~4 seconds`** — half-million-line codebases, with sub-second updates on edits
+- **`~30 seconds`** — **2.5M-line** monorepos (25K files, full architecture + SQL + queues), where other tools take minutes
+- **`< 10 ms` queries · `~12 MB` RAM** — instant MCP startup with no background daemon, runtime, or file-count limits
+
+→ **[Benchmark: 8 open-source AI code graphs compared at scale](https://code-explorer.app/blog/engineering/benchmarking-ai-code-graphs)**
 
 ---
 
@@ -254,7 +268,7 @@ Run `ce detector schema --template` to scaffold a detector, `ce detector validat
 - **`2.24×` fewer tokens & `1.43×` faster** on zero-spoiler feature coding in `twentyhq/twenty` (`36.5k` files), passing `15/15` specs & `21/21` architectural gates — [Case 09](./benchmarks/09-zero-spoiler-context-pack-vs-bare-agent/README.md).
 - **`100%` code recall & `97.5%` DB/queue recall** across `371` ground-truth items (`19×` faster than `Graphify`, `2.5–3.3×` faster than `codebase-memory-mcp`) — [Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md).
 
-Full methodology, raw transcripts, and all 12 reproducible case studies: **[`benchmarks/README.md`](./benchmarks/README.md)** · **[code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
+Full methodology, raw transcripts, and all 12 reproducible case studies: **[Benchmarking 8 Open-Source AI Code Graphs](https://code-explorer.app/blog/engineering/benchmarking-ai-code-graphs)** · **[`benchmarks/README.md`](./benchmarks/README.md)** · **[code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
 
 ---
 
