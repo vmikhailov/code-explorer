@@ -1,0 +1,64 @@
+{
+  "task": "t4-immich-polyglot-impact",
+  "repo": "immich-app/immich",
+  "commit": "2153d22",
+  "verified_by": "direct source inspection of server/src/** (excluding *.spec.ts, *.test.ts, migrations/) and machine-learning/immich_ml/main.py",
+  "sql_writers": {
+    "asset": [
+      "server/src/repositories/asset.repository.ts",
+      "server/src/repositories/database.repository.ts",
+      "server/src/repositories/duplicate.repository.ts",
+      "server/src/repositories/stack.repository.ts",
+      "server/src/repositories/trash.repository.ts"
+    ],
+    "asset_file": [
+      "server/src/repositories/asset-file.repository.ts",
+      "server/src/repositories/asset.repository.ts",
+      "server/src/repositories/database.repository.ts"
+    ]
+  },
+  "ml_outbound_http": [
+    {
+      "file": "server/src/repositories/machine-learning.repository.ts",
+      "method": "check",
+      "route": "/ping"
+    },
+    {
+      "file": "server/src/repositories/machine-learning.repository.ts",
+      "method": "predict",
+      "route": "/predict"
+    }
+  ],
+  "async_jobs": {
+    "FileDelete": {
+      "producers": [
+        "server/src/services/asset-file.service.ts",
+        "server/src/services/asset-media.service.ts",
+        "server/src/services/asset.service.ts",
+        "server/src/services/auth.service.ts",
+        "server/src/services/media.service.ts",
+        "server/src/services/user.service.ts"
+      ],
+      "consumers": [
+        {
+          "file": "server/src/services/storage.service.ts",
+          "method": "handleDeleteFiles"
+        }
+      ]
+    },
+    "AssetDelete": {
+      "producers": [
+        "server/src/services/asset.service.ts",
+        "server/src/services/library.service.ts",
+        "server/src/services/metadata.service.ts",
+        "server/src/services/trash.service.ts"
+      ],
+      "consumers": [
+        {
+          "file": "server/src/services/asset.service.ts",
+          "method": "handleAssetDeletion"
+        }
+      ]
+    }
+  }
+}

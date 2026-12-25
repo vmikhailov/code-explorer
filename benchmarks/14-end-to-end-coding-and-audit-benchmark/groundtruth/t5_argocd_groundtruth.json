@@ -1,0 +1,62 @@
+{
+  "task": "t5-argocd-go-blast-radius",
+  "repo": "argoproj/argo-cd",
+  "commit": "58eefc9",
+  "verified_by": "direct Go source inspection of non-test production *.go files (excluding *_test.go, test/, mocks/, vendor/)",
+  "get_settings_callers": [
+    { "file": "applicationset/webhook/webhook.go", "function": "NewWebhookHandler" },
+    { "file": "cmd/argocd/commands/admin/settings.go", "function": "joinValidators" },
+    { "file": "cmd/argocd-dex/commands/argocd_dex.go", "function": "NewRunDexCommand" },
+    { "file": "cmd/argocd-dex/commands/argocd_dex.go", "function": "NewGenDexConfigCommand" },
+    { "file": "server/application/application.go", "function": "ListLinks" },
+    { "file": "server/application/application.go", "function": "ServerSideDiff" },
+    { "file": "server/badge/badge.go", "function": "ServeHTTP" },
+    { "file": "server/extension/extension.go", "function": "Get" },
+    { "file": "server/logout/logout.go", "function": "ServeHTTP" },
+    { "file": "server/server.go", "function": "newArgoCDServiceSet" },
+    { "file": "server/server.go", "function": "Authenticate" },
+    { "file": "server/session/session.go", "function": "create" },
+    { "file": "server/settings/settings.go", "function": "Get" },
+    { "file": "util/session/sessionmanager.go", "function": "NewSessionManager" },
+    { "file": "util/session/sessionmanager.go", "function": "signClaims" },
+    { "file": "util/session/sessionmanager.go", "function": "Parse" },
+    { "file": "util/session/sessionmanager.go", "function": "VerifyToken" },
+    { "file": "util/session/sessionmanager.go", "function": "provider" },
+    { "file": "util/settings/settings.go", "function": "initialize" },
+    { "file": "util/settings/settings.go", "function": "InitializeSettings" }
+  ],
+  "get_repository_callers": [
+    { "file": "controller/hydrator/hydrator.go", "function": "getRevisionMetadata" },
+    { "file": "controller/state.go", "function": "GetRepoObjs" },
+    { "file": "controller/state.go", "function": "evaluateRevisionChanges" },
+    { "file": "server/application/application.go", "function": "GetManifests" },
+    { "file": "server/application/application.go", "function": "GetManifestsWithFiles" },
+    { "file": "server/application/application.go", "function": "Get" },
+    { "file": "server/application/application.go", "function": "RevisionMetadata" },
+    { "file": "server/application/application.go", "function": "RevisionChartDetails" },
+    { "file": "server/application/application.go", "function": "GetOCIMetadata" },
+    { "file": "server/application/application.go", "function": "resolveRevision" },
+    { "file": "server/repository/repository.go", "function": "getRepo" },
+    { "file": "server/repository/repository.go", "function": "getConnectionState" },
+    { "file": "server/repository/repository.go", "function": "CreateRepository" },
+    { "file": "util/argo/argo.go", "function": "validateRepo" },
+    { "file": "util/argo/argo.go", "function": "verifyGenerateManifests" },
+    { "file": "util/notification/argocd/service.go", "function": "GetCommitMetadata" },
+    { "file": "util/notification/argocd/service.go", "function": "GetAppDetails" }
+  ],
+  "list_repositories_callers": [
+    { "file": "hack/gen-resources/generators/application_generator.go", "function": "Generate" },
+    { "file": "server/repository/repository.go", "function": "ListRepositories" },
+    { "file": "util/webhook/webhook.go", "function": "lookupRepository" }
+  ],
+  "argodb_implementations": [
+    { "file": "util/db/db.go", "type": "db" }
+  ],
+  "known_decoys": [
+    "applicationset/services/scm_provider/aws_codecommit.go",
+    "pkg/apiclient/repository/repository.pb.go",
+    "pkg/apiclient/repository/repository.pb.gw.go",
+    "cmd/argocd/commands/repo.go",
+    "util/db/repository.go"
+  ]
+}
