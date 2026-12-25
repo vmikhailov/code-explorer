@@ -4,7 +4,9 @@
 >
 > Even when starting cold without schema hints, **CodeExplorer (`ce v1.77.0`, schema `v6`)** accelerated time-to-answer by **7.00×** (**`29m 52s` → `4m 16s`**, saving **25 minutes 36 seconds**), reduced LLM reasoning turns by **15.83×** (`285` → `18`), cut tool calls by **10.52×** (`284` → `27`: `10` CLI commands + `16` `view_file` reads + `0` scripts vs `142` CLI commands + `114` `view_file` reads + `14` Python scripts), eliminated **1 mid-task context compaction** (at Turn 162), reduced cumulative input tokens by **25.07×** (**`17.19M` → `685.7K` char-estimated / `1.31M` API tokens**, `$1.15` → `$0.10` char-est. / `$0.17` API, **11.50× cheaper** on equal char-basis), and delivered **complete blast-radius coverage (`100%` — `0` missed callers)** where the exhaustive `ripgrep` + Python script baseline produced an **incomplete audit that missed 9 production RTB microservices and 15+ caller functions** (`~82%` recall).
 
-## Why This Benchmark Exists: Eliminating LLM Training-Data Memorization
+---
+
+## 1. Why This Benchmark Exists: Eliminating LLM Training-Data Memorization
 
 Public coding benchmarks run on well-known open-source repositories that frontier models already memorized during pre-training. On a familiar OSS codebase, `ripgrep` looks artificially effective because the LLM already recalls folder layouts, class names, and architectural conventions from its weights — using `rg` mostly to confirm line numbers it already expects to find.
 
@@ -15,7 +17,7 @@ Real engineering teams work on proprietary codebases that no model has ever trai
 
 ---
 
-## 1. Tested Participants & Target Workspace Scale
+## 2. Tested Participants & Target Workspace Scale
 
 1. **CodeExplorer (`ce`)**: `v1.77.0` (.NET 10, SQLite + OpenCypher graph, schema `v6`: `209,271` nodes, `454,394` relationships)
 2. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` scripts + `view_file`
@@ -36,7 +38,7 @@ Real engineering teams work on proprietary codebases that no model has ever trai
 
 ---
 
-## 2. Executive Summary & Comparative Scorecard (`Gemini 3.8 Flash`, Symmetric Prompts)
+## 3. Executive Summary & Comparative Scorecard (`Gemini 3.8 Flash`, Symmetric Prompts)
 
 Both agents ran on **Gemini 3.8 Flash** with symmetric system prompts and zero hints about directory structures, wrapper class names, or Cypher relationship labels.
 
@@ -76,7 +78,7 @@ flowchart LR
 
 ---
 
-## 3. The 4-Part Enterprise Architectural Audit Challenge
+## 4. The 4-Part Enterprise Architectural Audit Challenge
 
 The benchmark prompt ([`prompts/task-prompt.md`](./prompts/task-prompt.md)) tested four high-complexity architectural audit questions across the 324 microservices and 93 shared libraries without any hints about directory paths, wrapper classes, or graph schema labels/edge types:
 
@@ -106,7 +108,7 @@ The benchmark prompt ([`prompts/task-prompt.md`](./prompts/task-prompt.md)) test
 
 ---
 
-## 4. Turn-by-Turn Context Growth Curve & Compaction Analysis
+## 5. Turn-by-Turn Context Growth Curve & Compaction Analysis
 
 Every number in the milestone table below matches [`results/metrics.json`](./results/metrics.json):
 
@@ -136,7 +138,7 @@ CodeExplorer Graph Agent (0 Compactions,   18 turns) : ██                   
 
 ---
 
-## 5. Cost & Economic Evaluation (With 90% Prompt Caching Discount)
+## 6. Cost & Economic Evaluation (With 90% Prompt Caching Discount)
 
 Below is the itemized cost comparison using the **actual cumulative tokens** under both **Gemini Flash** pricing (\$0.50 / 1M uncached input, \$0.05 / 1M cached input, \$3.00 / 1M output & thinking) and equivalent **Frontier Pro** pricing (\$2.00 / 1M uncached input, \$0.20 / 1M cached input, \$10.00 / 1M output & thinking):
 
@@ -151,9 +153,9 @@ Below is the itemized cost comparison using the **actual cumulative tokens** und
 
 ---
 
-## 6. Anonymized Summary of Audited Architectural Findings
+## 7. Anonymized Summary of Audited Architectural Findings
 
-### 6.1. Task 1: Shared Database Tables with $\ge 3$ Persisted Entities
+### 7.1. Task 1: Shared Database Tables with $\ge 3$ Persisted Entities
 The **CodeExplorer Graph Agent** queried `MATCH (tbl:Table)-[:IMPLEMENTED_BY]->(t:Type)` to identify the core shared database tables mapped across multiple microservices:
 - `tbl_traffic_sources` (`5` distinct entity classes across `svc-pricing-engine`, `svc-traffic-sources`, `lib-typeorm`, `svc-worker-core`, `svc-campaign-optimizer`)
 - `tbl_partner_networks` (`4` distinct entity classes across `svc-frontend`, `lib-common`, `lib-typeorm`, `svc-partner-networks`)
@@ -164,7 +166,7 @@ The **CodeExplorer Graph Agent** queried `MATCH (tbl:Table)-[:IMPLEMENTED_BY]->(
 - `tbl_direct_allocations` (`3` distinct entity classes across `svc-order-priority`, `svc-order-sync-adapter`, `lib-typeorm`)
 - `tbl_platform_users` (`3` distinct entity classes across `svc-alert-notifier`, `svc-bff`, `lib-typeorm`)
 
-### 6.2. Task 2: Outbound Synchronous Service Call Fan-In (`CALLED_BY` & `SERVICE_CALL`)
+### 7.2. Task 2: Outbound Synchronous Service Call Fan-In (`CALLED_BY` & `SERVICE_CALL`)
 Using `MATCH (target:Service)-[:CALLED_BY]->(fn:Function)` and `(:ExternalService)-[:CALLED_BY]->(:Function)`, the Graph Agent identified all **83 outbound caller functions** across the multi-repo workspace (100% precision verified in source code):
 - **`svc-worker-core`**: **37 caller functions** across 20 integration services and consumer libraries (`updateEndpoint`, `updateRoutingEndpoint`, `registerCreatedAllocation`, `registerRecoveryAllocation`, `completeBatchSync`, `pushBufferTelemetry`, `reportInvalidPayload`, `dispatchRouteLoop`).
 - **`svc-exchange-hub`**: **25 caller functions** across `svc-bff`, `svc-order-group`, `svc-traffic-sources`, and `svc-frontend` API streams.
@@ -172,13 +174,13 @@ Using `MATCH (target:Service)-[:CALLED_BY]->(fn:Function)` and `(:ExternalServic
 - **`svc-alert-notifier`**: **8 caller functions** across `svc-analytics-route-calculator`, `svc-order-group`, `svc-order-scheduler`, `svc-edge-gateway`, `svc-routing-core`, `svc-routing-settler`, and `svc-routing-v2`.
 - **`svc-pricing-engine`**: **4 caller functions** across `svc-order-group` and `svc-partner-metrics`.
 
-### 6.3. Task 3: Polyglot Messaging & Queue Topology (TypeScript & Go)
+### 7.3. Task 3: Polyglot Messaging & Queue Topology (TypeScript & Go)
 - **`topic-routing-rule-updated`**: Published by `svc-order-group`, `svc-event-hub`, `svc-pricing-engine`, `svc-policy-configurator`, `svc-worker-core`, `svc-kv-store`; subscribed to by `svc-event-hub` and `svc-event-tracker`.
 - **`PUB_SUB_PARTNER_NETWORK_TOPIC`**: Published by 26 publisher methods across `lib-consumer-nest`, `lib-messaging`, `lib-net-common`, `svc-order-group`, `svc-order-rate-controller`, `svc-order-priority`, `svc-edge-gateway`, `svc-routing-v2`, `svc-webhook-dispatcher`, `svc-traffic-splitter`, `svc-worker-core`; subscribed to by 3 consumer controllers.
 - **`REALTIME_BID_CACHE_QUEUE`**: Published across RTB integration services (`dispatchSessionToRabbitQueue` / `dispatchSessionToBidCache`); consumed by `svc-bid-cache` (`queueConsumerKeepAlive`).
 - **`TelemetryImpressionTopic` & `TelemetryConversionTopic`**: Published by `svc-event-hub` (`sendTelemetryImpressionToPubSubQueue`, `sendTelemetryConversionToPubSubQueue`) and `svc-webhook-dispatcher` (TypeScript) and consumed by both the **Go streaming ingestion service** (`StreamEventIngester.Start` in `internal/ingest/stream_ingester.go`) and TypeScript webhook/tracker subscribers.
 
-### 6.4. Task 4: Multi-Hop Inheritance & Strategy Realization
+### 7.4. Task 4: Multi-Hop Inheritance & Strategy Realization
 Both agents identified the exact same **26 classes**:
 - **13 controller classes** inheriting from `BaseEventController` across `lib-consumer-core` and `lib-consumer-direct`.
 - **5 service classes** implementing `ICloudPubSubService`.
@@ -186,7 +188,7 @@ Both agents identified the exact same **26 classes**:
 
 ---
 
-## 7. Repository Artifacts in This Folder
+## 8. Repository Artifacts in This Folder
 
 - [`prompts/task-prompt.md`](./prompts/task-prompt.md) — Anonymized 4-part enterprise architectural audit prompt.
 - [`prompts/baseline-agent.md`](./prompts/baseline-agent.md) — Declarative configuration for the Ripgrep + Python Script Baseline Agent.
