@@ -1,0 +1,49 @@
+{
+  "failed": 0,
+  "gates": [
+    {
+      "baseline_count": 4,
+      "duration_ms": 14,
+      "id": "SIG-TWENTY-001",
+      "name": "GraphQL Resolver & Controller Transport Purity",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 4
+    },
+    {
+      "baseline_count": 90,
+      "duration_ms": 288,
+      "id": "SIG-TWENTY-002",
+      "name": "Core-Engine to Feature-Modules Isolation",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 90
+    },
+    {
+      "baseline_count": 149,
+      "duration_ms": 1902,
+      "id": "SIG-TWENTY-003",
+      "name": "Cross-Module Table Encapsulation",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 149
+    },
+    {
+      "baseline_count": 0,
+      "duration_ms": 392,
+      "id": "SIG-TWENTY-004",
+      "name": "Async Message Queue Boundary (No Direct Job .handle() Invocation)",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 0
+    }
+  ],
+  "is_success": true,
+  "new_violations": 0,
+  "passed": 4,
+  "ratchet_opportunities": 0,
+  "tolerated_violations": 243,
+  "total_duration_ms": 1913,
+  "total_gates": 4,
+  "warnings": 0
+}

@@ -1,23 +1,12 @@
-diff --git a/.codeexplorer/.gitignore b/.codeexplorer/.gitignore
-new file mode 100644
-index 00000000..1d1c5dc0
---- /dev/null
-+++ b/.codeexplorer/.gitignore
-@@ -0,0 +1,5 @@
-+# Ignore local SQLite graph database, journal/WAL files, and locks
-+*.db
-+*.db-*
-+*.lock
-+*.tmp
 diff --git a/packages/twenty-server/src/engine/core-modules/application/application.module.ts b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
-index 1b18cb75..de71d286 100644
+index 1b18cb75..113ea1f1 100644
 --- a/packages/twenty-server/src/engine/core-modules/application/application.module.ts
 +++ b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
 @@ -11,6 +11,7 @@ import { ApplicationService } from 'src/engine/core-modules/application/applicat
  import { WorkspaceFlatApplicationMapCacheService } from 'src/engine/core-modules/application/workspace-flat-application-map-cache.service';
  import { ApplicationVariableEntity } from 'src/engine/core-modules/application/application-variable/application-variable.entity';
  import { MetricsModule } from 'src/engine/core-modules/metrics/metrics.module';
-+import { PublicDomainModule } from 'src/engine/core-modules/public-domain/public-domain.module';
++import { PublicDomainCoreModule } from 'src/engine/core-modules/public-domain/public-domain-core.module';
  import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
  import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
  import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
@@ -25,23 +14,24 @@ index 1b18cb75..de71d286 100644
      ]),
      ApplicationLookupModule,
      ApplicationStopModule,
-+    PublicDomainModule,
++    PublicDomainCoreModule,
      WorkspaceManyOrAllFlatEntityMapsCacheModule,
      WorkspaceCacheModule,
      MetricsModule,
 diff --git a/packages/twenty-server/src/engine/core-modules/application/application.service.ts b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
-index 7c171720..72898027 100644
+index 7c171720..270fdab3 100644
 --- a/packages/twenty-server/src/engine/core-modules/application/application.service.ts
 +++ b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
-@@ -34,6 +34,7 @@ import { canCallerReachApplication } from 'src/engine/core-modules/application/u
+@@ -34,6 +34,8 @@ import { canCallerReachApplication } from 'src/engine/core-modules/application/u
  import { buildApplicationIframeMediaPermissionGrantQuery } from 'src/engine/core-modules/application/utils/build-application-iframe-media-permission-grant-query.util';
  import { findActiveFlatApplicationById } from 'src/engine/core-modules/application/utils/find-active-flat-application-by-id.util';
  import { FileStorageService } from 'src/engine/core-modules/file-storage/services/file-storage.service';
++import { type PublicDomainEntity } from 'src/engine/core-modules/public-domain/public-domain.entity';
 +import { PublicDomainService } from 'src/engine/core-modules/public-domain/public-domain.service';
  import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
  import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
  import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
-@@ -81,6 +82,7 @@ export class ApplicationService {
+@@ -81,6 +83,7 @@ export class ApplicationService {
      private readonly applicationVariableRepository: WorkspaceScopedRepository<ApplicationVariableEntity>,
      private readonly workspaceEventBroadcaster: WorkspaceEventBroadcaster,
      private readonly applicationLookupService: ApplicationLookupService,
@@ -49,54 +39,168 @@ index 7c171720..72898027 100644
    ) {}
  
    async findApplicationRoleId(
-@@ -940,6 +942,11 @@ export class ApplicationService {
+@@ -945,13 +948,26 @@ export class ApplicationService {
+     await queryRunner.connect();
+     await queryRunner.startTransaction();
+ 
++    let deletedPublicDomains: PublicDomainEntity[] = [];
++
+     try {
+       await queryRunner.manager.update(
+         ApplicationEntity,
+-        { id: application.id },
+-        { packageJsonFileId: null, yarnLockFileId: null },
++        { id: application.id, workspaceId },
++        {
++          packageJsonFileId: null,
++          yarnLockFileId: null,
++          primaryPublicDomainId: null,
++        },
        );
+ 
++      deletedPublicDomains =
++        await this.publicDomainService.deleteApplicationPublicDomainRows({
++          applicationId: application.id,
++          workspaceId,
++          queryRunner,
++        });
++
+       await this.fileStorageService.deleteApplicationFileRows({
+         applicationId: application.id,
+         workspaceId,
+@@ -978,6 +994,18 @@ export class ApplicationService {
+       await queryRunner.release();
      }
  
-+    await this.publicDomainService.deletePublicDomainsByApplicationId({
-+      applicationId: application.id,
-+      workspaceId,
-+    });
++    for (const publicDomain of deletedPublicDomains) {
++      try {
++        await this.publicDomainService.deletePublicDomainHostname(
++          publicDomain.domain,
++        );
++      } catch (error) {
++        this.logger.warn(
++          `Failed to delete DNS hostname ${publicDomain.domain} for application ${universalIdentifier} in workspace ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`,
++        );
++      }
++    }
 +
-     const queryRunner = this.coreDataSource.createQueryRunner();
+     try {
+       await this.fileStorageService.deleteApplicationFilesFromStorage({
+         workspaceId,
+diff --git a/packages/twenty-server/src/engine/core-modules/public-domain/public-domain-core.module.ts b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain-core.module.ts
+new file mode 100644
+index 00000000..b9b6d80a
+--- /dev/null
++++ b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain-core.module.ts
+@@ -0,0 +1,27 @@
++import { Module } from '@nestjs/common';
++import { TypeOrmModule } from '@nestjs/typeorm';
++
++import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
++import { DnsManagerModule } from 'src/engine/core-modules/dns-manager/dns-manager.module';
++import { PublicDomainEntity } from 'src/engine/core-modules/public-domain/public-domain.entity';
++import { PublicDomainService } from 'src/engine/core-modules/public-domain/public-domain.service';
++import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
++import { provideWorkspaceScopedRepository } from 'src/engine/twenty-orm/workspace-scoped-repository/provide-workspace-scoped-repository';
++
++@Module({
++  imports: [
++    TypeOrmModule.forFeature([
++      PublicDomainEntity,
++      WorkspaceEntity,
++      ApplicationEntity,
++    ]),
++    DnsManagerModule,
++  ],
++  providers: [
++    PublicDomainService,
++    provideWorkspaceScopedRepository(PublicDomainEntity),
++    provideWorkspaceScopedRepository(ApplicationEntity),
++  ],
++  exports: [PublicDomainService],
++})
++export class PublicDomainCoreModule {}
+diff --git a/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.module.ts b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.module.ts
+index b084d8e3..b3474484 100644
+--- a/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.module.ts
+@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
+ import { TypeOrmModule } from '@nestjs/typeorm';
  
-     await queryRunner.connect();
+ import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
+-import { PublicDomainService } from 'src/engine/core-modules/public-domain/public-domain.service';
++import { PublicDomainCoreModule } from 'src/engine/core-modules/public-domain/public-domain-core.module';
+ import { PublicDomainEntity } from 'src/engine/core-modules/public-domain/public-domain.entity';
+ import { PublicDomainResolver } from 'src/engine/core-modules/public-domain/public-domain.resolver';
+ import { DnsManagerModule } from 'src/engine/core-modules/dns-manager/dns-manager.module';
+@@ -25,11 +25,11 @@ import { ApplicationRegistrationLookupModule } from 'src/engine/core-modules/app
+     ]),
+     DnsManagerModule,
+     PermissionsModule,
++    PublicDomainCoreModule,
+     WorkspaceManyOrAllFlatEntityMapsCacheModule,
+   ],
+-  exports: [CheckPublicDomainsValidRecordsCronCommand, PublicDomainService],
++  exports: [CheckPublicDomainsValidRecordsCronCommand, PublicDomainCoreModule],
+   providers: [
+-    PublicDomainService,
+     PublicDomainResolver,
+     CheckPublicDomainsValidRecordsCronCommand,
+     CheckPublicDomainsValidRecordsCronJob,
 diff --git a/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts
-index 95c7ee97..789d151c 100644
+index 95c7ee97..61aa9e4f 100644
 --- a/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts
 +++ b/packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts
-@@ -39,7 +39,7 @@ export class PublicDomainService {
-     workspace,
-   }: {
-     domain: string;
--    workspace: WorkspaceEntity;
-+    workspace: Pick<WorkspaceEntity, 'id'>;
-   }): Promise<void> {
-     const formattedDomain = domain.trim().toLowerCase();
+@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
  
-@@ -52,6 +52,25 @@ export class PublicDomainService {
-     });
-   }
+ import { msg } from '@lingui/core/macro';
+ import { isDefined } from 'twenty-shared/utils';
+-import { Repository } from 'typeorm';
++import { type QueryRunner, Repository } from 'typeorm';
+ import { type QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
  
-+  async deletePublicDomainsByApplicationId({
+ import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
+@@ -34,6 +34,32 @@ export class PublicDomainService {
+     private readonly applicationRepository: WorkspaceScopedRepository<ApplicationEntity>,
+   ) {}
+ 
++  async deletePublicDomainHostname(domain: string): Promise<void> {
++    const formattedDomain = domain.trim().toLowerCase();
++
++    await this.dnsManagerService.deleteHostnameSilently(formattedDomain, {
++      isPublicDomain: true,
++    });
++  }
++
++  async deleteApplicationPublicDomainRows({
 +    applicationId,
 +    workspaceId,
++    queryRunner,
 +  }: {
 +    applicationId: string;
 +    workspaceId: string;
-+  }): Promise<void> {
-+    const publicDomains = await this.publicDomainRepository.find(workspaceId, {
-+      where: { applicationId },
-+    });
++    queryRunner?: QueryRunner;
++  }): Promise<PublicDomainEntity[]> {
++    const publicDomainRepository = queryRunner
++      ? this.publicDomainRepository.withManager(queryRunner.manager)
++      : this.publicDomainRepository;
 +
-+    for (const publicDomain of publicDomains) {
-+      await this.deletePublicDomain({
-+        domain: publicDomain.domain,
-+        workspace: { id: workspaceId },
-+      });
-+    }
++    return publicDomainRepository.deleteAndReturn(workspaceId, {
++      applicationId,
++    });
 +  }
 +
-   async createPublicDomain({
+   async deletePublicDomain({
      domain,
      workspace,
+@@ -43,9 +69,7 @@ export class PublicDomainService {
+   }): Promise<void> {
+     const formattedDomain = domain.trim().toLowerCase();
+ 
+-    await this.dnsManagerService.deleteHostnameSilently(formattedDomain, {
+-      isPublicDomain: true,
+-    });
++    await this.deletePublicDomainHostname(formattedDomain);
+ 
+     await this.publicDomainRepository.delete(workspace.id, {
+       domain: formattedDomain,

@@ -199,7 +199,10 @@ function matchesWhere(
   return matchesClause(row, where as Record<string, unknown>, withDeleted);
 }
 
-function createInMemoryRepository<T extends RowRecord>(initialRows: T[] = []) {
+function createInMemoryRepository<T extends RowRecord>(
+  initialRows: T[] = [],
+  entityTarget: unknown = 'MockEntity',
+) {
   const rows: T[] = initialRows.map((r) => ({ ...r }));
 
   const findMatching = (optionsOrWhere?: RowRecord, isDirectWhere = false) => {
@@ -337,7 +340,7 @@ function createInMemoryRepository<T extends RowRecord>(initialRows: T[] = []) {
 
       return entityOrEntities;
     }),
-    target: 'MockEntity',
+    target: entityTarget,
     manager: {
       connection: {
         driver: {
@@ -1277,9 +1280,13 @@ describe('State Ownership & Domain Boundary Benchmark Acceptance Suite', () => {
       applications?: Array<Record<string, unknown>>;
       publicDomains?: Array<Record<string, unknown>>;
     }) => {
-      const applicationRepo = createInMemoryRepository(seed.applications ?? []);
+      const applicationRepo = createInMemoryRepository(
+        seed.applications ?? [],
+        ApplicationEntity,
+      );
       const publicDomainRepo = createInMemoryRepository(
         seed.publicDomains ?? [],
+        PublicDomainEntity,
       );
       const deleteHostnameMock = jest.fn().mockResolvedValue(undefined);
       const cacheInvalidateMock = jest.fn().mockResolvedValue(undefined);

@@ -12,8 +12,9 @@
  *
  * Usage:
  *   node scripts/grade_coding_task.mjs \
- *     --repo /path/to/twenty --feature 1 --arm ce --label t1-ce \
+ *     --repo /path/to/twenty --task t1 --arm ce --label t1-ce \
  *     --conv <conversation-id> --ce-bin ce --reset
+ *   (Task-to-spec mapping in acceptance-spec.template.ts: t1 -> Feature 1, t2 -> Feature 3, t3 -> Feature 4)
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -125,7 +126,8 @@ function extractTelemetry(conversationId, repoDir, arm, pricing) {
 async function main() {
   const argv = process.argv.slice(2);
   let repoDir = '';
-  let featureNum = 1;
+  let taskId = '';
+  let featureNum = 0;
   let arm = 'ce';
   let saveLabel = '';
   let convId = '';
@@ -137,6 +139,7 @@ async function main() {
 
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--repo') repoDir = path.resolve(argv[++i]);
+    else if (argv[i] === '--task') taskId = argv[++i];
     else if (argv[i] === '--feature') featureNum = Number(argv[++i]);
     else if (argv[i] === '--arm') arm = argv[++i];
     else if (argv[i] === '--label') saveLabel = argv[++i];
@@ -147,6 +150,18 @@ async function main() {
     else if (argv[i] === '--price-cache') pricing.cacheReadPerM = Number(argv[++i]);
     else if (argv[i] === '--price-out') pricing.outPerM = Number(argv[++i]);
     else if (argv[i] === '--reset') resetAfter = true;
+  }
+
+  // acceptance-spec.template.ts numbers: Feature 1 = t1 (api-key), Feature 3 = t2 (app-delete), Feature 4 = t3 (subdomain)
+  const TASK_TO_SPEC_FEATURE = { t1: 1, t2: 3, t3: 4 };
+  const SPEC_FEATURE_TO_TASK = { 1: 't1', 3: 't2', 4: 't3' };
+  if (taskId && !featureNum) {
+    featureNum = TASK_TO_SPEC_FEATURE[taskId] ?? 1;
+  } else if (!taskId && featureNum) {
+    taskId = SPEC_FEATURE_TO_TASK[featureNum] ?? `t${featureNum}`;
+  } else if (!taskId && !featureNum) {
+    taskId = 't1';
+    featureNum = 1;
   }
 
   if (!repoDir || !fs.existsSync(repoDir)) {
@@ -216,8 +231,8 @@ async function main() {
   const telemetry = extractTelemetry(convId, repoDir, arm, pricing);
   const summary = {
     track: 'A-coding',
-    label: saveLabel || `t${featureNum}-${arm}`,
-    task: `t${featureNum}`,
+    label: saveLabel || `${taskId}-${arm}`,
+    task: taskId,
     arm,
     feature: featureNum,
     compile_passed: tsgoRes.status === 0,

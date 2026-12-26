@@ -1,0 +1,57 @@
+{
+  "failed": 1,
+  "gates": [
+    {
+      "baseline_count": 4,
+      "duration_ms": 12,
+      "id": "SIG-TWENTY-001",
+      "name": "GraphQL Resolver & Controller Transport Purity",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 4
+    },
+    {
+      "baseline_count": 90,
+      "duration_ms": 251,
+      "id": "SIG-TWENTY-002",
+      "name": "Core-Engine to Feature-Modules Isolation",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 90
+    },
+    {
+      "baseline_count": 149,
+      "duration_ms": 2005,
+      "id": "SIG-TWENTY-003",
+      "name": "Cross-Module Table Encapsulation",
+      "new_violations": [
+        {
+          "location": "packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts:32:8",
+          "message": "Class 'SubdomainManagerService' in module '{split(c.path, '/')[5]}' directly accesses table 'publicDomain' owned by 'PublicDomainEntity' in 'packages/twenty-server/src/engine/core-modules/public-domain/public-domain.entity.ts'",
+          "symbol": "SubdomainManagerService",
+          "target": "publicDomain"
+        }
+      ],
+      "new_violations_count": 1,
+      "status": "FAIL",
+      "tolerated_violations_count": 149
+    },
+    {
+      "baseline_count": 0,
+      "duration_ms": 376,
+      "id": "SIG-TWENTY-004",
+      "name": "Async Message Queue Boundary (No Direct Job .handle() Invocation)",
+      "new_violations_count": 0,
+      "status": "PASS",
+      "tolerated_violations_count": 0
+    }
+  ],
+  "is_success": false,
+  "new_violations": 1,
+  "passed": 3,
+  "ratchet_opportunities": 0,
+  "tolerated_violations": 243,
+  "total_duration_ms": 2015,
+  "total_gates": 4,
+  "warnings": 0
+}

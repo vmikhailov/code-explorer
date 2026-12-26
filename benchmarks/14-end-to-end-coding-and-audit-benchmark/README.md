@@ -45,7 +45,7 @@ Open a fresh agent session on your chosen public model (e.g., Claude Opus) and f
 ```bash
 # Track A coding task (after agent finishes edits on twenty):
 node scripts/grade_coding_task.mjs \
-  --repo /path/to/twenty --feature 1 --arm ce --label t1-ce \
+  --repo /path/to/twenty --task t1 --arm ce --label t1-ce \
   --conv <subagent-conversation-id> --ce-bin /path/to/ce --reset
 
 # Track B audit task (after agent outputs strict JSON to a file):

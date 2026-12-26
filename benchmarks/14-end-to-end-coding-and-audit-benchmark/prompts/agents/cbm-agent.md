@@ -16,8 +16,8 @@ Use `<CBM_BIN> cli --quiet <tool_name> '<json_args>'` to navigate symbols, call 
 - **Inspect graph schema:** `<CBM_BIN> cli --quiet get_graph_schema '{"project":"<CBM_PROJECT>"}'`
 - **Graph-ranked text search / file outline / snippet:** `search_code`, `get_file_outline`, `get_code_snippet`, `get_architecture`
 
-## Workflow (Minimal Turns, Maximum Precision)
+## Workflow (Minimal Turns, Trust the Graph & Avoid Speculative Reads)
 1. Use `<CBM_BIN> cli` (`search_graph`, `trace_path`, `query_graph`, `search_code`) to locate relevant symbols, callers, and files quickly; fall back to `rg` when needed for framework decorators, SQL tables, or queues not modeled in CBM.
-2. Batch `read_file` calls in parallel on the exact relevant files to verify details against source code.
-3. **Coding tasks:** Apply clean, minimal edits via `edit_file` / `write_file`, then verify TypeScript compilation cleanly before finishing (`<TSGO_CMD>`). Ensure 0 compilation errors, then return a concise summary.
+2. **Keep exploration strictly focused — avoid speculative reads:** Trust verified graph results and do NOT open unrelated `*.module.ts` files, sibling services, helper utilities, or test/integration spec files just to double-check facts already answered by `<CBM_BIN>`. Batch `read_file` calls in parallel ONLY on the exact files you need to understand and edit.
+3. **Coding tasks:** Apply clean, minimal edits via `edit_file` / `write_file`, then verify TypeScript compilation cleanly before finishing (`<TSGO_CMD>`). Ensure 0 compilation errors, then finish immediately without running extra exploratory searches.
 4. **Audit tasks:** Cross-check edge cases against actual non-test production source files and output ONLY the requested strict JSON object (no invented items, no truncation).

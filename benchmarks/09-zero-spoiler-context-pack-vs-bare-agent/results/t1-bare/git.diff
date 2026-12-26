@@ -1,14 +1,3 @@
-diff --git a/.codeexplorer/.gitignore b/.codeexplorer/.gitignore
-new file mode 100644
-index 00000000..1d1c5dc0
---- /dev/null
-+++ b/.codeexplorer/.gitignore
-@@ -0,0 +1,5 @@
-+# Ignore local SQLite graph database, journal/WAL files, and locks
-+*.db
-+*.db-*
-+*.lock
-+*.tmp
 diff --git a/packages/twenty-server/src/engine/core-modules/api-key/api-key.module.ts b/packages/twenty-server/src/engine/core-modules/api-key/api-key.module.ts
 index 9db4bf9a..b5aad985 100644
 --- a/packages/twenty-server/src/engine/core-modules/api-key/api-key.module.ts
@@ -30,7 +19,7 @@ index 9db4bf9a..b5aad985 100644
    providers: [
      ApiKeyService,
 diff --git a/packages/twenty-server/src/engine/core-modules/api-key/services/api-key.service.ts b/packages/twenty-server/src/engine/core-modules/api-key/services/api-key.service.ts
-index 7dc1d920..0395f2f5 100644
+index 7dc1d920..323e8800 100644
 --- a/packages/twenty-server/src/engine/core-modules/api-key/services/api-key.service.ts
 +++ b/packages/twenty-server/src/engine/core-modules/api-key/services/api-key.service.ts
 @@ -16,6 +16,7 @@ import { isApiKeyExpired } from 'src/engine/core-modules/api-key/utils/is-api-ke
@@ -49,7 +38,28 @@ index 7dc1d920..0395f2f5 100644
    ) {}
  
    async create(
-@@ -119,7 +121,35 @@ export class ApiKeyService {
+@@ -108,6 +110,8 @@ export class ApiKeyService {
+       );
+     }
+ 
++    const isRevoking = !this.isRevoked(apiKey) && isDefined(revokedAt);
++
+     await this.apiKeyRepository.update(
+       workspaceId,
+       { id },
+@@ -115,11 +119,46 @@ export class ApiKeyService {
+     );
+     await this.invalidateApiKeyCache(workspaceId);
+ 
++    if (isRevoking) {
++      await this.usageLimitService.deleteBySpender({
++        workspaceId,
++        spenderType: 'apiKey',
++        spenderId: id,
++      });
++    }
++
+     return this.findById(id, workspaceId);
    }
  
    async revoke(id: string, workspaceId: string): Promise<ApiKeyEntity | null> {
@@ -64,25 +74,69 @@ index 7dc1d920..0395f2f5 100644
 +      return apiKey;
 +    }
 +
-+    const revokedApiKey = await this.update(id, workspaceId, {
-+      revokedAt: new Date(),
-+    });
-+
-+    const usageLimits = await this.usageLimitService.findAll(workspaceId);
-+    const apiKeyUsageLimits = usageLimits.filter(
-+      (usageLimit) =>
-+        usageLimit.spenderType === 'apiKey' && usageLimit.spenderId === id,
++    const updateResult = await this.apiKeyRepository.update(
++      workspaceId,
++      { id, revokedAt: IsNull() },
++      { revokedAt: new Date() },
 +    );
 +
-+    for (const usageLimit of apiKeyUsageLimits) {
-+      await this.usageLimitService.delete({
-+        workspaceId,
-+        usageLimitId: usageLimit.id,
-+        isOperator: true,
-+      });
++    if (updateResult?.affected === 0) {
++      return this.findById(id, workspaceId);
 +    }
 +
-+    return revokedApiKey;
++    await this.invalidateApiKeyCache(workspaceId);
++    await this.usageLimitService.deleteBySpender({
++      workspaceId,
++      spenderType: 'apiKey',
++      spenderId: id,
++    });
++
++    return this.findById(id, workspaceId);
    }
  
    async validateApiKey(id: string, workspaceId: string): Promise<ApiKeyEntity> {
+diff --git a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+index ca922a30..f258d121 100644
+--- a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+@@ -297,6 +297,40 @@ export class UsageLimitService {
+     return true;
+   }
+ 
++  async deleteBySpender({
++    workspaceId,
++    spenderType,
++    spenderId,
++  }: {
++    workspaceId: string;
++    spenderType: SpenderType;
++    spenderId: string;
++  }): Promise<void> {
++    if (!isNonEmptyString(spenderId)) {
++      return;
++    }
++
++    const deletedUsageLimits = await this.usageLimitRepository.deleteAndReturn(
++      workspaceId,
++      {
++        spenderType,
++        spenderId,
++      },
++    );
++
++    if (deletedUsageLimits.length === 0) {
++      return;
++    }
++
++    await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
++      'usageLimits',
++    ]);
++
++    await Promise.all(
++      deletedUsageLimits.map((usageLimit) => this.dropCounter(usageLimit)),
++    );
++  }
++
+   private async dropCounter(usageLimit: UsageLimitEntity): Promise<void> {
+     if (isStockLimit(usageLimit)) {
+       return this.usageLimitStockService.dropLimitCounter({

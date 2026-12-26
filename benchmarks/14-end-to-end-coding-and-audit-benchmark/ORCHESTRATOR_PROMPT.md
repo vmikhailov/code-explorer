@@ -24,7 +24,7 @@ You are orchestrating **Case Study 14** (`benchmarks/14-end-to-end-coding-and-au
    - Before each run, ensure `TWENTY_DIR` is clean (`git status --short -- packages` empty).
    - Launch ONE subagent for `(task, arm)` (e.g. `t1-ce`), wait for it to finish, note its `conversationId`.
    - Immediately grade and reset:
-     `node "<BENCH_DIR>/scripts/grade_coding_task.mjs" --repo "<TWENTY_DIR>" --feature <1|2|3> --arm <ce|cbm|bare> --label <tN-arm> --conv <conversationId> --ce-bin "<CE_BIN>" --reset`
+     `node "<BENCH_DIR>/scripts/grade_coding_task.mjs" --repo "<TWENTY_DIR>" --task <t1|t2|t3> --arm <ce|cbm|bare> --label <tN-arm> --conv <conversationId> --ce-bin "<CE_BIN>" --reset`
    - Repeat for all 9 Track A combinations: `t1-bare`, `t1-cbm`, `t1-ce`, `t2-bare`, `t2-cbm`, `t2-ce`, `t3-bare`, `t3-cbm`, `t3-ce`.
 5. **Track B (`t4` on `IMMICH_DIR`, `t5` on `ARGOCD_DIR`) — Read-only (can run in parallel batches of 3 arms per task!):**
    - Launch `t4-bare`, `t4-cbm`, `t4-ce` in parallel on `IMMICH_DIR`, save each subagent's JSON reply to a temp file, and grade each via:
