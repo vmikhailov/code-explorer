@@ -2,12 +2,11 @@
 
 use crate::http::{HttpRequest, HttpResponse};
 use crate::views::ViewQueryOptions;
-use ce_analysis::AnalysisService;
+use ce_analysis::{AnalysisService, ContextPackRequest};
 use ce_gates::{FileGateRepository, GateExecutionEngine};
-use ce_intent::{TaskContextRequest, get_task_context};
 use ce_ontology::NodeKind;
 use ce_parser_sdk::ParserRegistry;
-use ce_server::resolve_workspace;
+use ce_server::{load_context_gate_rules, resolve_workspace};
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -579,9 +578,12 @@ fn handle_context(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         Ok(s) => s,
         Err(e) => return HttpResponse::server_error(e),
     };
-    let task_req = TaskContextRequest::new(query);
-    match get_task_context(&store, &task_req) {
-        Ok(bundle) => HttpResponse::ok_json(&serde_json::to_value(bundle).unwrap_or(Value::Null)),
+    let mut req = ContextPackRequest::new(query);
+    req.include_gates = true;
+    req.gate_rules = load_context_gate_rules(&ctx.workspace_root);
+    let svc = AnalysisService::new(&store);
+    match svc.build_task_context_pack(&req) {
+        Ok(pack) => HttpResponse::ok_json(&serde_json::to_value(pack).unwrap_or(Value::Null)),
         Err(e) => HttpResponse::server_error(e.to_string()),
     }
 }

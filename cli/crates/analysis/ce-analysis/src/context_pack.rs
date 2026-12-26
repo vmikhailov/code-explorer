@@ -201,11 +201,27 @@ pub fn extract_search_concepts(raw_query: &str) -> (Vec<String>, Vec<String>) {
 impl<'a> AnalysisService<'a> {
     /// Builds a structured task context pack over the graph store.
     pub fn build_task_context_pack(&self, req: &ContextPackRequest) -> Result<ContextPackReport> {
+        self.build_task_context_pack_filtered(req, None, false)
+    }
+
+    /// Builds a structured task context pack with optional project scope and test-file toggle.
+    pub fn build_task_context_pack_filtered(
+        &self,
+        req: &ContextPackRequest,
+        project_filter: Option<&str>,
+        include_tests: bool,
+    ) -> Result<ContextPackReport> {
         let trimmed = req.query.trim();
         let clamped_anchors = req.max_anchors.clamp(3, 15);
         let (concepts, domain_tokens) = extract_search_concepts(trimmed);
-        let anchors_raw =
-            self.resolve_context_anchors(trimmed, &concepts, &domain_tokens, clamped_anchors)?;
+        let anchors_raw = self.resolve_context_anchors(
+            trimmed,
+            &concepts,
+            &domain_tokens,
+            clamped_anchors,
+            project_filter,
+            include_tests,
+        )?;
 
         let mut fn_ids: BTreeSet<String> = BTreeSet::new();
         let mut type_ids: BTreeSet<String> = BTreeSet::new();
@@ -287,6 +303,8 @@ impl<'a> AnalysisService<'a> {
         concepts: &[String],
         domain_tokens: &[String],
         max_anchors: usize,
+        project_filter: Option<&str>,
+        include_tests: bool,
     ) -> Result<Vec<AnchorHit>> {
         let mut by_id: FxHashMap<String, AnchorHit> = FxHashMap::default();
         let mut probes: Vec<String> = vec![full_query.to_owned()];
@@ -302,9 +320,9 @@ impl<'a> AnalysisService<'a> {
         }
 
         for probe in &probes {
-            let hits = self.store.find_symbols(probe, None, None, 25)?;
+            let hits = self.store.find_symbols(probe, None, project_filter, 25)?;
             for m in hits {
-                merge_anchor_hit(&mut by_id, m, probe, concepts, domain_tokens);
+                merge_anchor_hit(&mut by_id, m, probe, concepts, domain_tokens, include_tests);
             }
         }
 
@@ -315,8 +333,63 @@ impl<'a> AnalysisService<'a> {
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        list.truncate(max_anchors);
-        Ok(list)
+
+        // Balanced selection: guarantee top-scoring coverage across distinct extracted concepts
+        // before filling remaining slots by score (with a per-file cap to prevent one file from
+        // monopolizing the context pack).
+        let mut selected: Vec<AnchorHit> = Vec::with_capacity(max_anchors);
+        let mut used_indices: FxHashSet<usize> = FxHashSet::default();
+        let mut per_file_count: FxHashMap<String, usize> = FxHashMap::default();
+
+        for concept in concepts.iter().take(max_anchors) {
+            if selected.len() >= max_anchors {
+                break;
+            }
+            if let Some((idx, _)) = list.iter().enumerate().find(|(idx, h)| {
+                !used_indices.contains(idx)
+                    && (h.concept.eq_ignore_ascii_case(concept)
+                        || h.name
+                            .to_ascii_lowercase()
+                            .contains(&concept.to_ascii_lowercase())
+                        || h.full_name
+                            .to_ascii_lowercase()
+                            .contains(&concept.to_ascii_lowercase()))
+            }) {
+                used_indices.insert(idx);
+                *per_file_count.entry(list[idx].file_path.clone()).or_insert(0) += 1;
+            }
+        }
+
+        for (idx, h) in list.iter().enumerate() {
+            if used_indices.len() >= max_anchors {
+                break;
+            }
+            if used_indices.contains(&idx) {
+                continue;
+            }
+            let cnt = per_file_count.get(&h.file_path).copied().unwrap_or(0);
+            if !h.file_path.is_empty() && cnt >= 2 {
+                continue;
+            }
+            used_indices.insert(idx);
+            *per_file_count.entry(h.file_path.clone()).or_insert(0) += 1;
+        }
+
+        let mut picked: Vec<usize> = used_indices.into_iter().collect();
+        picked.sort_unstable();
+        for idx in picked.into_iter().take(max_anchors) {
+            selected.push(AnchorHit {
+                id: list[idx].id.clone(),
+                name: list[idx].name.clone(),
+                full_name: list[idx].full_name.clone(),
+                kind: list[idx].kind.clone(),
+                file_path: list[idx].file_path.clone(),
+                start_line: list[idx].start_line,
+                concept: list[idx].concept.clone(),
+                score: list[idx].score,
+            });
+        }
+        Ok(selected)
     }
 
     fn expand_anchor_types_and_functions(
@@ -400,6 +473,7 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
+        method_outlines.truncate(24);
         let mut all_targets = all_fn_ids.clone();
         all_targets.extend(all_type_ids);
         (all_fn_ids, service_names, method_outlines, all_targets)
@@ -429,19 +503,51 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
-        for term in concepts.iter().chain(domain_tokens.iter()).take(8) {
+        // Prefer specific compound concepts (e.g. `apiKey`, `usageLimit`, `publicDomain`) over
+        // short generic words (`key`, `app`) that pull in unrelated tables like `signingKey`.
+        let compound_terms: Vec<&String> = concepts
+            .iter()
+            .filter(|c| c.len() >= 5 && c.chars().any(|ch| ch.is_ascii_uppercase()))
+            .collect();
+        let fallback_terms: Vec<&String> = concepts
+            .iter()
+            .chain(domain_tokens.iter())
+            .filter(|t| t.len() >= 5)
+            .collect();
+
+        for term in compound_terms.into_iter().take(6) {
             if table_ids.len() >= 4 {
                 break;
             }
             let mut p = BTreeMap::new();
             p.insert("term".to_owned(), Value::String(term.clone()));
             let q = "MATCH (t:Table) WHERE t.name IS NOT NULL AND toLower(t.name) CONTAINS toLower($term) \
-                     RETURN t.id LIMIT 6";
+                     RETURN t.id LIMIT 4";
             if let Ok(res) = self.store.execute_cypher(q, &p) {
                 for row in &res.rows {
                     let tid = val_str(&row[0]);
                     if !tid.is_empty() {
                         table_ids.insert(tid.to_owned());
+                    }
+                }
+            }
+        }
+
+        if table_ids.len() < 2 {
+            for term in fallback_terms.into_iter().take(6) {
+                if table_ids.len() >= 4 {
+                    break;
+                }
+                let mut p = BTreeMap::new();
+                p.insert("term".to_owned(), Value::String(term.clone()));
+                let q = "MATCH (t:Table) WHERE t.name IS NOT NULL AND toLower(t.name) CONTAINS toLower($term) \
+                         RETURN t.id LIMIT 4";
+                if let Ok(res) = self.store.execute_cypher(q, &p) {
+                    for row in &res.rows {
+                        let tid = val_str(&row[0]);
+                        if !tid.is_empty() {
+                            table_ids.insert(tid.to_owned());
+                        }
                     }
                 }
             }
@@ -490,7 +596,7 @@ impl<'a> AnalysisService<'a> {
             let owner = val_str(&row[4]);
             let fp = normalize_slashes(val_str(&row[5])).into_owned();
             let line = val_i64(&row[6]);
-            if tname.is_empty() || fn_name.is_empty() {
+            if tname.is_empty() || fn_name.is_empty() || is_test_path(&fp) {
                 continue;
             }
             by_table.entry(tname.to_owned()).or_default().push(AccessRow {
@@ -548,7 +654,8 @@ impl<'a> AnalysisService<'a> {
             let others = scored
                 .iter()
                 .skip(1)
-                .take(3)
+                .filter(|o| !is_generated_or_migration_path(&o.file_path.to_ascii_lowercase()))
+                .take(1)
                 .map(|o| {
                     if o.file_path.is_empty() {
                         o.owner_key.clone()
@@ -563,6 +670,9 @@ impl<'a> AnalysisService<'a> {
                 owner_methods: canonical.methods.clone(),
                 other_direct_accessors: others,
             });
+            if summaries.len() >= 3 {
+                break;
+            }
         }
 
         TablesOwnershipResult {
@@ -581,58 +691,68 @@ impl<'a> AnalysisService<'a> {
         if candidate_services.is_empty() {
             return None;
         }
-        let in_list = build_cypher_in_list(candidate_services.iter().take(8).map(String::as_str));
+        let in_list = build_cypher_in_list(candidate_services.iter().take(10).map(String::as_str));
         let q = format!(
             "MATCH (mod:Type)-[:USES_TYPE]->(svc:Type) \
              WHERE mod.name ENDS WITH 'Module' AND svc.name IN [{in_list}] \
              RETURN svc.name, mod.name, coalesce(mod.file_path, mod.path, '') LIMIT 30"
         );
-        let res = self.store.execute_cypher(&q, &BTreeMap::new()).ok()?;
-        if res.rows.is_empty() {
-            return None;
-        }
-
         let mut modules: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
-        for row in &res.rows {
-            let svc = val_str(&row[0]);
-            let mod_name = val_str(&row[1]);
-            let fp = normalize_slashes(val_str(&row[2])).into_owned();
-            if svc.is_empty() || mod_name.is_empty() {
-                continue;
-            }
-            let entry = modules
-                .entry(mod_name.to_owned())
-                .or_insert_with(|| (fp.clone(), BTreeSet::new()));
-            entry.1.insert(svc.to_owned());
-            if !fp.is_empty() {
-                subgraph_files.insert(fp);
-            }
-        }
-        if modules.is_empty() {
-            return None;
-        }
-
-        let dep_q = "MATCH (a:Type)-[:DEPENDS_ON]->(b:Type) \
-                     WHERE a.name ENDS WITH 'Module' AND b.name ENDS WITH 'Module' \
-                     RETURN a.name, b.name LIMIT 4000";
         let mut adj: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
-        if let Ok(dep_res) = self.store.execute_cypher(dep_q, &BTreeMap::new()) {
-            for row in &dep_res.rows {
-                let a = val_str(&row[0]);
-                let b = val_str(&row[1]);
-                if !a.is_empty() && !b.is_empty() && a != b {
-                    adj.entry(a.to_owned()).or_default().insert(b.to_owned());
+
+        if let Ok(res) = self.store.execute_cypher(&q, &BTreeMap::new()) {
+            for row in &res.rows {
+                let svc = val_str(&row[0]);
+                let mod_name = val_str(&row[1]);
+                let fp = normalize_slashes(val_str(&row[2])).into_owned();
+                if svc.is_empty() || mod_name.is_empty() || is_test_path(&fp) {
+                    continue;
+                }
+                let entry = modules
+                    .entry(mod_name.to_owned())
+                    .or_insert_with(|| (fp.clone(), BTreeSet::new()));
+                entry.1.insert(svc.to_owned());
+                if !fp.is_empty() {
+                    subgraph_files.insert(fp);
                 }
             }
         }
 
-        let mod_names: Vec<String> = modules.keys().cloned().collect();
+        if !modules.is_empty() {
+            let dep_q = "MATCH (a:Type)-[:DEPENDS_ON]->(b:Type) \
+                         WHERE a.name ENDS WITH 'Module' AND b.name ENDS WITH 'Module' \
+                         RETURN a.name, b.name LIMIT 4000";
+            if let Ok(dep_res) = self.store.execute_cypher(dep_q, &BTreeMap::new()) {
+                for row in &dep_res.rows {
+                    let a = val_str(&row[0]);
+                    let b = val_str(&row[1]);
+                    if !a.is_empty() && !b.is_empty() && a != b {
+                        adj.entry(a.to_owned()).or_default().insert(b.to_owned());
+                    }
+                }
+            }
+        } else {
+            // Rust v2 graph layout stores DI/module imports as File -[:DEPENDS_ON]-> File.
+            self.populate_file_based_module_wiring(
+                &in_list,
+                &mut modules,
+                &mut adj,
+                subgraph_files,
+            );
+        }
+
+        if modules.is_empty() {
+            return None;
+        }
+
+        let mod_names: Vec<String> = modules.keys().take(4).cloned().collect();
         let owning_modules = modules
             .into_iter()
+            .take(4)
             .map(|(m, (fp, svcs))| OwningModuleEntry {
                 direct_module_imports: adj
                     .get(&m)
-                    .map(|s| s.iter().cloned().collect())
+                    .map(|s| s.iter().take(6).cloned().collect())
                     .unwrap_or_default(),
                 module: m,
                 file_path: fp,
@@ -647,6 +767,122 @@ impl<'a> AnalysisService<'a> {
         })
     }
 
+    fn populate_file_based_module_wiring(
+        &self,
+        svc_in_list: &str,
+        modules: &mut BTreeMap<String, (String, BTreeSet<String>)>,
+        adj: &mut FxHashMap<String, BTreeSet<String>>,
+        subgraph_files: &mut BTreeSet<String>,
+    ) {
+        let svc_q = format!(
+            "MATCH (svc:Type) WHERE svc.name IN [{svc_in_list}] \
+             RETURN svc.name, coalesce(svc.file_path, svc.path, '') LIMIT 40"
+        );
+        let Ok(svc_res) = self.store.execute_cypher(&svc_q, &BTreeMap::new()) else {
+            return;
+        };
+        let mut path_to_svcs: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for row in &svc_res.rows {
+            let sname = val_str(&row[0]);
+            let spath = normalize_slashes(val_str(&row[1])).into_owned();
+            if sname.is_empty() || spath.is_empty() || is_test_path(&spath) {
+                continue;
+            }
+            path_to_svcs.entry(spath).or_default().push(sname.to_owned());
+        }
+        if path_to_svcs.is_empty() {
+            return;
+        }
+
+        let mod_types_q = "MATCH (m:Type) WHERE m.name ENDS WITH 'Module' \
+                           RETURN m.name, coalesce(m.file_path, m.path, '') LIMIT 2500";
+        let Ok(mod_types_res) = self.store.execute_cypher(mod_types_q, &BTreeMap::new()) else {
+            return;
+        };
+        let mut mod_path_to_name: FxHashMap<String, String> = FxHashMap::default();
+        for row in &mod_types_res.rows {
+            let mname = val_str(&row[0]);
+            let mpath = normalize_slashes(val_str(&row[1])).into_owned();
+            if mname.is_empty() || mpath.is_empty() || is_test_path(&mpath) {
+                continue;
+            }
+            mod_path_to_name.entry(mpath).or_insert_with(|| mname.to_owned());
+        }
+        if mod_path_to_name.is_empty() {
+            return;
+        }
+
+        let svc_paths_in = build_cypher_in_list(path_to_svcs.keys().map(String::as_str));
+        let owner_q = format!(
+            "MATCH (mf:File)-[:DEPENDS_ON]->(sf:File) \
+             WHERE sf.path IN [{svc_paths_in}] \
+             RETURN mf.path, sf.path LIMIT 250"
+        );
+        if let Ok(owner_res) = self.store.execute_cypher(&owner_q, &BTreeMap::new()) {
+            for row in &owner_res.rows {
+                let mpath = normalize_slashes(val_str(&row[0])).into_owned();
+                let spath = normalize_slashes(val_str(&row[1])).into_owned();
+                let Some(mname) = mod_path_to_name.get(&mpath) else {
+                    continue;
+                };
+                let Some(svcs) = path_to_svcs.get(&spath) else {
+                    continue;
+                };
+                let entry = modules
+                    .entry(mname.clone())
+                    .or_insert_with(|| (mpath.clone(), BTreeSet::new()));
+                for s in svcs {
+                    entry.1.insert(s.clone());
+                }
+                subgraph_files.insert(mpath);
+            }
+        }
+        if modules.is_empty() {
+            return;
+        }
+
+        // Expand only the reachable module subgraph from owning modules via batched BFS (fast, exact,
+        // avoids SQLite IN-list and LIMIT truncation caps on large monorepos).
+        let mut visited_paths: FxHashSet<String> = FxHashSet::default();
+        let mut frontier: Vec<String> = modules
+            .values()
+            .map(|(fp, _)| fp.clone())
+            .filter(|fp| !fp.is_empty() && visited_paths.insert(fp.clone()))
+            .collect();
+
+        for _depth in 0..8 {
+            if frontier.is_empty() {
+                break;
+            }
+            let mut next_frontier: Vec<String> = Vec::new();
+            for chunk in frontier.chunks(40) {
+                let chunk_in = build_cypher_in_list(chunk.iter().map(String::as_str));
+                let dep_q = format!(
+                    "MATCH (af:File)-[:DEPENDS_ON]->(bf:File) \
+                     WHERE af.path IN [{chunk_in}] \
+                     RETURN af.path, bf.path LIMIT 4000"
+                );
+                if let Ok(dep_res) = self.store.execute_cypher(&dep_q, &BTreeMap::new()) {
+                    for row in &dep_res.rows {
+                        let ap = normalize_slashes(val_str(&row[0]));
+                        let bp = normalize_slashes(val_str(&row[1]));
+                        if let (Some(a), Some(b)) = (
+                            mod_path_to_name.get(ap.as_ref()),
+                            mod_path_to_name.get(bp.as_ref()),
+                        ) && a != b
+                        {
+                            adj.entry(a.clone()).or_default().insert(b.clone());
+                            if visited_paths.insert(bp.as_ref().to_owned()) {
+                                next_frontier.push(bp.into_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = next_frontier;
+        }
+    }
+
     fn expand_outbound_side_effects(&self, fn_ids: &BTreeSet<String>) -> Vec<String> {
         if fn_ids.is_empty() {
             return Vec::new();
@@ -658,12 +894,12 @@ impl<'a> AnalysisService<'a> {
              OPTIONAL MATCH (owner:Type)-[:HAS_METHOD]->(fn) \
              OPTIONAL MATCH (calleeOwner:Type)-[:HAS_METHOD]->(callee) \
              RETURN coalesce(owner.name, ''), fn.name, type(r), coalesce(calleeOwner.name, ''), \
-                    coalesce(callee.name, '') LIMIT 40"
+                    coalesce(callee.name, '') LIMIT 140"
         );
         let Ok(res) = self.store.execute_cypher(&q, &BTreeMap::new()) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut scored: Vec<(u8, String)> = Vec::new();
         let mut seen = FxHashSet::default();
         for row in &res.rows {
             let co = val_str(&row[0]);
@@ -678,10 +914,27 @@ impl<'a> AnalysisService<'a> {
             let right = qual_name(to_o, to_n);
             let item = format!("{left} -[{rel}]-> {right}");
             if seen.insert(item.clone()) {
-                out.push(item);
+                // Prioritize cross-service/event/cache/queue side effects over generic repository CRUD.
+                let prio = if !rel.eq_ignore_ascii_case("CALLS") {
+                    0
+                } else if !to_o.is_empty()
+                    && to_o != co
+                    && !to_o.ends_with("Repository")
+                    && !to_o.contains("Logger")
+                {
+                    1
+                } else if to_o == co {
+                    2
+                } else if to_o.ends_with("Repository") {
+                    4
+                } else {
+                    3
+                };
+                scored.push((prio, item));
             }
         }
-        out
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().take(12).map(|(_, s)| s).collect()
     }
 
     fn expand_inbound_callers(&self, target_ids: &BTreeSet<String>) -> Vec<String> {
@@ -695,7 +948,7 @@ impl<'a> AnalysisService<'a> {
              OPTIONAL MATCH (callerOwner:Type)-[:HAS_METHOD]->(caller) \
              OPTIONAL MATCH (targetOwner:Type)-[:HAS_METHOD]->(target) \
              RETURN coalesce(callerOwner.name, ''), coalesce(caller.name, ''), type(r), \
-                    coalesce(targetOwner.name, ''), coalesce(target.name, '') LIMIT 40"
+                    coalesce(targetOwner.name, ''), coalesce(target.name, '') LIMIT 25"
         );
         let Ok(res) = self.store.execute_cypher(&q, &BTreeMap::new()) else {
             return Vec::new();
@@ -703,6 +956,9 @@ impl<'a> AnalysisService<'a> {
         let mut out = Vec::new();
         let mut seen = FxHashSet::default();
         for row in &res.rows {
+            if out.len() >= 10 {
+                break;
+            }
             let co = val_str(&row[0]);
             let cn = val_str(&row[1]);
             let rel = val_str(&row[2]);
@@ -732,7 +988,19 @@ impl<'a> AnalysisService<'a> {
             let mut rule_new = 0usize;
             let mut rule_error = false;
             let mut traps_by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            match self.store.execute_cypher(&rule.query, &BTreeMap::new()) {
+            if rule.query.trim().is_empty() {
+                for key in &rule.baseline_keys {
+                    let mut parts = key.splitn(3, '|');
+                    let file = normalize_slashes(parts.next().unwrap_or("")).into_owned();
+                    let sym = parts.next().unwrap_or("").to_owned();
+                    if !file.is_empty()
+                        && (subgraph_files.is_empty() || subgraph_files.contains(&file))
+                    {
+                        traps_by_file.entry(file).or_default().insert(sym);
+                    }
+                }
+            } else {
+                match self.store.execute_cypher(&rule.query, &BTreeMap::new()) {
                 Ok(res) => {
                     let file_idx = res
                         .columns
@@ -817,6 +1085,7 @@ impl<'a> AnalysisService<'a> {
                 Err(_) => {
                     rule_error = true;
                 }
+                }
             }
             new_violations += rule_new;
             active_rules.push(ContextActiveRule {
@@ -837,7 +1106,7 @@ impl<'a> AnalysisService<'a> {
                     file,
                     gate_id: rule.id.clone(),
                     legacy_symbols: syms.into_iter().collect(),
-                    note: "TOLERATED LEGACY DEBT: do NOT imitate this pattern in new/modified methods; follow activeRules remediation.".to_owned(),
+                    note: "TOLERATED LEGACY DEBT: do NOT imitate.".to_owned(),
                 });
             }
         }
@@ -876,6 +1145,7 @@ fn merge_anchor_hit(
     probe: &str,
     concepts: &[String],
     tokens: &[String],
+    include_tests: bool,
 ) {
     if m.node_id.is_empty() {
         return;
@@ -885,17 +1155,39 @@ fn merge_anchor_hit(
         .as_deref()
         .map(|p| normalize_slashes(p).into_owned())
         .unwrap_or_default();
+    if !include_tests && is_test_path(&fp) {
+        return;
+    }
     let lower = m.name.to_ascii_lowercase();
-    let mut bonus = 0.0f32;
+    let lower_full = m.full_name.to_ascii_lowercase();
+    let lower_fp = fp.to_ascii_lowercase();
+    let mut bonus = match m.kind.as_str() {
+        "Endpoint" | "Function" => 0.50,
+        "Table" | "Type" => 0.30,
+        "Member" => -0.60,
+        _ => 0.0,
+    };
+    if is_generated_or_migration_path(&lower_fp) {
+        bonus -= 1.50;
+    }
     for tok in tokens {
-        if lower.contains(tok.as_str()) {
+        let t = tok.to_ascii_lowercase();
+        if lower.contains(&t) || lower_full.contains(&t) {
             bonus += 0.25;
+        }
+        if lower_fp.contains(&t) {
+            bonus += 0.15;
+        }
+    }
+    for c in concepts {
+        if c.len() >= 5 && (lower.contains(&c.to_ascii_lowercase()) || lower_full.contains(&c.to_ascii_lowercase())) {
+            bonus += 0.45;
         }
     }
     let eff_score = m.score + bonus;
     let concept = concepts
         .iter()
-        .find(|c| lower.contains(&c.to_ascii_lowercase()))
+        .find(|c| lower.contains(&c.to_ascii_lowercase()) || lower_full.contains(&c.to_ascii_lowercase()))
         .cloned()
         .unwrap_or_else(|| probe.to_owned());
 
@@ -971,6 +1263,12 @@ fn score_owner_group(
     if owner_key.ends_with("Controller") || owner_key.ends_with("Resolver") {
         score -= 8;
     }
+    if owner_key.ends_with("Command")
+        || file_path.contains("/migrations/")
+        || file_path.contains("/commands/")
+    {
+        score -= 10;
+    }
     if owner_key.to_ascii_lowercase().contains(&table_name.to_ascii_lowercase()) {
         score += 8;
     }
@@ -980,7 +1278,7 @@ fn score_owner_group(
 
     let methods = by_fn
         .into_iter()
-        .take(7)
+        .take(5)
         .map(|(fn_name, (w, r, ln))| {
             let tag = match (w, r) {
                 (true, true) => "RW",
@@ -1008,9 +1306,9 @@ fn build_pairwise_module_verdicts(
     module_names: &[String],
     adj: &FxHashMap<String, BTreeSet<String>>,
 ) -> Vec<String> {
-    let mut verdicts = Vec::new();
+    let mut prioritized: Vec<(u8, String)> = Vec::new();
     if module_names.len() < 2 {
-        return verdicts;
+        return Vec::new();
     }
     for (i, consumer) in module_names.iter().enumerate() {
         for (j, target) in module_names.iter().enumerate() {
@@ -1018,20 +1316,30 @@ fn build_pairwise_module_verdicts(
                 continue;
             }
             if adj.get(consumer).is_some_and(|deps| deps.contains(target)) {
-                verdicts.push(format!("ALREADY_IMPORTED: {consumer} already imports {target}."));
+                prioritized.push((
+                    1,
+                    format!("ALREADY_IMPORTED: {consumer} already imports {target}."),
+                ));
             } else if let Some(path) = shortest_module_path(adj, target, consumer) {
-                verdicts.push(format!(
-                    "CYCLE_WARNING: Importing {target} into {consumer} creates a circular dependency ({} -> {target}).",
-                    path.join(" -> ")
+                prioritized.push((
+                    0,
+                    format!(
+                        "CYCLE_WARNING: Importing {target} into {consumer} creates a circular dependency ({} -> {target}).",
+                        path.join(" -> ")
+                    ),
                 ));
             } else {
-                verdicts.push(format!(
-                    "SAFE_DIRECT_IMPORT: {consumer} can import {target} directly (0 reverse paths in module graph)."
+                prioritized.push((
+                    2,
+                    format!(
+                        "SAFE_DIRECT_IMPORT: {consumer} can import {target} directly (0 reverse paths in module graph; no need to inspect other *.module.ts files)."
+                    ),
                 ));
             }
         }
     }
-    verdicts
+    prioritized.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    prioritized.into_iter().take(8).map(|(_, v)| v).collect()
 }
 
 fn shortest_module_path(
@@ -1106,7 +1414,7 @@ fn build_read_plan(
             });
         }
     }
-    plan.truncate(6);
+    plan.truncate(4);
     plan
 }
 
@@ -1132,6 +1440,33 @@ fn parent_dir_prefix(path: &str) -> String {
         return String::new();
     };
     dir.rsplit_once('/').map_or(dir, |(grand, _)| grand).to_owned()
+}
+
+fn is_generated_or_migration_path(lower_path: &str) -> bool {
+    lower_path.contains("/generated/")
+        || lower_path.contains("/generated-metadata/")
+        || lower_path.contains("/migrations/")
+        || lower_path.contains("/upgrade-version-command/")
+        || lower_path.ends_with(".graphql")
+        || lower_path.ends_with(".pb.go")
+        || lower_path.ends_with(".generated.ts")
+}
+
+fn is_test_path(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.contains("/__tests__/")
+        || lower.contains("/tests/")
+        || lower.contains("/test/")
+        || lower.contains("-e2e-testing/")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".spec.tsx")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with("_test.go")
+        || lower.ends_with("_test.py")
 }
 
 fn is_stop_word(word: &str) -> bool {

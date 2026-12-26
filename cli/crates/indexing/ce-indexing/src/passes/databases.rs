@@ -1776,9 +1776,22 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
         // Incremental fallback: hydrated repository types (e.g. Spring Data `ArticleRepository`,
         // `OwnerRepository`) carry no `type_hints` in scratch, but their `UsesType -> Entity`
         // (`Entity -[:PersistedIn]-> Table`) or direct `ReadsFrom`/`WritesTo -> Table` edges are
-        // already persisted in SQLite.
+        // already persisted in SQLite. Restrict strictly to interfaces or repository/DAO types so
+        // domain services (e.g. `FileStorageService`, `PublicDomainService`) whose rolled-up
+        // `WRITES_TO -> Table` edges were persisted by `DerivedEdgesPass` are never misclassified
+        // as direct ORM repositories on incremental scans.
+        let is_hydrated_repo_type = match ctx.graph.data(type_idx) {
+            NodeData::Type(tp) => {
+                tp.kind == ce_ontology::TypeKind::Interface || {
+                    let low = ctx.graph.node(type_idx).name.to_ascii_lowercase();
+                    low.ends_with("repository") || low.ends_with("repo") || low.ends_with("dao")
+                }
+            }
+            _ => false,
+        };
         if matched_tbl.is_none()
             && !ctx.scratch.type_hints.contains_key(&type_idx)
+            && is_hydrated_repo_type
         {
             let mut single_tbl: Option<NodeIdx> = None;
             let mut ambiguous = false;

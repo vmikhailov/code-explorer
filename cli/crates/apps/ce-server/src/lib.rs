@@ -10,7 +10,7 @@ pub mod tools;
 pub mod toon_yaml;
 pub mod workspace;
 
-pub use dispatcher::CodeExplorerDispatcher;
+pub use dispatcher::{CodeExplorerDispatcher, load_context_gate_rules};
 pub use protocol::{CallToolResult, ContentBlock, JsonRpcRequest, JsonRpcResponse, ToolDefinition};
 pub use server::{McpServer, ToolDispatcher};
 pub use tools::{tool_definitions, tools_list_result};

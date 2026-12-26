@@ -160,3 +160,62 @@ fn get_task_context_returns_anchors_canonical_owner_side_effects_and_ratcheted_l
     assert!(yaml.contains("SIG-CTX-001"), "yaml:\n{yaml}");
     assert!(yaml.contains("TOLERATED LEGACY DEBT"), "yaml:\n{yaml}");
 }
+
+#[test]
+fn context_pack_resolves_v2_file_based_module_wiring_and_cycles() {
+    let db = TempDb::new("file_mod_wiring");
+    let typ = NodeKind::Type.id();
+    let fun = NodeKind::Function.id();
+    let file = NodeKind::File.id();
+
+    let has_method = RelationshipKind::HasMethod.id();
+    let depends_on = RelationshipKind::DependsOn.id();
+
+    db.store()
+        .seed_test_sql(&format!(
+            "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
+               (1, 'f:orders_mod', {file}, 'orders.module.ts', 'src/orders/orders.module.ts', 'src/orders/orders.module.ts', jsonb('{{}}')),
+               (2, 'f:orders_svc', {file}, 'orders.service.ts', 'src/orders/orders.service.ts', 'src/orders/orders.service.ts', jsonb('{{}}')),
+               (3, 'f:billing_mod', {file}, 'billing.module.ts', 'src/billing/billing.module.ts', 'src/billing/billing.module.ts', jsonb('{{}}')),
+               (4, 'f:billing_svc', {file}, 'billing.service.ts', 'src/billing/billing.service.ts', 'src/billing/billing.service.ts', jsonb('{{}}')),
+               (5, 't:orders_mod', {typ}, 'OrdersModule', 'src/orders/orders.module.ts', 'src/orders/orders.module.ts', jsonb('{{\"start_line\":3}}')),
+               (6, 't:orders_svc', {typ}, 'OrdersService', 'src/orders/orders.service.ts', 'src/orders/orders.service.ts', jsonb('{{\"start_line\":4}}')),
+               (7, 'fn:cancel_order', {fun}, 'cancelOrder', 'src/orders/orders.service.ts', 'src/orders/orders.service.ts', jsonb('{{\"start_line\":10}}')),
+               (8, 't:billing_mod', {typ}, 'BillingModule', 'src/billing/billing.module.ts', 'src/billing/billing.module.ts', jsonb('{{\"start_line\":3}}')),
+               (9, 't:billing_svc', {typ}, 'BillingService', 'src/billing/billing.service.ts', 'src/billing/billing.service.ts', jsonb('{{\"start_line\":4}}')),
+               (10, 'fn:refund_billing', {fun}, 'refundBilling', 'src/billing/billing.service.ts', 'src/billing/billing.service.ts', jsonb('{{\"start_line\":12}}'));
+             INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+               (6, 7, {has_method}, jsonb('{{}}')),
+               (9, 10, {has_method}, jsonb('{{}}')),
+               (1, 2, {depends_on}, jsonb('{{}}')),
+               (3, 4, {depends_on}, jsonb('{{}}')),
+               (1, 3, {depends_on}, jsonb('{{}}'));"
+        ))
+        .expect("seed file-based module wiring graph");
+
+    let req = ContextPackRequest::new("cancel order refund billing");
+    let svc = AnalysisService::new(db.store());
+    let pack = svc
+        .build_task_context_pack(&req)
+        .expect("build_task_context_pack");
+    let wiring = pack
+        .module_wiring_and_cycle_safety
+        .expect("expected file-based moduleWiringAndCycleSafety");
+
+    assert!(
+        wiring
+            .import_safety_verdicts
+            .iter()
+            .any(|v| v.contains("ALREADY_IMPORTED: OrdersModule already imports BillingModule")),
+        "verdicts={:?}",
+        wiring.import_safety_verdicts
+    );
+    assert!(
+        wiring
+            .import_safety_verdicts
+            .iter()
+            .any(|v| v.contains("CYCLE_WARNING: Importing OrdersModule into BillingModule")),
+        "verdicts={:?}",
+        wiring.import_safety_verdicts
+    );
+}

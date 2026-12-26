@@ -11,13 +11,17 @@ mod platform_wiring;
 mod workspace_init;
 mod xray_cmd;
 
-use ce_analysis::{AnalysisService, DependencyScope, OutputFormat as AnalysisFormat, format_report};
+use ce_analysis::{
+    AnalysisService, ContextPackRequest, DependencyScope, OutputFormat as AnalysisFormat,
+    format_report,
+};
 use ce_gates::{
     GateCategory, GateExecutionEngine, GateFilter, InvariantDimension, InvariantScope,
 };
-use ce_intent::{TaskContextRequest, get_task_context};
 use ce_parser_sdk::ParserRegistry;
-use ce_server::{CodeExplorerDispatcher, McpServer, resolve_workspace};
+use ce_server::{
+    CodeExplorerDispatcher, McpServer, load_context_gate_rules, resolve_workspace,
+};
 use ce_storage::GraphStore;
 use cli::{
     Cli, Command, GateCommand, GateOutputFormat, MapOutputFormat, OutputFormat, QueryOutputFormat,
@@ -1573,13 +1577,14 @@ fn cmd_context(
     format: OutputFormat,
 ) -> Result<ExitCode, String> {
     let (paths, store) = open_store(db, dir)?;
-    let mut req = TaskContextRequest::new(query);
-    req.workspace_root = Some(paths.root);
-    if let Some(p) = project {
-        req.project_filter = Some(p.to_owned());
-    }
-    let bundle = get_task_context(&store, &req).map_err(|e| e.to_string())?;
-    print_formatted(&bundle, format)?;
+    let mut req = ContextPackRequest::new(query);
+    req.include_gates = true;
+    req.gate_rules = load_context_gate_rules(&paths.root);
+    let svc = AnalysisService::new(&store);
+    let pack = svc
+        .build_task_context_pack_filtered(&req, project, false)
+        .map_err(|e| e.to_string())?;
+    print_formatted(&pack, format)?;
     Ok(ExitCode::SUCCESS)
 }
 

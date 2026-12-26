@@ -6,7 +6,10 @@ use crate::server::ToolDispatcher;
 use crate::workspace::{
     WorkspacePaths, convert_file_uri_to_path, find_workspace_in_dir, resolve_workspace,
 };
-use ce_analysis::{AnalysisService, DependencyScope, OutputFormat, format_report};
+use ce_analysis::{
+    AnalysisService, ContextGateRule, ContextPackRequest, DependencyScope, OutputFormat,
+    format_report,
+};
 use ce_blueprint::{
     ExtractOptions, RearchitectSpec, blueprint_status, dump_blueprint_structure, extract_blueprint,
     load_blueprint_file, next_work_unit, rearchitect_blueprint, save_blueprint_file,
@@ -17,13 +20,12 @@ use ce_gates::{
     GateFilter, InvariantDimension, InvariantScope,
 };
 use ce_indexing::{IndexOptions, IndexerV2, SemanticsRegistry};
-use ce_intent::{TaskContextRequest, get_task_context};
 use ce_ontology::{ArchitectureViewKind, DiagramFormat, DiagramType, NodeKind};
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -757,21 +759,20 @@ impl CodeExplorerDispatcher {
 
         let (paths, store) = require_store!(self, args);
 
-        let mut req = TaskContextRequest::new(query);
-        req.workspace_root = Some(paths.root.clone());
-        if let Some(proj) = str_arg(args, "projectFilter") {
-            req.project_filter = Some(proj.to_owned());
-        }
+        let mut req = ContextPackRequest::new(query);
         if let Some(max_anchors) = args.get("maxAnchors").and_then(Value::as_u64) {
-            req.max_symbols = (max_anchors as usize).clamp(3, 50);
+            req.max_anchors = (max_anchors as usize).clamp(3, 15);
         }
-        req.include_tests = bool_arg(args, "includeTests", false);
+        req.include_gates = bool_arg(args, "includeGates", true);
+        if req.include_gates {
+            req.gate_rules = load_context_gate_rules(&paths.root);
+        }
+        let project_filter = str_arg(args, "projectFilter");
+        let include_tests = bool_arg(args, "includeTests", false);
 
-        match get_task_context(&store, &req) {
-            Ok(mut bundle) => {
-                bundle.guardrails = collect_task_guardrails(&paths.root, &bundle.files);
-                format_yaml(&bundle)
-            }
+        let svc = AnalysisService::new(&store);
+        match svc.build_task_context_pack_filtered(&req, project_filter, include_tests) {
+            Ok(pack) => format_yaml(&pack),
             Err(e) => CallToolResult::error(e.to_string()),
         }
     }
@@ -1437,38 +1438,32 @@ fn format_gate_report(
     })
 }
 
-fn collect_task_guardrails(
-    workspace_root: & std::path::Path,
-    files: &[ce_intent::RankedFile],
-) -> Vec<ce_intent::TaskGuardrailEntry> {
+/// Loads active workspace SIG rules and their tolerated baseline traps for fast
+/// zero-Cypher guardrail annotation in `AnalysisService::build_task_context_pack`.
+pub fn load_context_gate_rules(workspace_root: &std::path::Path) -> Vec<ContextGateRule> {
     let repo = FileGateRepository::new(workspace_root);
     let Ok(gates) = repo.get_all_gates() else {
         return Vec::new();
     };
-    let file_set: std::collections::HashSet<&str> =
-        files.iter().map(|f| f.file_path.as_str()).collect();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(gates.len());
     for gate in gates {
-        let debt = repo
-            .load_baseline(&gate)
-            .ok()
-            .flatten()
-            .map(|b| {
-                b.entries
-                    .iter()
-                    .filter(|e| {
-                        e.file
-                            .as_deref()
-                            .is_some_and(|fp| file_set.contains(fp))
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        out.push(ce_intent::TaskGuardrailEntry {
-            gate_id: gate.id,
+        let mut baseline_keys = BTreeSet::new();
+        if let Ok(Some(baseline)) = repo.load_baseline(&gate) {
+            for entry in baseline.entries {
+                let file = entry.file.as_deref().unwrap_or("").replace('\\', "/");
+                let sym = entry.symbol.as_deref().unwrap_or("");
+                let target = entry.target.as_deref().unwrap_or("");
+                if !file.is_empty() {
+                    baseline_keys.insert(format!("{file}|{sym}|{target}"));
+                }
+            }
+        }
+        out.push(ContextGateRule {
+            id: gate.id,
             name: gate.name,
-            severity: gate.severity.as_str().to_owned(),
-            baseline_debt_on_files: debt,
+            remediation: gate.remediation.unwrap_or_default(),
+            query: String::new(),
+            baseline_keys,
         });
     }
     out
