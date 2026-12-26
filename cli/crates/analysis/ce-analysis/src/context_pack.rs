@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::error::Result;
 use crate::helpers::{build_cypher_in_list, normalize_slashes};
 use crate::models::to_yaml;
-use crate::service::{AnalysisService, tokenize_identifier, val_i64, val_str};
+use crate::service::{AnalysisService, tokenize_identifier, val_bool, val_i64, val_str};
 
 const STOP_WORDS_CSV: &str = "the and for with from into when after before should must ensure make sure all any that this add implement fix update support handle create new existing only also without across via return returns method function service class file code workspace an is are was were be been by on in to of or as at up out off clean cleanup properly associated related";
 const ACTION_VERBS_CSV: &str = "revoke revoked delete deleted remove removed suspend suspended register upgrade trigger sync enable disable reset validate";
@@ -214,6 +214,7 @@ impl<'a> AnalysisService<'a> {
         let trimmed = req.query.trim();
         let clamped_anchors = req.max_anchors.clamp(3, 15);
         let (concepts, domain_tokens) = extract_search_concepts(trimmed);
+        let file_flags = self.load_file_classifications();
         let anchors_raw = self.resolve_context_anchors(
             trimmed,
             &concepts,
@@ -221,6 +222,7 @@ impl<'a> AnalysisService<'a> {
             clamped_anchors,
             project_filter,
             include_tests,
+            &file_flags,
         )?;
 
         let mut fn_ids: BTreeSet<String> = BTreeSet::new();
@@ -262,13 +264,17 @@ impl<'a> AnalysisService<'a> {
             &concepts,
             &domain_tokens,
             &all_fn_ids,
+            &file_flags,
             &mut subgraph_files,
         );
         all_fn_ids.extend(owner_fn_ids);
         service_types.extend(owner_names);
 
-        let module_wiring =
-            self.build_module_wiring_and_cycle_safety(&service_types, &mut subgraph_files);
+        let module_wiring = self.build_module_wiring_and_cycle_safety(
+            &service_types,
+            &file_flags,
+            &mut subgraph_files,
+        );
         let outbound_side_effects = self.expand_outbound_side_effects(&all_fn_ids);
         let inbound_callers_and_routes = self.expand_inbound_callers(&all_target_ids);
         let guardrails = if req.include_gates && !req.gate_rules.is_empty() {
@@ -297,6 +303,29 @@ impl<'a> AnalysisService<'a> {
         to_yaml(&pack)
     }
 
+    fn load_file_classifications(&self) -> FileClassifications {
+        let mut out = FileClassifications::default();
+        let q = "MATCH (f:File) \
+                 WHERE coalesce(f.is_test, false) = true OR coalesce(f.is_generated, false) = true \
+                 RETURN f.path, coalesce(f.is_test, false), coalesce(f.is_generated, false)";
+        if let Ok(res) = self.store.execute_cypher(q, &BTreeMap::new()) {
+            for row in &res.rows {
+                let fp = normalize_slashes(val_str(&row[0])).to_ascii_lowercase();
+                if fp.is_empty() {
+                    continue;
+                }
+                if val_bool(&row[1]) {
+                    out.test_files.insert(fp.clone());
+                }
+                if val_bool(&row[2]) {
+                    out.generated_files.insert(fp);
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn resolve_context_anchors(
         &self,
         full_query: &str,
@@ -305,6 +334,7 @@ impl<'a> AnalysisService<'a> {
         max_anchors: usize,
         project_filter: Option<&str>,
         include_tests: bool,
+        file_flags: &FileClassifications,
     ) -> Result<Vec<AnchorHit>> {
         let mut by_id: FxHashMap<String, AnchorHit> = FxHashMap::default();
         let mut probes: Vec<String> = vec![full_query.to_owned()];
@@ -322,7 +352,15 @@ impl<'a> AnalysisService<'a> {
         for probe in &probes {
             let hits = self.store.find_symbols(probe, None, project_filter, 25)?;
             for m in hits {
-                merge_anchor_hit(&mut by_id, m, probe, concepts, domain_tokens, include_tests);
+                merge_anchor_hit(
+                    &mut by_id,
+                    m,
+                    probe,
+                    concepts,
+                    domain_tokens,
+                    include_tests,
+                    file_flags,
+                );
             }
         }
 
@@ -484,6 +522,7 @@ impl<'a> AnalysisService<'a> {
         concepts: &[String],
         domain_tokens: &[String],
         all_fn_ids: &BTreeSet<String>,
+        file_flags: &FileClassifications,
         subgraph_files: &mut BTreeSet<String>,
     ) -> TablesOwnershipResult {
         let mut table_ids: BTreeSet<String> = BTreeSet::new();
@@ -578,7 +617,8 @@ impl<'a> AnalysisService<'a> {
         }
 
         let rw_q = format!(
-            "MATCH (t:Table)<-[r:WRITES_TO|READS_FROM]-(fn:Function) WHERE t.id IN [{id_list}] \
+            "MATCH (t:Table)<-[r:WRITES_TO|READS_FROM]-(fn:Function) \
+             WHERE t.id IN [{id_list}] AND NOT coalesce(fn.is_test, false) \
              OPTIONAL MATCH (fn)<-[:HAS_METHOD]-(owner:Type) \
              RETURN t.name, type(r), fn.id, fn.name, coalesce(owner.name, ''), \
                     coalesce(fn.file_path, owner.file_path, ''), coalesce(fn.start_line, 0)"
@@ -596,7 +636,7 @@ impl<'a> AnalysisService<'a> {
             let owner = val_str(&row[4]);
             let fp = normalize_slashes(val_str(&row[5])).into_owned();
             let line = val_i64(&row[6]);
-            if tname.is_empty() || fn_name.is_empty() || is_test_path(&fp) {
+            if tname.is_empty() || fn_name.is_empty() || file_flags.is_test(&fp) {
                 continue;
             }
             by_table.entry(tname.to_owned()).or_default().push(AccessRow {
@@ -654,7 +694,7 @@ impl<'a> AnalysisService<'a> {
             let others = scored
                 .iter()
                 .skip(1)
-                .filter(|o| !is_generated_or_migration_path(&o.file_path.to_ascii_lowercase()))
+                .filter(|o| !file_flags.is_generated_or_migration(&o.file_path))
                 .take(1)
                 .map(|o| {
                     if o.file_path.is_empty() {
@@ -686,6 +726,7 @@ impl<'a> AnalysisService<'a> {
     fn build_module_wiring_and_cycle_safety(
         &self,
         candidate_services: &BTreeSet<String>,
+        file_flags: &FileClassifications,
         subgraph_files: &mut BTreeSet<String>,
     ) -> Option<ModuleWiringSummary> {
         if candidate_services.is_empty() {
@@ -695,6 +736,7 @@ impl<'a> AnalysisService<'a> {
         let q = format!(
             "MATCH (mod:Type)-[:USES_TYPE]->(svc:Type) \
              WHERE mod.name ENDS WITH 'Module' AND svc.name IN [{in_list}] \
+               AND NOT coalesce(mod.is_test, false) \
              RETURN svc.name, mod.name, coalesce(mod.file_path, mod.path, '') LIMIT 30"
         );
         let mut modules: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
@@ -705,7 +747,7 @@ impl<'a> AnalysisService<'a> {
                 let svc = val_str(&row[0]);
                 let mod_name = val_str(&row[1]);
                 let fp = normalize_slashes(val_str(&row[2])).into_owned();
-                if svc.is_empty() || mod_name.is_empty() || is_test_path(&fp) {
+                if svc.is_empty() || mod_name.is_empty() || file_flags.is_test(&fp) {
                     continue;
                 }
                 let entry = modules
@@ -735,6 +777,7 @@ impl<'a> AnalysisService<'a> {
             // Rust v2 graph layout stores DI/module imports as File -[:DEPENDS_ON]-> File.
             self.populate_file_based_module_wiring(
                 &in_list,
+                file_flags,
                 &mut modules,
                 &mut adj,
                 subgraph_files,
@@ -770,12 +813,13 @@ impl<'a> AnalysisService<'a> {
     fn populate_file_based_module_wiring(
         &self,
         svc_in_list: &str,
+        file_flags: &FileClassifications,
         modules: &mut BTreeMap<String, (String, BTreeSet<String>)>,
         adj: &mut FxHashMap<String, BTreeSet<String>>,
         subgraph_files: &mut BTreeSet<String>,
     ) {
         let svc_q = format!(
-            "MATCH (svc:Type) WHERE svc.name IN [{svc_in_list}] \
+            "MATCH (svc:Type) WHERE svc.name IN [{svc_in_list}] AND NOT coalesce(svc.is_test, false) \
              RETURN svc.name, coalesce(svc.file_path, svc.path, '') LIMIT 40"
         );
         let Ok(svc_res) = self.store.execute_cypher(&svc_q, &BTreeMap::new()) else {
@@ -785,7 +829,7 @@ impl<'a> AnalysisService<'a> {
         for row in &svc_res.rows {
             let sname = val_str(&row[0]);
             let spath = normalize_slashes(val_str(&row[1])).into_owned();
-            if sname.is_empty() || spath.is_empty() || is_test_path(&spath) {
+            if sname.is_empty() || spath.is_empty() || file_flags.is_test(&spath) {
                 continue;
             }
             path_to_svcs.entry(spath).or_default().push(sname.to_owned());
@@ -794,7 +838,7 @@ impl<'a> AnalysisService<'a> {
             return;
         }
 
-        let mod_types_q = "MATCH (m:Type) WHERE m.name ENDS WITH 'Module' \
+        let mod_types_q = "MATCH (m:Type) WHERE m.name ENDS WITH 'Module' AND NOT coalesce(m.is_test, false) \
                            RETURN m.name, coalesce(m.file_path, m.path, '') LIMIT 2500";
         let Ok(mod_types_res) = self.store.execute_cypher(mod_types_q, &BTreeMap::new()) else {
             return;
@@ -803,7 +847,7 @@ impl<'a> AnalysisService<'a> {
         for row in &mod_types_res.rows {
             let mname = val_str(&row[0]);
             let mpath = normalize_slashes(val_str(&row[1])).into_owned();
-            if mname.is_empty() || mpath.is_empty() || is_test_path(&mpath) {
+            if mname.is_empty() || mpath.is_empty() || file_flags.is_test(&mpath) {
                 continue;
             }
             mod_path_to_name.entry(mpath).or_insert_with(|| mname.to_owned());
@@ -1139,6 +1183,28 @@ struct AnchorHit {
     score: f32,
 }
 
+#[derive(Default)]
+struct FileClassifications {
+    test_files: FxHashSet<String>,
+    generated_files: FxHashSet<String>,
+}
+
+impl FileClassifications {
+    fn is_test(&self, path: &str) -> bool {
+        !path.is_empty() && self.test_files.contains(&normalize_slashes(path).to_ascii_lowercase())
+    }
+
+    fn is_generated_or_migration(&self, path: &str) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let lower = normalize_slashes(path).to_ascii_lowercase();
+        self.generated_files.contains(&lower)
+            || lower.contains("/migrations/")
+            || lower.contains("/upgrade-version-command/")
+    }
+}
+
 fn merge_anchor_hit(
     by_id: &mut FxHashMap<String, AnchorHit>,
     m: SymbolMatch,
@@ -1146,6 +1212,7 @@ fn merge_anchor_hit(
     concepts: &[String],
     tokens: &[String],
     include_tests: bool,
+    file_flags: &FileClassifications,
 ) {
     if m.node_id.is_empty() {
         return;
@@ -1155,7 +1222,7 @@ fn merge_anchor_hit(
         .as_deref()
         .map(|p| normalize_slashes(p).into_owned())
         .unwrap_or_default();
-    if !include_tests && is_test_path(&fp) {
+    if !include_tests && (m.is_test || file_flags.is_test(&fp)) {
         return;
     }
     let lower = m.name.to_ascii_lowercase();
@@ -1167,7 +1234,7 @@ fn merge_anchor_hit(
         "Member" => -0.60,
         _ => 0.0,
     };
-    if is_generated_or_migration_path(&lower_fp) {
+    if file_flags.is_generated_or_migration(&fp) {
         bonus -= 1.50;
     }
     for tok in tokens {
@@ -1440,33 +1507,6 @@ fn parent_dir_prefix(path: &str) -> String {
         return String::new();
     };
     dir.rsplit_once('/').map_or(dir, |(grand, _)| grand).to_owned()
-}
-
-fn is_generated_or_migration_path(lower_path: &str) -> bool {
-    lower_path.contains("/generated/")
-        || lower_path.contains("/generated-metadata/")
-        || lower_path.contains("/migrations/")
-        || lower_path.contains("/upgrade-version-command/")
-        || lower_path.ends_with(".graphql")
-        || lower_path.ends_with(".pb.go")
-        || lower_path.ends_with(".generated.ts")
-}
-
-fn is_test_path(path: &str) -> bool {
-    if path.is_empty() {
-        return false;
-    }
-    let lower = path.to_ascii_lowercase();
-    lower.contains("/__tests__/")
-        || lower.contains("/tests/")
-        || lower.contains("/test/")
-        || lower.contains("-e2e-testing/")
-        || lower.ends_with(".spec.ts")
-        || lower.ends_with(".spec.tsx")
-        || lower.ends_with(".test.ts")
-        || lower.ends_with(".test.tsx")
-        || lower.ends_with("_test.go")
-        || lower.ends_with("_test.py")
 }
 
 fn is_stop_word(word: &str) -> bool {
