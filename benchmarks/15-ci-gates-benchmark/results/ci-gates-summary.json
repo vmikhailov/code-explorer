@@ -235,5 +235,38 @@
       "SIG-CI-L3-10": 9
     },
     "call_edges_loaded": 119842
+  },
+  {
+    "engine": "gortex",
+    "repo_commit": "12e8fae4",
+    "status": "ok",
+    "cold_index_s": 791.761,
+    "gates_s": 2.971,
+    "total_ci_s": 794.732,
+    "peak_ram_mb": 4241.9,
+    "disk_mb": 4104.1,
+    "l1l3_expressible": 10,
+    "l4_expressible": 0,
+    "total_expressible": 10,
+    "gate_mode": "diy_sqlite_script",
+    "native_ratchet": false,
+    "native_sarif": false,
+    "diy_glue_loc": 85,
+    "pr_patch_caught": true,
+    "violations_reported": 149,
+    "notes": "Measured in follow-up run #52207194873 after adding v0.64.15 symbol_ids dictionary join and daemon VmHWM RSS capture.",
+    "per_rule_counts": {
+      "SIG-CI-L3-01": 101,
+      "SIG-CI-L3-02": 0,
+      "SIG-CI-L3-03": 0,
+      "SIG-CI-L3-04": 0,
+      "SIG-CI-L3-05": 0,
+      "SIG-CI-L3-06": 28,
+      "SIG-CI-L3-07": 0,
+      "SIG-CI-L3-08": 1,
+      "SIG-CI-L3-09": 0,
+      "SIG-CI-L3-10": 19
+    },
+    "call_edges_loaded": 177597
   }
 ]
