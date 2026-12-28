@@ -220,13 +220,17 @@ impl<'a> AnalysisService<'a> {
         let effective_limit = limit.clamp(1, 500);
         let candidates = self.resolve_target_candidates(trimmed, file, project)?;
         if candidates.is_empty() {
+            let suggestions = self.suggest_similar_symbols(trimmed, project, 5);
             return Ok(CallersReport {
                 target: trimmed.to_string(),
+                resolved: false,
+                status: Some("symbol_not_found".to_string()),
                 include_tests,
                 total_callers: 0,
                 more_callers: 0,
                 callers: Vec::new(),
                 ambiguous_matches: Vec::new(),
+                suggestions,
             });
         }
         if !allow_all {
@@ -254,11 +258,14 @@ impl<'a> AnalysisService<'a> {
                 });
                 return Ok(CallersReport {
                     target: trimmed.to_string(),
+                    resolved: false,
+                    status: Some("ambiguous".to_string()),
                     include_tests,
                     total_callers: 0,
                     more_callers: 0,
                     callers: Vec::new(),
                     ambiguous_matches: matches,
+                    suggestions: Vec::new(),
                 });
             }
         }
@@ -384,11 +391,14 @@ impl<'a> AnalysisService<'a> {
 
         Ok(CallersReport {
             target: trimmed.to_string(),
+            resolved: true,
+            status: None,
             include_tests,
             total_callers,
             more_callers,
             callers,
             ambiguous_matches: Vec::new(),
+            suggestions: Vec::new(),
         })
     }
 

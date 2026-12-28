@@ -5,6 +5,27 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.11] - 2026-12-28
+
+### Added
+- **Live Background File Watcher & Auto-Refreshing Gates in `ce mcp` (`ce-server`, `ce-cli`)**:
+  - `ce mcp` now runs an OS-native debounced file watcher (`notify`: `ReadDirectoryChangesW` / `inotify` / `FSEvents`, zero idle CPU, opt-out via `--no-watch`) that automatically tracks the active workspace (including dynamic client roots and sticky workspaces) and incrementally refreshes `.ce/graph.db` on source/manifest edits.
+  - `check_semantic_gates` now synchronously runs a serialized incremental refresh before evaluating gates so edits made immediately prior to a gate check are always reflected without requiring a manual `scan_workspace` call first; removed the obsolete *"before checking gates"* instruction from `scan_workspace` tool descriptions.
+- **Compact MCP Coding Tool Profile (`ce-server`, `ce-cli`)**:
+  - Added `--profile coding|full` (`CE_MCP_PROFILE`, defaulting to `coding`) to `ce mcp`, advertising the 10 core coding/verification tools in `tools/list` (~1,030 tokens vs ~6,109 tokens in `full` — **5.9× lower eager schema overhead**) while keeping all 21 tools callable via `tools/call` for full backward compatibility.
+- **Cypher-SQL Schema Property Defaults (`cypher-sql`, `ce-ontology`)**:
+  - Added `PropertyDefault` schema support in `cypher-sql` (`CASE WHEN props IS NOT NULL THEN COALESCE(json_extract(...), default) END`) and registered compactly omitted boolean/counter defaults in `ce-ontology`, allowing Cypher queries and starter SIG gates to write `NOT t.is_test`, `c.is_empty`, `r.loop_depth > 0`, etc. directly without `coalesce(...)` wrappers while preserving `NULL` on unmatched `OPTIONAL MATCH` rows.
+- **VS Code Extension Improvements (`vscode-extension`)**:
+  - Added Cypher TextMate grammar & language configuration (`syntaxes/`, `language-configuration.json`), redesigned `SettingsView` with a unified `ModelPicker` (`modelOptions.ts`), and streamlined `DomainIdentifierView` and `llmBridgeService`.
+
+### Fixed
+- **Unresolved Symbol Detection in `callers` and `impact` (`ce-analysis`, `ce-server`, `ce-cli`) — fixes [#22](https://github.com/vmikhailov/code-explorer/issues/22)**:
+  - Distinguished non-existent/typo symbols from existing symbols with zero callers/dependents by returning `resolved: false`, `status: symbol_not_found`, omitting `risk_level` (instead of reporting a misleading `risk_level: NONE`), and attaching up to 5 closest symbol `suggestions` from the hybrid/trigram index.
+  - CLI `ce callers` and `ce impact` now exit with non-zero exit code `2` when the target symbol is not found while keeping exit code `0` for existing symbols with zero callers.
+  - Added tolerant MCP parameter aliases (`target`/`name`/`symbol` in `get_callers`; `symbolName`/`symbol`/`name` in `analyze_code_impact`) and wired the `clear` flag in `handle_scan_workspace`.
+- **Workspace & Gate Cleanup (`ce-gates`, `cli`)**:
+  - Removed the retired `ce-intent` crate from the Rust workspace and cleaned up starter gate queries to leverage schema property defaults.
+
 ## [2.5.10] - 2026-12-25
 
 ### Fixed

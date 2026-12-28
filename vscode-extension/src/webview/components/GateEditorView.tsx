@@ -49,6 +49,7 @@ const PLATFORMS = [
   'agnostic',
   'dotnet',
   'typescript',
+  'rust',
   'python',
   'go',
   'java',
@@ -76,7 +77,7 @@ const STARTER_TEMPLATE = {
   query:
     `MATCH (caller:Function)-[r:CALLS]->(callee:Function)\n` +
     `WHERE callee.name = 'ForbiddenMethod'\n` +
-    `  AND NOT coalesce(caller.is_test, false)\n` +
+    `  AND NOT caller.is_test\n` +
     `RETURN caller, r, callee`,
   ratchetEnabled: true,
   baselinePath: '',

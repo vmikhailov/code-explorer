@@ -1,0 +1,144 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "CodeExplorer Architecture DSL",
+  "scopeName": "source.ce-arch",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#packs" },
+    { "include": "#rule-ids" },
+    { "include": "#cypher-relationships" },
+    { "include": "#cypher-labels" },
+    { "include": "#arrows" },
+    { "include": "#capabilities" },
+    { "include": "#cypher-keywords" },
+    { "include": "#declarations" },
+    { "include": "#dsl-keywords" },
+    { "include": "#ontology-types" },
+    { "include": "#numbers" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.ce-arch",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.ce-arch",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.ce-arch",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.ce-arch", "match": "\\\\." },
+            { "name": "variable.other.interpolation.ce-arch", "match": "\\{[^}]+\\}" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.ce-arch",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            { "name": "constant.character.escape.ce-arch", "match": "\\\\." }
+          ]
+        }
+      ]
+    },
+    "packs": {
+      "patterns": [
+        {
+          "name": "entity.name.namespace.pack.ce-arch",
+          "match": "@[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+"
+        }
+      ]
+    },
+    "rule-ids": {
+      "patterns": [
+        {
+          "name": "constant.other.rule-id.ce-arch",
+          "match": "\\bSIG-[A-Z0-9]+-[A-Z0-9-]+\\b"
+        }
+      ]
+    },
+    "cypher-relationships": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.relationship.ce-arch",
+          "match": ":[A-Z][A-Z0-9_]+(?:\\|[A-Z][A-Z0-9_]+)*"
+        }
+      ]
+    },
+    "cypher-labels": {
+      "patterns": [
+        {
+          "name": "entity.name.type.label.ce-arch",
+          "match": ":[A-Z][a-zA-Z0-9_]+"
+        }
+      ]
+    },
+    "arrows": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.ce-arch",
+          "match": ":=|->|<-|↛|[|&!]"
+        }
+      ]
+    },
+    "capabilities": {
+      "patterns": [
+        {
+          "name": "support.constant.capability.ce-arch",
+          "match": "\\b(?:db\\.(?:write|read|direct_table)|raw_sql|http\\.egress|fs\\.io)\\b"
+        }
+      ]
+    },
+    "cypher-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.cypher.ce-arch",
+          "match": "\\b(?:MATCH|OPTIONAL|WHERE|WITH|RETURN|DISTINCT|ORDER\\s+BY|LIMIT|AND|OR|NOT|IN|AS|CONTAINS|STARTS\\s+WITH|ENDS\\s+WITH|EXISTS|COUNT|IS\\s+NULL|IS\\s+NOT\\s+NULL)\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "name": "storage.type.declaration.ce-arch",
+          "match": "\\b(?:architecture|layer|layers|module|modules|service|domain|capability|rule|use|def|strict_order|acyclic|isolated|unique_owner|exhaustive)\\b"
+        }
+      ]
+    },
+    "dsl-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.dsl.ce-arch",
+          "match": "\\b(?:match|allow|forbid|deny|using|exports|owns|table|tables|topic|topics|project|path|severity|ratchet|baseline|waive|reason|until|via|on|in|exists|message|none|error|warning|info|where)\\b"
+        }
+      ]
+    },
+    "ontology-types": {
+      "patterns": [
+        {
+          "name": "support.class.ontology.ce-arch",
+          "match": "\\b(?:Function|Type|Member|Scope|Endpoint|Table|Database|Topic|ExternalService|Project|File|Query|Policy|Transaction|Job|CallLiteral)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.ce-arch",
+          "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b|\\b\\d+(?:\\.\\d+)?\\b"
+        }
+      ]
+    }
+  }
+}

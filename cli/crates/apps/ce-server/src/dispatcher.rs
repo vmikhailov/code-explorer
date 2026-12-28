@@ -3,6 +3,7 @@
 use crate::handlers_extended;
 use crate::protocol::CallToolResult;
 use crate::server::ToolDispatcher;
+use crate::watcher::{McpWatcherGuard, spawn_mcp_watcher};
 use crate::workspace::{
     WorkspacePaths, convert_file_uri_to_path, find_workspace_in_dir, resolve_workspace,
 };
@@ -19,7 +20,7 @@ use ce_gates::{
     FileGateRepository, GateCategory, GateCheckReport, GateCheckResult, GateExecutionEngine,
     GateFilter, InvariantDimension, InvariantScope,
 };
-use ce_indexing::{IndexOptions, IndexerV2, SemanticsRegistry};
+use ce_indexing::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
 use ce_ontology::{ArchitectureViewKind, DiagramFormat, DiagramType, NodeKind};
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
@@ -27,7 +28,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Production MCP tool dispatcher for CodeExplorer.
 #[derive(Clone)]
@@ -37,6 +38,8 @@ pub struct CodeExplorerDispatcher {
     registry: Arc<ParserRegistry>,
     client_roots: Arc<RwLock<Vec<String>>>,
     sticky_workspace: Arc<RwLock<Option<PathBuf>>>,
+    watcher_target: Arc<RwLock<Option<WorkspacePaths>>>,
+    scan_lock: Arc<Mutex<()>>,
 }
 
 impl Default for CodeExplorerDispatcher {
@@ -47,6 +50,8 @@ impl Default for CodeExplorerDispatcher {
             registry: Arc::new(ParserRegistry::new()),
             client_roots: Arc::new(RwLock::new(Vec::new())),
             sticky_workspace: Arc::new(RwLock::new(None)),
+            watcher_target: Arc::new(RwLock::new(None)),
+            scan_lock: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -77,19 +82,108 @@ impl CodeExplorerDispatcher {
         default_db: Option<PathBuf>,
         registry: Arc<ParserRegistry>,
     ) -> Self {
+        let initial_target = if default_workspace.is_some() || default_db.is_some() {
+            resolve_workspace(default_db.as_deref(), default_workspace.as_deref()).ok()
+        } else {
+            None
+        };
         Self {
             default_workspace,
             default_db,
             registry,
             client_roots: Arc::new(RwLock::new(Vec::new())),
             sticky_workspace: Arc::new(RwLock::new(None)),
+            watcher_target: Arc::new(RwLock::new(initial_target)),
+            scan_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Starts the background OS file watcher that incrementally refreshes `.ce/graph.db`
+    /// whenever source or manifest files change in the active workspace.
+    ///
+    /// Drop the returned [`McpWatcherGuard`] to shut the watcher down cleanly.
+    pub fn start_background_watcher(&self) -> McpWatcherGuard {
+        spawn_mcp_watcher(self.clone())
+    }
+
+    pub(crate) fn has_file_parsers(&self) -> bool {
+        !self.registry.all_file_parsers().is_empty()
+    }
+
+    pub(crate) fn parser_registry(&self) -> &ParserRegistry {
+        self.registry.as_ref()
+    }
+
+    pub(crate) fn current_watch_target(&self) -> Option<WorkspacePaths> {
+        self.watcher_target.read().ok().and_then(|g| g.clone())
+    }
+
+    fn set_watch_target(&self, paths: &WorkspacePaths) {
+        if let Ok(mut guard) = self.watcher_target.write() {
+            let changed = match guard.as_ref() {
+                Some(cur) => cur.root != paths.root || cur.db_path != paths.db_path,
+                None => true,
+            };
+            if changed {
+                *guard = Some(paths.clone());
+            }
+        }
+    }
+
+    /// Serialized incremental refresh of `paths.db_path` against `paths.root`.
+    /// No-op when the workspace has no changes (~30–50ms cache hit) or when no parsers are registered.
+    pub(crate) fn refresh_workspace_if_needed(
+        &self,
+        paths: &WorkspacePaths,
+    ) -> Result<Option<IndexStats>, String> {
+        if !self.has_file_parsers() || !paths.root.is_dir() {
+            return Ok(None);
+        }
+        let _guard = self
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut opts = IndexOptions::new(&paths.root, &paths.db_path);
+        opts.clear = false;
+        opts.progress = None;
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
+        indexer
+            .scan(&opts)
+            .map(Some)
+            .map_err(|e| format!("Incremental refresh failed: {e}"))
     }
 
     /// Updates MCP client root URIs (e.g. from `initialize` or `roots/list`).
     pub fn set_client_roots(&self, roots: Vec<String>) {
         if let Ok(mut guard) = self.client_roots.write() {
-            *guard = roots;
+            *guard = roots.clone();
+        }
+        if self.default_workspace.is_none() && self.default_db.is_none() {
+            let mut indexed: Vec<WorkspacePaths> = Vec::new();
+            let mut seen_roots: HashSet<String> = HashSet::new();
+            for raw_uri in &roots {
+                let Some(local) = convert_file_uri_to_path(raw_uri) else {
+                    continue;
+                };
+                if !local.is_dir() {
+                    continue;
+                }
+                if let Some(ws) = find_workspace_in_dir(&local) {
+                    let norm = std::fs::canonicalize(&ws.root)
+                        .unwrap_or_else(|_| ws.root.clone())
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    if seen_roots.insert(norm) {
+                        indexed.push(ws);
+                    }
+                }
+            }
+            if indexed.len() == 1
+                && let Some(ws) = indexed.into_iter().next()
+            {
+                self.set_watch_target(&ws);
+            }
         }
     }
 
@@ -113,6 +207,7 @@ impl CodeExplorerDispatcher {
                     if let Ok(mut guard) = self.sticky_workspace.write() {
                         *guard = Some(paths.root.clone());
                     }
+                    self.set_watch_target(&paths);
                     Ok(Some(paths))
                 }
                 Err(msg) => Err(CallToolResult::error(msg)),
@@ -121,7 +216,10 @@ impl CodeExplorerDispatcher {
 
         if self.default_workspace.is_some() || self.default_db.is_some() {
             return resolve_workspace(self.default_db.as_deref(), self.default_workspace.as_deref())
-                .map(Some)
+                .map(|paths| {
+                    self.set_watch_target(&paths);
+                    Some(paths)
+                })
                 .map_err(CallToolResult::error);
         }
 
@@ -152,7 +250,11 @@ impl CodeExplorerDispatcher {
                 }
             }
             if indexed.len() == 1 {
-                return Ok(indexed.into_iter().next());
+                let ws = indexed.into_iter().next();
+                if let Some(ref paths) = ws {
+                    self.set_watch_target(paths);
+                }
+                return Ok(ws);
             }
             if indexed.len() > 1 {
                 let names: Vec<String> = indexed
@@ -368,7 +470,10 @@ impl CodeExplorerDispatcher {
     }
 
     fn handle_get_callers(&self, args: &Value) -> CallToolResult {
-        let Some(target) = str_arg(args, "target") else {
+        let Some(target) = str_arg(args, "target")
+            .or_else(|| str_arg(args, "name"))
+            .or_else(|| str_arg(args, "symbol"))
+        else {
             return CallToolResult::error("Missing 'target' argument.");
         };
         let effective_target = match str_arg(args, "methodName") {
@@ -391,7 +496,10 @@ impl CodeExplorerDispatcher {
     }
 
     fn handle_analyze_code_impact(&self, args: &Value) -> CallToolResult {
-        let Some(symbol) = str_arg(args, "symbolName") else {
+        let Some(symbol) = str_arg(args, "symbolName")
+            .or_else(|| str_arg(args, "symbol"))
+            .or_else(|| str_arg(args, "name"))
+        else {
             return CallToolResult::error("Missing 'symbolName' argument.");
         };
         let file = str_arg(args, "file");
@@ -620,9 +728,22 @@ impl CodeExplorerDispatcher {
         let file_filter = str_arg(args, "fileFilter");
         let symbol_filter = str_arg(args, "symbolFilter");
         let target_filter = str_arg(args, "targetFilter");
+        let auto_scan = bool_arg(args, "autoScan", true);
 
         if let Some(anomalies_mode) = str_arg(args, "anomalies") {
-            let (_, store) = require_store!(self, args);
+            let paths = require_paths!(self, args);
+            if auto_scan {
+                let _ = self.refresh_workspace_if_needed(&paths);
+            }
+            let store = match GraphStore::open_read_only(&paths.db_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    return CallToolResult::error(format!(
+                        "Failed to open {}: {e}",
+                        paths.db_path.display()
+                    ));
+                }
+            };
             return handlers_extended::check_structural_anomalies(
                 &store,
                 anomalies_mode,
@@ -675,7 +796,19 @@ impl CodeExplorerDispatcher {
             };
         }
 
-        let (paths, store) = require_store!(self, args);
+        let paths = require_paths!(self, args);
+        if auto_scan {
+            let _ = self.refresh_workspace_if_needed(&paths);
+        }
+        let store = match GraphStore::open_read_only(&paths.db_path) {
+            Ok(s) => s,
+            Err(e) => {
+                return CallToolResult::error(format!(
+                    "Failed to open {}: {e}",
+                    paths.db_path.display()
+                ));
+            }
+        };
         let project_scope = project_filter
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -738,14 +871,24 @@ impl CodeExplorerDispatcher {
             .unwrap_or_else(|| {
                 ce_storage::resolve_ce_data_dir(&root).join(ce_storage::GRAPH_DB_FILE)
             });
-        let opts = IndexOptions::new(&root, out_db);
+        let mut opts = IndexOptions::new(&root, &out_db);
+        opts.clear = bool_arg(args, "clear", false);
+        opts.progress = None;
+        let _guard = self
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let semantics = SemanticsRegistry::with_all_platforms();
         let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
         match indexer.scan(&opts) {
             Ok(stats) => {
                 if let Ok(mut guard) = self.sticky_workspace.write() {
-                    *guard = Some(base_root);
+                    *guard = Some(base_root.clone());
                 }
+                self.set_watch_target(&WorkspacePaths {
+                    root: base_root,
+                    db_path: out_db,
+                });
                 format_yaml(&stats)
             }
             Err(e) => CallToolResult::error(format!("Scan failed: {e}")),

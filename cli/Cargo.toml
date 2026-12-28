@@ -43,7 +43,6 @@ members = [
     "crates/analysis/ce-analysis",
     "crates/analysis/ce-blueprint",
     "crates/analysis/ce-gates",
-    "crates/analysis/ce-intent",
     # Applications & servers
     "crates/apps/ce-server",
     "crates/apps/ce-http-server",
@@ -51,7 +50,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.5.10"
+version = "2.5.11"
 edition = "2024"
 license = "MIT"
 
@@ -60,6 +59,7 @@ cypher-sql = { path = "crates/core/cypher-sql" }
 clap = { version = "4", features = ["derive", "env"] }
 ignore = "0.4"
 mimalloc = { version = "0.1", default-features = false }
+notify = "8"
 rayon = "1.10"
 regex = "1"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }

@@ -15,9 +15,8 @@ target: "{loc} lines"
 message: "Method {f.name} exceeds maximum allowed length of 500 lines ({loc} lines)"
 query: |
   MATCH (f:Function)
-  WITH f, coalesce(f.loc, f.end_line - f.start_line + 1) AS loc
-  WHERE loc > 500 AND NOT coalesce(f.is_test, false) AND f.name <> '<module_init>'
-  RETURN f, loc
+  WHERE f.loc > 500 AND NOT f.is_test AND f.name <> '<module_init>'
+  RETURN f, f.loc AS loc
 ratchet:
   enabled: true
   baseline: baselines/SIG-M-R-001.json
@@ -39,9 +38,9 @@ target: "{f.cyclomatic_complexity}"
 message: "Function '{f.name}' exceeds cyclomatic complexity ceiling ({f.cyclomatic_complexity} > 25)"
 query: |
   MATCH (f:Function)
-  WHERE NOT coalesce(f.is_test, false)
+  WHERE NOT f.is_test
     AND f.name <> '<module_init>'
-    AND coalesce(f.cyclomatic_complexity, 1) > 25
+    AND f.cyclomatic_complexity > 25
   RETURN f
 ratchet:
   enabled: true
@@ -65,9 +64,9 @@ target: "{f.loop_linear_scan_count} linear scan(s) in loop"
 message: "Method '{f.name}' executes {f.loop_linear_scan_count} linear collection scan(s) inside a loop"
 query: |
   MATCH (f:Function)
-  WHERE NOT coalesce(f.is_test, false)
+  WHERE NOT f.is_test
     AND f.name <> '<module_init>'
-    AND coalesce(f.loop_linear_scan_count, 0) > 0
+    AND f.loop_linear_scan_count > 0
   RETURN f
 ratchet:
   enabled: true
@@ -89,94 +88,20 @@ remediation: >
 message: "Call '{caller.name}' -> '{callee.name}' amplifies loop complexity across call boundaries (transitive_loop_depth = {callee.transitive_loop_depth|0})"
 query: |
   MATCH (caller:Function)-[r:CALLS]->(callee:Function)
-  WHERE NOT coalesce(caller.is_test, false)
-    AND NOT coalesce(callee.is_test, false)
+  WHERE NOT caller.is_test
+    AND NOT callee.is_test
     AND caller.id <> callee.id
-    AND coalesce(callee.caller_loop_depth, 0) >= 1
-    AND (coalesce(r.loop_depth, 0) >= 1 OR coalesce(caller.caller_loop_depth, 0) >= 1)
+    AND callee.caller_loop_depth >= 1
+    AND (r.loop_depth >= 1 OR caller.caller_loop_depth >= 1)
     AND (
-      coalesce(callee.transitive_loop_depth, 0) >= 3
-      OR coalesce(callee.has_unpartitioned_loop, false) = true
-      OR coalesce(callee.loop_linear_scan_count, 0) > 0
+      callee.transitive_loop_depth >= 3
+      OR callee.has_unpartitioned_loop
+      OR callee.loop_linear_scan_count > 0
     )
   RETURN caller, r, callee
 ratchet:
   enabled: true
   baseline: baselines/SIG-M-R-004.json
----
-id: SIG-M-I-001
-name: Disallow Hardcoded Call Arguments
-category: Architectural
-platform: agnostic
-scope: Method
-dimension: Rules
-severity: Error
-description: >
-  Methods must not receive raw, hardcoded business string literals as arguments. Use typed enums,
-  strongly-typed domain identifiers, named constants, or external configuration.
-remediation: >
-  Replace raw string literals with domain enums, strongly-typed IDs, named constants, or external
-  configuration.
-target: "{lit.callee}"
-message: "Hardcoded string literal \"{lit.value}\" passed to {lit.callee}"
-query: |
-  MATCH (caller:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
-  WHERE NOT coalesce(caller.is_test, false)
-    AND NOT coalesce(lit.is_test, false)
-    AND coalesce(lit.role, 'Business') = 'Business'
-  RETURN caller, lit
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-M-I-001.json
----
-id: SIG-M-I-002
-name: Method Length Limitation
-category: Architectural
-platform: agnostic
-scope: Method
-dimension: Rules
-severity: Error
-description: >
-  Methods must not exceed 500 lines of code to prevent monster/god methods and maintain
-  readability and single responsibility.
-remediation: >
-  Refactor long methods into smaller focused helper functions, sub-routines, or dedicated
-  pipeline/handler classes.
-target: "{loc} lines"
-message: "Method {f.name} exceeds maximum allowed length of 500 lines ({loc} lines)"
-query: |
-  MATCH (f:Function)
-  WITH f, coalesce(f.loc, f.end_line - f.start_line + 1) AS loc
-  WHERE loc > 500 AND NOT coalesce(f.is_test, false) AND f.name <> '<module_init>'
-  RETURN f, loc
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-M-I-002.json
----
-id: SIG-M-I-003
-name: Core Zero Domain Hardcodes Invariance
-category: Architectural
-platform: agnostic
-scope: Method
-dimension: Rules
-severity: Error
-description: >
-  Core analysis engines, classifiers, and convention algorithms must not contain hardcoded
-  company/customer domain literals.
-remediation: >
-  Move customer or workspace-specific tokens into .ce/conventions.json or resolve them
-  dynamically from graph metadata.
-target: "{lit.value}"
-message: "Illegal hardcoded customer/domain literal in core algorithm: {lit.value}"
-query: |
-  MATCH (caller:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
-  WHERE (caller.file_path CONTAINS 'Core/Common/' OR caller.file_path CONTAINS 'Core/Analysis/' OR caller.file_path CONTAINS 'Core/Parser/')
-    AND lit.value IN ['dynadot_base_url_v3', 'google-pub-sub-network', 'pub-sub-network', 'antifraud', 'rtb']
-    AND NOT coalesce(caller.is_test, false)
-  RETURN caller, lit
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-M-I-003.json
 ---
 id: SIG-M-I-005
 name: No Empty Catch Blocks
@@ -195,10 +120,10 @@ target: "catch"
 message: "Empty catch block without an explanatory comment suppresses errors silently"
 query: |
   MATCH (c:Scope)
-  WHERE toLower(coalesce(c.kind, c.scope_kind, '')) = 'catch'
-    AND coalesce(c.is_empty, false) = true
-    AND coalesce(c.has_comment, false) = false
-    AND NOT coalesce(c.is_test, false)
+  WHERE c.kind = 'catch'
+    AND c.is_empty
+    AND NOT c.has_comment
+    AND NOT c.is_test
   RETURN c
 ratchet:
   enabled: true
@@ -224,7 +149,7 @@ query: |
         (e2:Endpoint)-[:DECLARED_IN]->(p)
   WHERE e1.id < e2.id
     AND e1.http_method = e2.http_method
-    AND coalesce(e1.route_template, e1.route, '') = coalesce(e2.route_template, e2.route, '')
+    AND e1.route = e2.route
   RETURN e1, e2, p
 ratchet:
   enabled: true
@@ -247,8 +172,8 @@ target: "{e.id}"
 message: "Unmounted parameter root route detected: {e.http_method} {route}"
 query: |
   MATCH (e:Endpoint)
-  WHERE coalesce(e.route_template, e.route, '') IN ['/:id', '/:uuid', '/:key']
-  RETURN e, coalesce(e.route, e.route_template, '') AS route
+  WHERE e.route IN ['/:id', '/:uuid', '/:key']
+  RETURN e, e.route AS route
 ratchet:
   enabled: true
   baseline: baselines/SIG-M-B-001.json
@@ -270,11 +195,9 @@ target: "GodClass"
 message: "God class detected: {t.name} has {loc} LOC and {method_count} methods (max allowed: 1000 LOC / 30 methods)"
 query: |
   MATCH (t:Type)
-  WHERE coalesce(t.type_kind, t.kind, 'class') IN ['class', 'struct']
-    AND NOT coalesce(t.is_test, false)
-    AND NOT (coalesce(t.path, t.file_path, '') CONTAINS 'Test' OR coalesce(t.path, t.file_path, '') CONTAINS 'test')
-  OPTIONAL MATCH (t)-[:HAS_METHOD]->(m:Function)
-  WITH t, count(m) AS method_count, coalesce(t.loc, t.line_count, t.end_line - t.start_line + 1) AS loc
+  WHERE t.kind IN ['class', 'struct']
+    AND NOT t.is_test
+  WITH t, t.loc AS loc, COUNT { (t)-[:HAS_METHOD]->(:Function) } AS method_count
   WHERE loc > 1000 OR method_count > 30
   RETURN t, loc, method_count
 ratchet:
@@ -298,139 +221,17 @@ target: "{m.data_type|string}"
 message: "Member {m.name} uses stringly-typed primitive {m.data_type|string} for taxonomy/classification"
 query: |
   MATCH (m:Member)
-  WHERE coalesce(m.member_kind, m.kind, '') IN ['property', 'field']
+  WHERE m.kind IN ['property', 'field']
     AND (m.name = 'Type' OR m.name ENDS WITH 'Type'
       OR m.name = 'Kind' OR m.name ENDS WITH 'Kind'
       OR m.name = 'Category' OR m.name ENDS WITH 'Category')
     AND m.data_type IN ['string', 'String', 'string?', 'String?', '&str']
-    AND NOT coalesce(m.is_test, false)
+    AND NOT m.is_test
     AND NOT m.name IN ['ReturnType', 'RequestType', 'ResponseType', 'ExceptionType', 'TargetType', 'DataType', 'ContentType']
   RETURN m
 ratchet:
   enabled: true
   baseline: baselines/SIG-C-C-001.json
----
-id: SIG-C-I-001
-name: In-Memory AST Visitor IO Purity
-category: Architectural
-platform: agnostic
-scope: Class
-dimension: Rules
-severity: Error
-description: >
-  Syntax visitors and enrichers must operate purely on in-memory ASTs and avoid ambient disk I/O
-  across any language.
-remediation: >
-  Eliminate direct filesystem read/write calls inside AST traversal; pass file text or AST nodes
-  from the pipeline context.
-message: "AST enricher/visitor '{visitor.name}' performs ambient disk I/O via '{io.name}'"
-query: |
-  MATCH (visitor:Type)-[r:CALLS]->(io:Type)
-  WHERE (visitor.name CONTAINS 'SyntaxEnricher' OR visitor.name CONTAINS 'Visitor' OR coalesce(visitor.file_path, '') CONTAINS 'SyntaxEnricher')
-    AND io.name IN ['File', 'Directory', 'FileStream', 'StreamReader', 'StreamWriter', 'fs', 'promises', 'fs-extra', 'os', 'ioutil', 'pathlib', 'shutil', 'Files', 'Paths', 'FileInputStream', 'FileOutputStream']
-  RETURN visitor, r, io
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-C-I-001.json
----
-id: SIG-C-B-002
-name: Ontology Model Layer Cohesion and Isolation
-category: Architectural
-platform: agnostic
-scope: Class
-dimension: Boundaries
-severity: Error
-description: >
-  Ontology node models implementing IOntologyNode or extending CompositeNode must reside strictly
-  within the dedicated ontology module.
-remediation: >
-  Move external ontology node models into the ontology package or refactor parser-internal DTOs.
-message: "Ontology cohesion violation: Model {src.name} implements/uses ontology contract outside ontology layer"
-query: |
-  MATCH (src:Type)-[r:IMPLEMENTS|USES_TYPE]->(contract:Type)
-  WHERE contract.name IN ['IOntologyNode', 'CompositeNode']
-    AND NOT coalesce(src.is_test, false)
-    AND NOT coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/'
-    AND NOT src.name IN ['IOntologyNode', 'CompositeNode', 'OntologyRegistry']
-  RETURN src, r, contract
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-C-B-002.json
----
-id: SIG-C-B-004
-name: Module Dependency Cycle Prohibition
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Enforces acyclic architecture: projects and modules must not form cyclic dependency loops
-  (A -> B -> A).
-remediation: >
-  Break the circular dependency by extracting shared interfaces into a shared leaf library or
-  using dependency inversion.
-message: "Cyclic dependency detected between project '{p1.name}' and '{p2.name}'"
-query: |
-  MATCH (p1:Project)-[r1:DEPENDS_ON]->(p2:Project)-[r2:DEPENDS_ON]->(p1:Project)
-  WHERE p1.id < p2.id
-    AND NOT coalesce(p1.is_test, false)
-    AND NOT coalesce(p2.is_test, false)
-  RETURN p1, r1, p2, r2
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-C-B-004.json
----
-id: SIG-P-B-001
-name: Pipeline Layer Strict Hierarchy
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Enforces unidirectional pipeline flow: code in analysis layer N must not call into higher layers
-  (Layer1_Physical .. Layer5_Global).
-remediation: >
-  Move the shared helper into a layer-neutral location or invert the dependency via an abstraction.
-message: "Pipeline stage violation: {src.name} calls {tgt.name} declared in a higher-order layer"
-query: |
-  MATCH (src:Function)-[r:CALLS]->(tgt:Function)
-  WHERE NOT coalesce(src.is_test, false)
-    AND NOT tgt.name IN ['Push', 'Pop', 'Match', 'Select', 'Stop', 'Start', 'Clear', 'Add', 'Remove', 'Contains', 'Dispose', 'Close', 'Flush', 'Reset']
-    AND (
-      (coalesce(src.file_path, src.path, '') CONTAINS 'Layer1_Physical' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer2_Boundaries' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer2_Boundaries' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer3_Syntactic' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer4_Semantic' AND coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global')
-    )
-  RETURN src, r, tgt
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-P-B-001.json
----
-id: SIG-P-B-002
-name: Database Driver Isolation
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Storage infrastructure drivers are leaf components and must not reference high-level domain
-  logic, parsers, or analyzers.
-remediation: >
-  Remove calls to domain parsers from database drivers. Drivers must only execute storage commands.
-message: "Storage infrastructure driver '{driver.name}' illegally references high-level domain parser/analyzer '{domain.name}'"
-query: |
-  MATCH (driver:Type)-[r:CALLS|USES_TYPE]->(domain:Type)
-  WHERE coalesce(driver.file_path, '') CONTAINS 'Database/'
-    AND (coalesce(domain.file_path, '') CONTAINS 'Parser/' OR domain.name IN ['PostIndexAnalyzer', 'WorkspaceIndexer'])
-    AND NOT coalesce(driver.is_test, false)
-  RETURN driver, r, domain
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-P-B-002.json
 ---
 id: SIG-P-B-003
 name: Clean Architecture Transport Purity
@@ -452,57 +253,6 @@ ratchet:
   enabled: true
   baseline: baselines/SIG-P-B-003.json
 ---
-id: SIG-P-B-004
-name: Generic Pipeline Layer Isolation
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Generic parser pipeline layers must not directly reference or couple to library-specific
-  extension parsers.
-remediation: >
-  Remove library-specific imports and calls from generic pipeline layers and register extensions
-  declaratively.
-message: "Generic pipeline layer '{layer.name}' illegally references library-specific extension '{lib.name}'"
-query: |
-  MATCH (layer:Type)-[r:CALLS|USES_TYPE]->(lib:Type)
-  WHERE coalesce(layer.file_path, '') CONTAINS 'Parser/Layers/'
-    AND coalesce(lib.file_path, '') CONTAINS 'Libraries/'
-    AND NOT coalesce(layer.is_test, false)
-  RETURN layer, r, lib
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-P-B-004.json
----
-id: SIG-P-B-005
-name: Ontology Layer Strict Hierarchy
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Enforces unidirectional layering across ontology tiers (Layer 1 -> Layer 2 -> Layer 3 -> Layer 4
-  -> Layer 5) with zero backward coupling.
-remediation: >
-  Remove higher-layer references from lower-layer ontology models.
-message: "Ontology layer violation: Lower layer model {src.name} references higher layer model {tgt.name}"
-query: |
-  MATCH (src:Type)-[r:CALLS|USES_TYPE]->(tgt:Type)
-  WHERE NOT coalesce(src.is_test, false)
-    AND (
-      (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer1_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer2_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer2_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer3_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer4_' AND coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_')
-    )
-  RETURN src, r, tgt
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-P-B-005.json
----
 id: SIG-P-B-006
 name: Test Project Leakage Into Production
 category: Architectural
@@ -518,36 +268,12 @@ target: "{tst.name}"
 message: "Production project '{prod.name}' illegally depends on test project '{tst.name}'"
 query: |
   MATCH (prod:Project)-[r:DEPENDS_ON]->(tst:Project)
-  WHERE NOT coalesce(prod.is_test, false)
-    AND coalesce(tst.is_test, false)
+  WHERE NOT prod.is_test
+    AND tst.is_test
   RETURN prod, r, tst
 ratchet:
   enabled: true
   baseline: baselines/SIG-P-B-006.json
----
-id: SIG-P-C-001
-name: Project Identity Bijection
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Contract
-severity: Error
-description: >
-  Within a workspace, each logical project entity must have a unique name and 1-to-1 bijection
-  with a directory.
-remediation: >
-  Rename duplicated project names or resolve naming collisions with the directory name.
-target: "{p2.path}"
-message: "Ambiguous project identity: multiple workspace projects claim identical name '{p1.name}' ({p1.path} vs {p2.path})"
-query: |
-  MATCH (p1:Project), (p2:Project)
-  WHERE p1.id < p2.id
-    AND p1.name = p2.name
-    AND p1.path <> p2.path
-  RETURN p1, p2
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-P-C-001.json
 ---
 id: SIG-P-I-001
 name: Circular Dependency Shield
@@ -570,126 +296,6 @@ query: |
 ratchet:
   enabled: true
   baseline: baselines/SIG-P-I-001.json
----
-id: SIG-O-B-001
-name: Semantic Runtime Entity & View Kind Integrity
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Test projects must never be classified as runnable App/Service/Worker/CliTool workloads, and
-  workload node labels must align with their kind property.
-remediation: >
-  Ensure test projects reference test frameworks or match test naming conventions, and verify
-  project classifiers do not misclassify test suites.
-target: "{n.kind}"
-message: "Workload node {n.name} has misclassified test project or kind mismatch ({n.kind})"
-query: |
-  MATCH (n)
-  WHERE (n:App OR n:Service OR n:Worker OR n:CliTool)
-    AND (
-      coalesce(n.is_test_project, false) = true
-      OR coalesce(n.is_test, false) = true
-      OR coalesce(n.role, '') = 'Test'
-      OR toLower(n.name) ENDS WITH '.unittests'
-      OR toLower(n.name) ENDS WITH '.functionaltests'
-      OR toLower(n.name) ENDS WITH '.integrationtests'
-      OR toLower(n.name) ENDS WITH '.tests'
-      OR toLower(n.name) ENDS WITH '.test'
-    )
-  RETURN n
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-O-B-001.json
----
-id: SIG-O-B-002
-name: No Abstract Engine-Only Database Nodes
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Boundaries
-severity: Error
-description: >
-  Database nodes must represent concrete databases with a valid schema or catalog rather than bare
-  engine-only or driver-only placeholders (e.g. 'PostgreSQL', 'Redis', 'Database').
-remediation: >
-  Ensure projects declare an explicit database schema in connection strings or code, or avoid
-  creating database nodes for bare driver/ORM library references.
-target: "{d.engine|unknown}"
-message: "Abstract engine-only database node {d.name} ({d.id}) is not associated with a concrete schema or domain database"
-query: |
-  MATCH (d:Database)
-  WHERE toLower(d.name) IN ['postgresql', 'postgres', 'sql server', 'sqlserver', 'mssql', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'mongo', 'oracle', 'database', 'db', 'default', 'relational', 'redis', 'cache', 'ef-core', 'dapper', 'typeorm', 'prisma', 'hibernate', 'nhibernate', 'sequelize', 'drizzle']
-     OR coalesce(d.schema, '') = 'default'
-     OR d.id ENDS WITH ':relational:postgresql'
-     OR d.id ENDS WITH ':relational:sqlserver'
-     OR d.id ENDS WITH ':relational:mysql'
-     OR d.id ENDS WITH ':relational:sqlite'
-     OR d.id ENDS WITH ':relational:database'
-     OR d.id ENDS WITH ':document:mongodb'
-     OR d.id ENDS WITH ':cache:redis'
-     OR d.id ENDS WITH ':keyvalue:redis'
-     OR d.id ENDS WITH ':default:default'
-  RETURN d
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-O-B-002.json
----
-id: SIG-S-C-001
-name: SQL Table Entity Sanitization
-category: Architectural
-platform: agnostic
-scope: Module
-dimension: Rules
-severity: Error
-description: >
-  Graph Table entities must represent valid SQL tables and must not contain SQL keywords (e.g.
-  SKIP, LOCKED, FETCH) or whitespace/syntax fragments.
-remediation: >
-  Refactor SQL queries or update SQL lexer exclusions so SQL clauses and keywords are not
-  mistakenly ingested as database tables.
-target: "{t.name}"
-message: "Invalid or keyword SQL Table entity detected in graph: {t.name}"
-query: |
-  MATCH (t:Table)
-  WHERE t.name IN ['SKIP', 'LOCKED', 'NOWAIT', 'RETURNING', 'CASCADE', 'RESTRICT', 'CONFLICT', 'DO', 'NOTHING', 'FETCH', 'NEXT', 'ROWS', 'ONLY', 'ROW', 'FIRST', 'LAST', 'FILTER', 'MATERIALIZED', 'COLLATE', 'CHECK', 'CONSTRAINT', 'DEFAULT']
-     OR t.name CONTAINS ' '
-     OR t.name CONTAINS '`'
-     OR t.name CONTAINS '('
-     OR t.name CONTAINS ')'
-     OR t.name CONTAINS ';'
-  RETURN t
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-S-C-001.json
----
-id: SIG-S-B-001
-name: Forbidden Direct External Service Call
-category: Architectural
-platform: agnostic
-scope: Method
-dimension: Boundaries
-severity: Error
-description: >
-  Prevent modules outside the designated integration layer from calling a protected external
-  service directly.
-remediation: >
-  Call the shared integration client or command service adapter instead of issuing direct
-  socket/HTTP calls.
-target: "{es.name}"
-message: "Direct call to external service '{es.name}' from '{caller.file_path}' bypasses the integration boundary"
-query: |
-  MATCH (caller)-[r:CALLS]->(es:ExternalService)
-  WHERE (caller:Function OR caller:Type)
-    AND NOT coalesce(caller.is_test, false)
-    AND es.domain_or_service = 'mreg'
-    AND NOT coalesce(caller.file_path, '') STARTS WITH 'command-service/'
-  RETURN caller, r, es
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-S-B-001.json
 ---
 id: SIG-S-R-001
 name: Sensitive Table Direct Cross-Service Write
@@ -714,30 +320,6 @@ ratchet:
   enabled: true
   baseline: baselines/SIG-S-R-001.json
 ---
-id: SIG-A-B-001
-name: Call Lineage Provenance
-category: Architectural
-platform: agnostic
-scope: System
-dimension: Boundaries
-severity: Warning
-description: >
-  Every external interaction must be provably rooted in an atomic calling function or endpoint
-  handler.
-remediation: >
-  Propagate caller symbol provenance when synthesizing external service calls so callers link
-  directly to endpoints.
-message: "Dangling cross-service interaction: external call '{es.name}' -> '{ep.name}' cannot be attributed to an atomic calling function"
-query: |
-  MATCH (es:ExternalService)-[r:CALLS_ENDPOINT]->(ep:Endpoint)
-  WHERE NOT EXISTS((es)-[:CALLED_BY]->(:Function))
-    AND NOT EXISTS((:Function)-[:CALLS]->(es))
-    AND NOT EXISTS((:Function)-[:CALLS_ENDPOINT]->(ep))
-  RETURN es, r, ep
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-A-B-001.json
----
 id: SIG-A-C-001
 name: Dead Internal HTTP Egress Prohibition
 category: Architectural
@@ -755,36 +337,13 @@ target: "{es_target}"
 message: "Internal HTTP call to non-existent endpoint {es_target}"
 query: |
   MATCH (es:ExternalService)-[:CALLED_BY]->(caller:Function), (target:Project)
-  WHERE coalesce(es.is_internal, false) = true
+  WHERE es.is_internal
     AND (target.name = es.name OR target.name = es.domain)
     AND NOT EXISTS((es)-[:CALLS_ENDPOINT]->(:Endpoint))
   RETURN caller, es, coalesce(es.target, es.url, es.path, es.name) AS es_target
 ratchet:
   enabled: true
   baseline: baselines/SIG-A-C-001.json
----
-id: SIG-D-B-001
-name: Protected Table Write Boundary
-category: Architectural
-platform: agnostic
-scope: Method
-dimension: Boundaries
-severity: Error
-description: >
-  Only the designated owner module may execute write queries against a protected database table.
-remediation: >
-  Route table mutations through the owning service or repository instead of writing directly.
-target: "{t.name}"
-message: "Unauthorized write to table '{t.name}' from '{fn.file_path}'"
-query: |
-  MATCH (fn:Function)-[:WRITES_TO]->(t:Table)
-  WHERE t.name = 'user_balance'
-    AND NOT coalesce(fn.is_test, false)
-    AND NOT coalesce(fn.file_path, '') STARTS WITH 'billing/'
-  RETURN fn, t
-ratchet:
-  enabled: true
-  baseline: baselines/SIG-D-B-001.json
 ---
 id: SIG-D-B-002
 name: No Raw SQL Outside Data-Access Layer
@@ -849,7 +408,7 @@ target: "{fn.name} -> {ca.callee}"
 message: "Function '{fn.name}' passes hardcoded {ca.nature} '{ca.resolved_value}' to '{ca.callee}' in '{fn.file_path}'"
 query: |
   MATCH (fn:Function)-[:PASSES_ARGUMENT]->(ca:CallArgument)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
     AND ca.nature IN ['ConnectionString', 'SecretOrHeader']
     AND ca.provenance IN ['Literal', 'InternalConstant']
     AND ca.resolved_value IS NOT NULL
@@ -876,9 +435,9 @@ target: "{t.name}.{m.name}"
 message: "Type '{t.name}' declares mutable static member '{m.name}' in '{t.file_path}'"
 query: |
   MATCH (t:Type)-[:HAS_MEMBER]->(m:Member)
-  WHERE NOT coalesce(t.is_test, false)
-    AND coalesce(m.is_static, false) = true
-    AND coalesce(m.is_constant, false) = false
+  WHERE NOT t.is_test
+    AND m.is_static
+    AND NOT m.is_constant
   RETURN t, m
 ratchet:
   enabled: true
@@ -901,7 +460,7 @@ target: "{fn.name} -> {ca.callee}"
 message: "Function '{fn.name}' configures file log sink '{ca.callee}' ({ca.resolved_value}) in '{fn.file_path}'"
 query: |
   MATCH (fn:Function)-[:PASSES_ARGUMENT]->(ca:CallArgument)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
     AND ca.nature = 'FilePath'
     AND (ca.callee IN ['WriteTo.File', 'AddFile', 'FileAppender', 'RollingFileAppender', 'FileHandler', 'RotatingFileHandler', 'TimedRotatingFileHandler', 'transports.File', 'winston.transports.File', 'pino.destination', 'error_log']
       OR ca.callee ENDS WITH '.WriteTo.File'
@@ -935,7 +494,7 @@ message: "Query handler '{q.name}' ({msg.name}) in '{q.file_path}' triggers stat
 query: |
   MATCH (q:Function)-[:HANDLES_QUERY]->(msg:Message),
         (q)-[:CALLS*0..4]->(w:Function)-[r:WRITES_TO|PUBLISHES]->(target)
-  WHERE NOT coalesce(q.is_test, false) AND NOT coalesce(w.is_test, false)
+  WHERE NOT q.is_test AND NOT w.is_test
   RETURN DISTINCT q, msg, w, r, target
 ratchet:
   enabled: true
@@ -959,7 +518,7 @@ message: "Query handler '{q.name}' ({qmsg.name}) in '{q.file_path}' invokes comm
 query: |
   MATCH (q:Function)-[:HANDLES_QUERY]->(qmsg:Message),
         (q)-[:CALLS*1..3]->(c:Function)-[:HANDLES_COMMAND]->(cmd:Message)
-  WHERE NOT coalesce(q.is_test, false) AND NOT coalesce(c.is_test, false)
+  WHERE NOT q.is_test AND NOT c.is_test
   RETURN DISTINCT q, qmsg, c, cmd
 ratchet:
   enabled: true
@@ -984,8 +543,8 @@ query: |
   MATCH (ep:Endpoint)-[:EXPOSED_BY|TRIGGERS|IMPLEMENTED_BY]->(fn:Function)
         -[:CALLS*0..5]->(w:Function)-[r:WRITES_TO|PUBLISHES]->(target)
   WHERE ep.http_method = 'GET'
-    AND NOT coalesce(fn.is_test, false)
-    AND NOT coalesce(w.is_test, false)
+    AND NOT fn.is_test
+    AND NOT w.is_test
   RETURN DISTINCT fn, ep, w, r, target
 ratchet:
   enabled: true
@@ -1012,9 +571,9 @@ query: |
         (cmd:Function)-[:HANDLES_COMMAND]->(m:Message),
         (cmd)-[:CALLS*0..4]->(wFn:Function)-[:WRITES_TO]->(wTbl:Table)
   WHERE toLower(wTbl.name) = toLower(tbl.name)
-    AND NOT coalesce(rFn.is_test, false)
-    AND NOT coalesce(cmd.is_test, false)
-    AND NOT coalesce(wFn.is_test, false)
+    AND NOT rFn.is_test
+    AND NOT cmd.is_test
+    AND NOT wFn.is_test
     AND NOT EXISTS((cmd)-[:INVALIDATES_CACHE]->(:Cache))
     AND NOT EXISTS((cmd)-[:WRITES_CACHE]->(:Cache))
     AND NOT EXISTS((cmd)-[:CALLS]->(:Function)-[:INVALIDATES_CACHE]->(:Cache))
@@ -1042,7 +601,7 @@ message: "Function '{fn.name}' inside transaction '{tx.name}' calls external ser
 query: |
   MATCH (fn:Function)-[:EXECUTES_IN_TX]->(tx:Transaction),
         (fn)-[:CALLS|CALLED_BY|ACCESSED_BY]-(es:ExternalService)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
   RETURN DISTINCT fn, tx, es
 ratchet:
   enabled: true
@@ -1066,8 +625,8 @@ message: "Command handler '{cmd.name}' ({m.name}) writes to {tableCount} distinc
 query: |
   MATCH (cmd:Function)-[:HANDLES_COMMAND]->(m:Message),
         (cmd)-[:CALLS*0..4]->(w:Function)-[:WRITES_TO]->(tbl:Table)
-  WHERE NOT coalesce(cmd.is_test, false)
-    AND NOT coalesce(w.is_test, false)
+  WHERE NOT cmd.is_test
+    AND NOT w.is_test
     AND NOT EXISTS((cmd)-[:EXECUTES_IN_TX]->(:Transaction))
   WITH cmd, m, count(DISTINCT tbl) AS tableCount
   WHERE tableCount >= 2
@@ -1094,7 +653,7 @@ message: "Function '{fn.name}' performs dual write to table '{tbl.name}' and bro
 query: |
   MATCH (fn:Function)-[:WRITES_TO]->(tbl:Table),
         (fn)-[:PUBLISHES|PUBLISHES_TO|PUBLISHED_BY]-(top:Topic)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
     AND NOT toLower(tbl.name) CONTAINS 'outbox'
   RETURN DISTINCT fn, tbl, top
 ratchet:
@@ -1120,8 +679,8 @@ query: |
   MATCH (ep:Endpoint)-[:EXPOSED_BY|TRIGGERS|IMPLEMENTED_BY]->(fn:Function)
         -[:CALLS*0..4]->(w:Function)-[:WRITES_TO]->(tbl:Table)
   WHERE ep.http_method IN ['POST', 'PUT', 'PATCH', 'DELETE']
-    AND NOT coalesce(fn.is_test, false)
-    AND NOT coalesce(w.is_test, false)
+    AND NOT fn.is_test
+    AND NOT w.is_test
     AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy))
   RETURN DISTINCT fn, ep, w, tbl
 ratchet:
@@ -1147,8 +706,8 @@ query: |
   MATCH (ep:Endpoint)-[:EXPOSED_BY|TRIGGERS|IMPLEMENTED_BY]->(fn:Function)
         -[:CALLS*0..4]->(acc:Function)-[:READS_FROM|WRITES_TO]->(tbl:Table)
   WHERE tbl.sensitivity IN ['pii', 'pci', 'secret']
-    AND NOT coalesce(fn.is_test, false)
-    AND NOT coalesce(acc.is_test, false)
+    AND NOT fn.is_test
+    AND NOT acc.is_test
     AND (NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy))
       OR EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'anonymous'})))
   RETURN DISTINCT fn, ep, acc, tbl
@@ -1173,11 +732,11 @@ target: "{ep.name}"
 message: "Privileged endpoint '{ep.name}' in '{ep.file_path}' lacks a role, permission, or custom_guard authorization Policy"
 query: |
   MATCH (ep:Endpoint)
-  WHERE (toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/admin'
-      OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/internal'
-      OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/billing'
-      OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/roles'
-      OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/permissions')
+  WHERE (toLower(ep.route) CONTAINS '/admin'
+      OR toLower(ep.route) CONTAINS '/internal'
+      OR toLower(ep.route) CONTAINS '/billing'
+      OR toLower(ep.route) CONTAINS '/roles'
+      OR toLower(ep.route) CONTAINS '/permissions')
     AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'role'}))
     AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'permission'}))
     AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'custom_guard'}))
@@ -1204,7 +763,7 @@ message: "Anonymous endpoint '{ep.name}' writes to table '{tbl.name}' via '{w.na
 query: |
   MATCH (ep:Endpoint)-[:GUARDED_BY]->(pol:Policy {kind: 'anonymous'}),
         (ep)-[:EXPOSED_BY|TRIGGERS|IMPLEMENTED_BY]->(fn:Function)-[:CALLS*0..4]->(w:Function)-[:WRITES_TO]->(tbl:Table)
-  WHERE NOT coalesce(fn.is_test, false) AND NOT coalesce(w.is_test, false)
+  WHERE NOT fn.is_test AND NOT w.is_test
   RETURN DISTINCT fn, ep, pol, w, tbl
 ratchet:
   enabled: true
@@ -1227,9 +786,9 @@ target: "{pol.name} -> {fn.name}"
 message: "Authorization guard '{fn.name}' enforcing policy '{pol.name}' contains an empty catch block at line {c.line}"
 query: |
   MATCH (pol:Policy)-[:ENFORCED_BY]->(fn:Function)-[:DECLARES|CONTAINS*1..4]->(c:Scope)
-  WHERE toLower(coalesce(c.kind, c.scope_kind, '')) = 'catch'
-    AND coalesce(c.is_empty, false) = true
-    AND NOT coalesce(fn.is_test, false)
+  WHERE c.kind = 'catch'
+    AND c.is_empty
+    AND NOT fn.is_test
   RETURN DISTINCT fn, pol, c
 ratchet:
   enabled: true
@@ -1253,9 +812,9 @@ message: "Cron job '{job.name}' ({job.framework}) mutates '{target.name}' via '{
 query: |
   MATCH (job:Job)-[:TRIGGERS]->(fn:Function)
         -[:CALLS*0..4]->(w:Function)-[r:WRITES_TO|PUBLISHES]->(target)
-  WHERE (coalesce(job.sub_kind, '') = 'cron' OR coalesce(job.schedule, '') <> '')
-    AND NOT coalesce(fn.is_test, false)
-    AND NOT coalesce(w.is_test, false)
+  WHERE (job.sub_kind = 'cron' OR coalesce(job.schedule, '') <> '')
+    AND NOT fn.is_test
+    AND NOT w.is_test
   RETURN DISTINCT fn, job, w, r, target
 ratchet:
   enabled: true
@@ -1281,13 +840,13 @@ query: |
   WITH DISTINCT m1, p1.name AS p1_name
   MATCH (w1:Function)-[:WRITES_TO]->(tbl:Table)
   WHERE w1.project_name = p1_name
-    AND NOT coalesce(w1.is_test, false)
+    AND NOT w1.is_test
     AND NOT toLower(tbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
   WITH DISTINCT m1, p1_name, tbl, toLower(tbl.name) AS tname
   MATCH (w2:Function)-[:WRITES_TO]->(tbl2:Table)
   WHERE toLower(tbl2.name) = tname
     AND w2.project_name <> p1_name
-    AND NOT coalesce(w2.is_test, false)
+    AND NOT w2.is_test
   WITH DISTINCT m1, p1_name, tbl, w2, w2.project_name AS w2_proj
   MATCH (m2:Service)-[:IMPLEMENTED_BY]->(p2:Project)
   WHERE m1.name <> m2.name
@@ -1295,7 +854,7 @@ query: |
   WITH DISTINCT m1, p1_name, tbl, m2, w2
   MATCH (w1:Function)-[:WRITES_TO]->(tbl)
   WHERE w1.project_name = p1_name
-    AND NOT coalesce(w1.is_test, false)
+    AND NOT w1.is_test
   RETURN DISTINCT w1, tbl, m1, w2, m2
 ratchet:
   enabled: true
@@ -1318,7 +877,7 @@ target: "{callerMod.name} -> {tbl.name} (owned by {ownerMod.name})"
 message: "Function '{fn.name}' in '{callerMod.name}' directly accesses table '{tbl.name}' owned by '{ownerMod.name}'"
 query: |
   MATCH (fn:Function)-[:READS_FROM|WRITES_TO]->(callerTbl:Table)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
     AND NOT toLower(callerTbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
   WITH DISTINCT fn, fn.project_name AS fn_proj, toLower(callerTbl.name) AS tname
   MATCH (callerMod:Service)-[:IMPLEMENTED_BY]->(p:Project)
@@ -1349,9 +908,9 @@ target: "loop@{s.start_line} (depth={s.loop_depth}, awaits={s.await_count})"
 message: "Function '{fn.name}' executes {s.await_count} sequential await(s) inside a loop at line {s.start_line}"
 query: |
   MATCH (fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope)
-  WHERE NOT coalesce(fn.is_test, false)
-    AND coalesce(s.loop_depth, 0) > 0
-    AND coalesce(s.await_count, 0) > 0
+  WHERE NOT fn.is_test
+    AND s.loop_depth > 0
+    AND s.await_count > 0
   RETURN DISTINCT fn, s
 ratchet:
   enabled: true
@@ -1374,9 +933,9 @@ target: "cognitive={fn.cognitive_complexity}, cyclomatic={fn.cyclomatic_complexi
 message: "Function '{fn.name}' exceeds complexity ceiling (cognitive={fn.cognitive_complexity}, cyclomatic={fn.cyclomatic_complexity})"
 query: |
   MATCH (fn:Function)
-  WHERE NOT coalesce(fn.is_test, false)
+  WHERE NOT fn.is_test
     AND fn.name <> '<module_init>'
-    AND (coalesce(fn.cognitive_complexity, 0) > 25 OR coalesce(fn.cyclomatic_complexity, 0) > 15)
+    AND (fn.cognitive_complexity > 25 OR fn.cyclomatic_complexity > 15)
   RETURN fn
 ratchet:
   enabled: true
@@ -1399,9 +958,9 @@ target: "{s.kind}@{s.line}"
 message: "Function '{fn.name}' declares '{s.kind}' scope at line {s.line} with loop_depth={s.loop_depth}, await_count={s.await_count}"
 query: |
   MATCH (fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope)
-  WHERE NOT coalesce(fn.is_test, false)
-    AND ((toLower(coalesce(s.kind, s.scope_kind, '')) = 'resource' AND coalesce(s.loop_depth, 0) > 0)
-      OR (toLower(coalesce(s.kind, s.scope_kind, '')) = 'lock' AND coalesce(s.await_count, 0) > 0))
+  WHERE NOT fn.is_test
+    AND ((s.kind = 'resource' AND s.loop_depth > 0)
+      OR (s.kind = 'lock' AND s.await_count > 0))
   RETURN DISTINCT fn, s
 ratchet:
   enabled: true
@@ -1423,11 +982,11 @@ remediation: >
 message: "Unsafe function declared outside approved FFI/sys boundary: {fn.name}"
 query: |
   MATCH (fn:Function)-[:DECLARED_IN]->(f:File)<-[:CONTAINS]-(p:Project)
-  WHERE coalesce(fn.is_unsafe, false) = true
+  WHERE fn.is_unsafe
     AND NOT toLower(coalesce(p.path, p.name, '')) CONTAINS 'sys'
     AND NOT toLower(coalesce(p.path, p.name, '')) CONTAINS 'native'
     AND NOT toLower(coalesce(p.path, p.name, '')) CONTAINS 'ffi'
-    AND NOT coalesce(fn.is_test, false)
+    AND NOT fn.is_test
   RETURN fn, f, p
 ratchet:
   enabled: true
@@ -1472,13 +1031,13 @@ remediation: >
 message: "Async function '{fn.name}' invokes blocking call: '{target.name}'"
 query: |
   MATCH (fn:Function)-[r:CALLS]->(target)
-  WHERE (fn.is_async = true OR fn.is_async = 'true')
+  WHERE fn.is_async
     AND (
       target.full_name IN ['std::thread::sleep', 'std::fs::read', 'std::fs::write', 'std::fs::read_to_string', 'reqwest::blocking']
       OR target.name IN ['std::thread::sleep', 'thread::sleep', 'std::fs::read', 'fs::read', 'std::fs::write', 'fs::write', 'std::fs::read_to_string', 'fs::read_to_string']
       OR (target.name CONTAINS 'blocking' AND NOT target.name CONTAINS 'non_blocking' AND NOT target.name CONTAINS 'spawn_blocking')
     )
-    AND NOT coalesce(fn.is_test, false)
+    AND NOT fn.is_test
   RETURN fn, r, target
 ratchet:
   enabled: true
@@ -1502,10 +1061,10 @@ query: |
         (fn)-[:PASSES_LITERAL]->(lit:CallLiteral)
   WHERE lit.callee CONTAINS 'format'
     AND (
-      toUpper(coalesce(lit.value, '')) CONTAINS 'SELECT '
-      OR toUpper(coalesce(lit.value, '')) CONTAINS 'DELETE '
-      OR toUpper(coalesce(lit.value, '')) CONTAINS 'UPDATE '
-      OR toUpper(coalesce(lit.value, '')) CONTAINS 'INSERT '
+      toUpper(lit.value) CONTAINS 'SELECT '
+      OR toUpper(lit.value) CONTAINS 'DELETE '
+      OR toUpper(lit.value) CONTAINS 'UPDATE '
+      OR toUpper(lit.value) CONTAINS 'INSERT '
     )
   RETURN fn, lit, q
 ratchet:

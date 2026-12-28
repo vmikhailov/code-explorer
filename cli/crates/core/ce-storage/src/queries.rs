@@ -1,5 +1,5 @@
 //! Typed graph query helpers on [`GraphStore`] encapsulating SQLite table, column,
-//! and JSONB layout so higher-layer crates (`ce-analysis`, `ce-intent`) never issue
+//! and JSONB layout so higher-layer crates (`ce-analysis`, `ce-gates`) never issue
 //! raw SQLite SQL directly (`SIG-P-B-002` / `SIG-S-B-001`).
 
 use std::collections::BTreeMap;

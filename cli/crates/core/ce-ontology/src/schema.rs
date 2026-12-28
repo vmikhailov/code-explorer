@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock};
 
 use cypher_sql::{
     sqlite_dialect, EnumSchema, LabelResolver, LabelsExprResolver, NodePropResolver,
-    RelTypeResolver, SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
+    PropertyDefault, RelTypeResolver, SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
 };
 
 use crate::codec::{expand_concrete_node_kinds, push_i32, MODULE_ONLY_ROLE_KINDS};
@@ -424,6 +424,83 @@ static GRAPH_DB_PROPERTY_ENUMS: LazyLock<BTreeMap<(Option<String>, String), Stri
         m
     });
 
+/// Default scalar values for compactly serialized ontology properties that use
+/// `skip_serializing_if = "is_false"` / `is_zero_*` (or omit `0`/`false` on disk).
+///
+/// Compiled by `cypher-sql` as `CASE WHEN props IS NOT NULL THEN COALESCE(json_extract(...), default) END`
+/// so queries can write `NOT t.is_test`, `c.is_empty`, `NOT c.has_comment`, `r.loop_depth > 0`, etc.
+/// directly without `coalesce(...)` wrappers while keeping JSONB storage compact and preserving
+/// `NULL` on unmatched `OPTIONAL MATCH` rows.
+static GRAPH_DB_PROPERTY_DEFAULTS: LazyLock<BTreeMap<(Option<String>, String), PropertyDefault>> =
+    LazyLock::new(|| {
+        let mut m = BTreeMap::new();
+        for prop in [
+            // Node boolean flags (skip_serializing_if = "is_false" / custom omit-false)
+            "is_test",
+            "is_test_project",
+            "is_generated",
+            "is_aggregator",
+            "is_workspace_inherited",
+            "is_exported",
+            "is_abstract",
+            "is_static",
+            "is_partial",
+            "is_sealed",
+            "is_external",
+            "is_internal",
+            "is_async",
+            "is_unsafe",
+            "is_module_init",
+            "has_empty_catch",
+            "has_unpartitioned_loop",
+            "is_constant",
+            "is_readonly",
+            "has_default",
+            "is_empty",
+            "has_comment",
+            "has_linear_scan",
+            "is_decorator",
+            "is_spec_contract",
+            "is_anonymous",
+            "is_launcher",
+            "is_sub_cluster",
+            "is_library",
+            // Edge boolean flags
+            "evidence_truncated",
+            "is_dynamic",
+            "in_loop",
+            "is_conditional",
+            "in_try",
+            "in_catch",
+            "in_lock",
+            "is_awaited",
+            "is_parallel",
+        ] {
+            m.insert((None, prop.into()), PropertyDefault::Bool(false));
+        }
+        for prop in [
+            // Node & edge zero-default numeric counters
+            "magic_number_count",
+            "string_match_arms",
+            "max_loop_depth",
+            "loop_await_count",
+            "max_nesting_depth",
+            "transitive_loop_depth",
+            "loop_linear_scan_count",
+            "string_literal_count",
+            "caller_loop_depth",
+            "effective_loop_depth",
+            "cyclomatic_complexity",
+            "cognitive_complexity",
+            "loop_depth",
+            "await_count",
+            "evidence_count",
+        ] {
+            m.insert((None, prop.into()), PropertyDefault::Int(0));
+        }
+        m
+    });
+
 /// Returns the `cypher_sql::SchemaConfig` wired to CodeExplorer `graph.db` v8:
 ///
 /// - `nodes(nid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind INTEGER NOT NULL, name TEXT, path TEXT, file_path TEXT, properties JSONB NOT NULL)`
@@ -462,6 +539,7 @@ pub fn graph_db_schema_config() -> SchemaConfig {
         node_prop_resolver: Some(graph_db_node_prop_resolver()),
         enum_schemas: GRAPH_DB_ENUM_SCHEMAS.clone(),
         property_enums: GRAPH_DB_PROPERTY_ENUMS.clone(),
+        property_defaults: GRAPH_DB_PROPERTY_DEFAULTS.clone(),
         enum_decode_fn: Some(Cow::Borrowed("ce_enum_decode")),
         node_prop_decode_fn: Some(Cow::Borrowed("ce_node_prop_decode")),
         node_props_decode_fn: Some(Cow::Borrowed("ce_decode_node_props")),

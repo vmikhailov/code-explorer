@@ -233,10 +233,31 @@ fn starter_catalog_compiles_and_executes_all_builtin_gates() {
 
     let catalog = starter_gate_catalog();
     assert!(
-        catalog.len() >= 55,
-        "Expected full built-in catalog (>= 55 gates), got {}",
+        catalog.len() >= 38,
+        "Expected full built-in catalog (>= 38 gates), got {}",
         catalog.len()
     );
+    for forbidden in [
+        "SIG-M-I-001",
+        "SIG-M-I-002",
+        "SIG-M-I-003",
+        "SIG-C-I-001",
+        "SIG-C-B-002",
+        "SIG-P-B-001",
+        "SIG-P-B-002",
+        "SIG-P-B-004",
+        "SIG-P-B-005",
+        "SIG-O-B-001",
+        "SIG-O-B-002",
+        "SIG-S-C-001",
+        "SIG-S-B-001",
+        "SIG-D-B-001",
+    ] {
+        assert!(
+            !catalog.iter().any(|g| g.id.eq_ignore_ascii_case(forbidden)),
+            "CE-internal, duplicate, or customer-hardcoded gate '{forbidden}' must not ship in starter_gates.yaml"
+        );
+    }
 
     let mut seen_ids = HashSet::new();
     for gate in &catalog {

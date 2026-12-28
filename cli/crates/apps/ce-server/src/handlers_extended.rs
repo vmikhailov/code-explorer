@@ -277,8 +277,8 @@ fn get_service_contracts_inner(
              WHERE (s:Project OR s:Service OR s:App OR s:Worker OR s:CliTool) \
                AND toLower(s.name) CONTAINS '{escaped}' \
              RETURN DISTINCT e.name AS name, e.http_method AS method, \
-                    coalesce(e.route_template, e.route, '') AS route, \
-                    coalesce(e.file_path, e.path, '') AS file, \
+                    coalesce(e.route, '') AS route, \
+                    coalesce(e.file_path, '') AS file, \
                     coalesce(e.start_line, e.line, 0) AS line \
              ORDER BY name LIMIT 500"
         );
@@ -625,8 +625,8 @@ pub fn check_structural_anomalies(
     if matches!(mode, "all" | "empty_catches") {
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope) \
-             WHERE {proj_where}s.scope_kind = 'catch' AND coalesce(s.is_empty, false) = true \
-               AND NOT coalesce(s.is_test, false) \
+             WHERE {proj_where}s.kind = 'catch' AND s.is_empty \
+               AND NOT s.is_test \
              RETURN coalesce(s.file_path, file.file_path) AS file, \
                     coalesce(s.start_line, s.line) AS line, s.name AS symbol LIMIT {limit}"
         );
@@ -638,10 +638,10 @@ pub fn check_structural_anomalies(
     if matches!(mode, "all" | "dead_code") {
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(f:Function) \
-             WHERE {proj_where}NOT coalesce(f.is_test, false) \
-               AND NOT coalesce(file.is_test, false) \
+             WHERE {proj_where}NOT f.is_test \
+               AND NOT file.is_test \
                AND f.name <> '<module_init>' \
-               AND NOT coalesce(f.is_module_init, false) \
+               AND NOT f.is_module_init \
                AND NOT coalesce(f.language, file.language, '') IN [\
                    'ci_pipeline', 'docker', 'ansible', 'systemd', 'reverse_proxy', \
                    'openapi', 'graphql', 'proto', 'thrift', 'avro', 'wsdl', \

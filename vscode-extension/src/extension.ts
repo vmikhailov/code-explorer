@@ -17,6 +17,7 @@ import { HostRpcBroker } from './rpc/hostRpcBroker';
 import { StatusBarController } from './ui/statusBarController';
 import { initializeMcpAutoRegistration } from './mcpRegistration';
 import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
+import { LlmBridgeService } from './services/llmBridgeService';
 
 let processManager: ProcessManager | null = null;
 let serverTransport: ServerTransport | null = null;
@@ -49,6 +50,9 @@ export function activate(context: vscode.ExtensionContext) {
 
   processManager = new ProcessManager(outputChannel, context);
   context.subscriptions.push(processManager);
+
+  // Initialize unified LLM Bridge with VS Code SecretStorage (migrates legacy plaintext API keys)
+  void LlmBridgeService.getInstance().initialize(context.secrets);
 
   const getWorkspaceRoot = (): string | undefined => {
     const workspaceFolders = vscode.workspace.workspaceFolders;

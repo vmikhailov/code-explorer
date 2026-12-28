@@ -6,7 +6,7 @@ scope: Method
 severity: error
 description: >
   Indexing passes, shared `ce-semantics/src/`, `ce-http-server`, `ce-storage`, `ce-analysis`,
-  `ce-intent`, and project-manifest parsers must not infer `is_test`, project role, or
+  and project-manifest parsers must not infer `is_test`, project role, or
   template/docs/layer status by matching substrings (`contains`, `starts_with`, `ends_with`,
   `eq_ignore_ascii_case`) against project names or file paths.
 remediation: >
@@ -69,7 +69,6 @@ query: |
       OR fn.file_path STARTS WITH 'cli/crates/apps/ce-http-server/src/'
       OR fn.file_path STARTS WITH 'cli/crates/core/ce-storage/src/'
       OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-intent/src/'
       OR (fn.file_path STARTS WITH 'cli/crates/parsers/'
           AND fn.file_path CONTAINS '/src/'
           AND (fn.file_path CONTAINS '/projects/'

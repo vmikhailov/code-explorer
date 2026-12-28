@@ -20,7 +20,7 @@ use ce_gates::{
 };
 use ce_parser_sdk::ParserRegistry;
 use ce_server::{
-    CodeExplorerDispatcher, McpServer, load_context_gate_rules, resolve_workspace,
+    CodeExplorerDispatcher, McpServer, McpToolProfile, load_context_gate_rules, resolve_workspace,
 };
 use ce_storage::GraphStore;
 use cli::{
@@ -580,7 +580,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             workspace,
             db,
             quiet: _,
+            profile,
+            no_watch,
         } => {
+            let mcp_profile = McpToolProfile::parse(&profile)?;
             let clean_ws = workspace.filter(|p| {
                 let s = p.to_string_lossy();
                 let t = s.trim();
@@ -594,7 +597,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                     .filter(|s| !s.is_empty() && !s.contains("${"))
                     .map(std::path::PathBuf::from)
             });
-            cmd_serve(eff_ws, db)
+            cmd_serve(eff_ws, db, mcp_profile, !no_watch)
         }
         Command::Intent(i_args) => {
             let cli::IntentArgs {
@@ -1591,10 +1594,17 @@ fn cmd_context(
 fn cmd_serve(
     workspace: Option<std::path::PathBuf>,
     db: Option<std::path::PathBuf>,
+    profile: McpToolProfile,
+    watch: bool,
 ) -> Result<ExitCode, String> {
     let registry = platform_wiring::build_sdk_registry();
     let dispatcher = CodeExplorerDispatcher::new(workspace, db, registry);
-    let server = McpServer::new(dispatcher);
+    let _watcher_guard = if watch {
+        Some(dispatcher.start_background_watcher())
+    } else {
+        None
+    };
+    let server = McpServer::with_profile(dispatcher, profile);
     let stdin = io::stdin();
     let stdout = io::stdout();
     server

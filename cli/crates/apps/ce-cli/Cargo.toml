@@ -18,7 +18,6 @@ ce-blueprint = { path = "../../analysis/ce-blueprint" }
 ce-gates = { path = "../../analysis/ce-gates" }
 ce-http-server = { path = "../ce-http-server" }
 ce-indexing = { path = "../../indexing/ce-indexing" }
-ce-intent = { path = "../../analysis/ce-intent" }
 ce-ontology = { path = "../../core/ce-ontology" }
 ce-parser-abap = { path = "../../parsers/abap" }
 ce-parser-apple = { path = "../../parsers/apple" }

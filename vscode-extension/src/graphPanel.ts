@@ -525,14 +525,26 @@ export class GraphPanel {
 
           case 'GET_AI_SETTINGS': {
             const llm = LlmBridgeService.getInstance();
-            const currentSettings = llm.getSettings();
-            const modelsInfo = await llm.listAvailableModels();
+            const [currentSettings, modelsInfo] = await Promise.all([
+              llm.getPublicSettings(),
+              llm.listAvailableModels(),
+            ]);
+            const cfg = vscode.workspace.getConfiguration('codeExplorer');
             this.panel.webview.postMessage({
               type: 'AI_SETTINGS_DATA',
               settings: currentSettings,
               builtinModels: modelsInfo.builtinModels,
               externalModels: modelsInfo.externalModels,
-              ggufStatus: modelsInfo.ggufStatus,
+              backends: modelsInfo.backends,
+              extensionSettings: {
+                packsRegistryUrl: cfg.get<string>('packs.registryUrl', 'https://code-explorer.app/packs'),
+                packsOfflineMode: cfg.get<boolean>('packs.offlineMode', false),
+                packsDefaultRatchetPolicy: cfg.get<string>('packs.defaultRatchetPolicy', 'ratchet_existing'),
+                graphMaxNodes: cfg.get<number>('graph.maxNodes', 300),
+                graphMaxEdges: cfg.get<number>('graph.maxEdges', 3000),
+                executablePath: cfg.get<string>('executablePath', ''),
+                mcpPromptToRegister: cfg.get<boolean>('mcp.promptToRegister', true),
+              },
             });
             break;
           }
@@ -540,7 +552,56 @@ export class GraphPanel {
           case 'SAVE_AI_SETTINGS': {
             const llm = LlmBridgeService.getInstance();
             await llm.saveSettings(message.settings);
-            vscode.window.showInformationMessage('CodeExplorer: AI settings saved.');
+            const [updatedSettings, modelsInfo] = await Promise.all([
+              llm.getPublicSettings(),
+              llm.listAvailableModels(),
+            ]);
+            GraphPanel.broadcast({
+              type: 'AI_SETTINGS_DATA',
+              settings: updatedSettings,
+              builtinModels: modelsInfo.builtinModels,
+              externalModels: modelsInfo.externalModels,
+              backends: modelsInfo.backends,
+            });
+            break;
+          }
+
+          case 'SAVE_EXTENSION_SETTINGS': {
+            const s = message.settings || {};
+            const cfg = vscode.workspace.getConfiguration('codeExplorer');
+            if (typeof s.packsRegistryUrl === 'string') {
+              await cfg.update('packs.registryUrl', s.packsRegistryUrl, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.packsOfflineMode === 'boolean') {
+              await cfg.update('packs.offlineMode', s.packsOfflineMode, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.packsDefaultRatchetPolicy === 'string') {
+              await cfg.update('packs.defaultRatchetPolicy', s.packsDefaultRatchetPolicy, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.graphMaxNodes === 'number') {
+              await cfg.update('graph.maxNodes', s.graphMaxNodes, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.graphMaxEdges === 'number') {
+              await cfg.update('graph.maxEdges', s.graphMaxEdges, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.executablePath === 'string') {
+              await cfg.update('executablePath', s.executablePath, vscode.ConfigurationTarget.Global);
+            }
+            if (typeof s.mcpPromptToRegister === 'boolean') {
+              await cfg.update('mcp.promptToRegister', s.mcpPromptToRegister, vscode.ConfigurationTarget.Global);
+            }
+            vscode.window.showInformationMessage('CodeExplorer: Settings saved.');
+            break;
+          }
+
+          case 'FETCH_OPENAI_MODELS': {
+            const llm = LlmBridgeService.getInstance();
+            const fetched = await llm.fetchExternalModels(message.endpoint, message.apiKey);
+            this.panel.webview.postMessage({
+              type: 'FETCH_OPENAI_MODELS_RESULT',
+              models: fetched.models,
+              error: fetched.error || null,
+            });
             break;
           }
 
@@ -554,15 +615,10 @@ export class GraphPanel {
             break;
           }
 
-          case 'DOWNLOAD_GGUF_MODEL': {
-            await vscode.commands.executeCommand('codeExplorer.downloadModel', false);
-            break;
-          }
-
           case 'DOMAIN_ID_INIT': {
             const llm = LlmBridgeService.getInstance();
-            const currentSettings = llm.getSettings();
-            const [skeleton, modelsInfo] = await Promise.all([
+            const [currentSettings, skeleton, modelsInfo] = await Promise.all([
+              llm.getPublicSettings(),
               collectDomainSkeleton(this.transport, this.workspaceRoot).catch((err) => {
                 this.outputChannel?.appendLine(`[DomainIdentifier] collectDomainSkeleton error: ${err?.message || err}`);
                 return {

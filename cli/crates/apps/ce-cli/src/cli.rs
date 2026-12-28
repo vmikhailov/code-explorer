@@ -1139,6 +1139,12 @@ pub enum Command {
         /// Suppress startup diagnostic banners (stdio compatibility flag for VS Code / MCP hosts)
         #[arg(short = 'q', long, default_value_t = false)]
         quiet: bool,
+        /// Tool surface advertised in MCP tools/list: 'coding' (10 core tools, low token overhead; default) or 'full' (all 21 tools)
+        #[arg(long, env = "CE_MCP_PROFILE", default_value = "coding")]
+        profile: String,
+        /// Disable background workspace file watching during the MCP session
+        #[arg(long = "no-watch", default_value_t = false)]
+        no_watch: bool,
     },
 
     /// Distill or manage architectural domain intents (experimental)

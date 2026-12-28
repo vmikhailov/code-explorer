@@ -6,7 +6,7 @@ scope: Module
 severity: error
 description: >
   Only `ce-storage` may depend on `rusqlite` or execute direct SQLite queries. All other crates
-  (`ce-analysis`, `ce-gates`, `ce-indexing`, `ce-intent`, `ce-server`, `ce-cli`, `ce-uast`,
+  (`ce-analysis`, `ce-gates`, `ce-indexing`, `ce-server`, `ce-cli`, `ce-uast`,
   `ce-ontology`, `ce-parsers-*`) must access graph persistence strictly through `ce-storage` APIs.
 remediation: >
   Remove `rusqlite` from the violating crate's `Cargo.toml` and move any SQLite access into a

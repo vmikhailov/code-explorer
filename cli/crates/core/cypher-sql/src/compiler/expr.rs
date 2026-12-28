@@ -7,7 +7,7 @@ use crate::error::{CypherError, Result};
 
 use super::compiler::Compiler;
 use super::dialect::KeyValuePair;
-use super::schema::EnumSchema;
+use super::schema::{EnumSchema, PropertyDefault};
 use super::templates::{
     render_count_subquery, render_exists_subquery, ListCompModel, QuantifierModel, SubqueryModel,
 };
@@ -276,32 +276,46 @@ impl<'a> Compiler<'a> {
             }
         }
         let props_sql = self.get_node_props_sql(node_var);
-        if numeric {
+        let raw = if numeric {
             self.schema.dialect.json_extract_number(&props_sql, prop_name)
         } else {
             self.schema.dialect.json_extract(&props_sql, prop_name)
-        }
+        };
+        self.wrap_property_default(node_var, prop_name, &props_sql, raw)
     }
 
     pub(crate) fn edge_prop_sql(&self, edge_alias: &str, prop_name: &str, numeric: bool) -> String {
-        if let Some(src) = self.rel_props_source.get(edge_alias) {
-            return if numeric {
+        self.edge_prop_sql_for_var(edge_alias, edge_alias, prop_name, numeric)
+    }
+
+    fn edge_prop_sql_for_var(
+        &self,
+        edge_var: &str,
+        edge_alias: &str,
+        prop_name: &str,
+        numeric: bool,
+    ) -> String {
+        if let Some(src) = self.rel_props_source.get(edge_var) {
+            let raw = if numeric {
                 self.schema.dialect.json_extract_number(src, prop_name)
             } else {
                 self.schema.dialect.json_extract(src, prop_name)
             };
+            return self.wrap_property_default(edge_var, prop_name, src, raw);
         }
         if !self.schema.edge_promoted_props.is_empty()
             && let Some(col) = self.schema.edge_promoted_props.get(prop_name)
-                && !col.is_empty() {
-                    return format!("{}.{}", edge_alias, col);
-                }
+            && !col.is_empty()
+        {
+            return format!("{}.{}", edge_alias, col);
+        }
         let props_sql = format!("{}.{}", edge_alias, self.schema.edge_props_col);
-        if numeric {
+        let raw = if numeric {
             self.schema.dialect.json_extract_number(&props_sql, prop_name)
         } else {
             self.schema.dialect.json_extract(&props_sql, prop_name)
-        }
+        };
+        self.wrap_property_default(edge_var, prop_name, &props_sql, raw)
     }
 
     pub(crate) fn visit_property_access(&self, variable: &str, property: &str) -> String {
@@ -400,11 +414,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 _ => {
-                    let raw = if let Some(src) = self.rel_props_source.get(variable) {
-                        extract(src, prop_name)
-                    } else {
-                        self.edge_prop_sql(&v, prop_name, numeric)
-                    };
+                    let raw = self.edge_prop_sql_for_var(variable, &v, prop_name, numeric);
                     if self.in_return_projection
                         && !numeric
                         && self.schema.dialect.name() == "sqlite"
@@ -522,6 +532,56 @@ impl<'a> Compiler<'a> {
                 .unwrap_or(empty)
         };
         self.schema.find_property_enum(labels, prop_name)
+    }
+
+    pub(crate) fn resolve_var_property_default(
+        &self,
+        variable: &str,
+        prop_name: &str,
+    ) -> Option<&PropertyDefault> {
+        if self.schema.property_defaults.is_empty() {
+            return None;
+        }
+        let resolved = self
+            .var_aliases
+            .get(variable)
+            .map(String::as_str)
+            .unwrap_or(variable);
+        let empty: &[String] = &[];
+        let labels = if self.declared_rels.contains(variable)
+            || self.declared_rels.contains(resolved)
+        {
+            self.rel_types
+                .get(variable)
+                .or_else(|| self.rel_types.get(resolved))
+                .map(Vec::as_slice)
+                .unwrap_or(empty)
+        } else {
+            self.node_labels
+                .get(variable)
+                .or_else(|| self.node_labels.get(resolved))
+                .map(Vec::as_slice)
+                .unwrap_or(empty)
+        };
+        self.schema.find_property_default(labels, prop_name)
+    }
+
+    fn wrap_property_default(
+        &self,
+        var: &str,
+        prop_name: &str,
+        props_sql: &str,
+        raw_sql: String,
+    ) -> String {
+        let Some(default) = self.resolve_var_property_default(var, prop_name) else {
+            return raw_sql;
+        };
+        format!(
+            "CASE WHEN {} IS NOT NULL THEN COALESCE({}, {}) END",
+            props_sql,
+            raw_sql,
+            default.to_sql_literal()
+        )
     }
 
     /// Resolves `EnumName.Variant` when `variable` is not a bound graph variable and matches

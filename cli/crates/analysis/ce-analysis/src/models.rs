@@ -242,12 +242,18 @@ pub struct AmbiguousMatch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallersReport {
     pub target: String,
+    #[serde(default = "default_true")]
+    pub resolved: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub status: Option<String>,
     pub include_tests: bool,
     pub total_callers: usize,
     pub more_callers: usize,
     pub callers: Vec<CallerEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub ambiguous_matches: Vec<AmbiguousMatch>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub suggestions: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +278,11 @@ pub struct ImpactDependent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodeImpactReport {
     pub symbol: String,
+    #[serde(default = "default_true")]
+    pub resolved: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
     pub risk_level: String,
     pub total_dependents: usize,
     pub more_dependents: usize,
@@ -283,6 +294,8 @@ pub struct CodeImpactReport {
     pub impacted_projects: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub ambiguous_matches: Vec<AmbiguousMatch>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub suggestions: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -492,4 +505,8 @@ fn is_zero_i64(v: &i64) -> bool {
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+fn default_true() -> bool {
+    true
 }

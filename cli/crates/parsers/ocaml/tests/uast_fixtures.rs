@@ -45,10 +45,10 @@ end
                         has_sum = true;
                     }
                 }
-                NodePayload::LiteralExpression { value, .. } => {
-                    if arena.slice_trimmed(*value, src).contains("billing.internal") {
-                        has_url = true;
-                    }
+                NodePayload::LiteralExpression { value, .. }
+                    if arena.slice_trimmed(*value, src).contains("billing.internal") =>
+                {
+                    has_url = true;
                 }
                 _ => {}
             }
@@ -124,10 +124,10 @@ depends: [
                     assert_eq!(oa.slice_trimmed(*name, opam_src), "acme_core");
                     found_opam = true;
                 }
-                NodePayload::PackageDependency { name, .. } => {
-                    if oa.slice_trimmed(*name, opam_src) == "lwt" {
-                        found_lwt = true;
-                    }
+                NodePayload::PackageDependency { name, .. }
+                    if oa.slice_trimmed(*name, opam_src) == "lwt" =>
+                {
+                    found_lwt = true;
                 }
                 _ => {}
             }

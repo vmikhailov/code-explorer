@@ -478,8 +478,8 @@ async function runRustEngineContractTests(): Promise<void> {
     const initGatesRes = await gateMgr.initStarterGates(false);
     assert.strictEqual(initGatesRes.success, true);
     assert.ok(
-      (gateMgr.getSuite()?.totalGates ?? 0) >= 55,
-      'initStarterGates must populate >= 55 starter gates'
+      (gateMgr.getSuite()?.totalGates ?? 0) >= 38,
+      'initStarterGates must populate >= 38 starter gates'
     );
     assert.ok(
       fs.existsSync(path.join(tempWs, '.ce', 'gates', 'example-gate.yaml.example')),

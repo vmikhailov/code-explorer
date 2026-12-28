@@ -99,15 +99,24 @@ struct McpClient {
 
 impl McpClient {
     fn spawn(ws: &TempWorkspace) -> Self {
+        Self::spawn_with_profile(ws, None)
+    }
+
+    fn spawn_with_profile(ws: &TempWorkspace, profile: Option<&str>) -> Self {
+        let mut args = vec![
+            "mcp".to_owned(),
+            "--workspace".to_owned(),
+            ws.root.to_string_lossy().into_owned(),
+            "--db-path".to_owned(),
+            ws.db.to_string_lossy().into_owned(),
+            "--quiet".to_owned(),
+        ];
+        if let Some(p) = profile {
+            args.push("--profile".to_owned());
+            args.push(p.to_owned());
+        }
         let mut child = Command::new(env!("CARGO_BIN_EXE_ce"))
-            .args([
-                "mcp",
-                "--workspace",
-                &ws.root.to_string_lossy(),
-                "--db-path",
-                &ws.db.to_string_lossy(),
-                "--quiet",
-            ])
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -439,7 +448,7 @@ fn test_check_semantic_gates() {
 #[test]
 fn test_tools_list_omits_domain_and_bounded_context_tools_and_satisfies_tdqs() {
     let ws = TempWorkspace::new_nestjs("tools_list");
-    let mut mcp = McpClient::spawn(&ws);
+    let mut mcp = McpClient::spawn_with_profile(&ws, Some("full"));
     let resp = mcp.send_raw(&json!({
         "jsonrpc": "2.0",
         "id": 24,
@@ -573,4 +582,267 @@ fn test_inspect_data_lineage_latency_on_indexed_workspace() {
         elapsed.as_millis()
     );
     assert!(out.contains("orders"), "{out}");
+}
+
+#[test]
+fn test_tools_list_default_coding_profile_is_compact_and_dispatches_all_tools() {
+    let ws = TempWorkspace::new_nestjs("coding_profile");
+    let mut mcp = McpClient::spawn(&ws);
+    let resp = mcp.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/list",
+        "params": {}
+    }));
+    let tools = resp["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 10, "default coding profile must advertise 10 core tools");
+    let raw = serde_json::to_string(tools).unwrap();
+    assert!(raw.len() < 7_000, "coding tools/list too large: {} bytes", raw.len());
+
+    // Non-listed tools remain callable via tools/call for backward compatibility.
+    let tax = mcp.call_tool("get_taxonomy", json!({ "statusOnly": true }));
+    assert!(tax.contains("ready"), "{tax}");
+}
+
+#[test]
+fn test_check_semantic_gates_auto_refreshes_edited_files_without_manual_scan() {
+    let ws = TempWorkspace::new_nestjs("gates_autorefresh");
+    // Write a gate that specifically flags any function named `forbiddenBypass`.
+    std::fs::write(
+        ws.root.join(".ce").join("gates").join("sig-test-001.yaml"),
+        r#"id: SIG-TEST-001
+category: Architectural
+platform: agnostic
+scope: Method
+dimension: Boundaries
+name: No Forbidden Bypass
+query: "MATCH (f:Function) WHERE f.name = 'forbiddenBypass' RETURN f.file_path AS file, 1 AS line, f.name AS symbol, 'forbiddenBypass' AS target, 'forbiddenBypass is not allowed' AS message"
+"#,
+    )
+    .expect("overwrite gate yaml");
+
+    // Disable background watcher via --no-watch to prove check_semantic_gates itself auto-refreshes synchronously.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "mcp",
+            "--workspace",
+            &ws.root.to_string_lossy(),
+            "--db-path",
+            &ws.db.to_string_lossy(),
+            "--quiet",
+            "--no-watch",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ce mcp --no-watch");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut mcp = McpClient {
+        child,
+        stdin,
+        stdout,
+        next_id: 1,
+    };
+    let _ = mcp.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "id": 100,
+        "method": "initialize",
+        "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+    }));
+
+    // 1. Clean initially.
+    let before = mcp.call_tool("check_semantic_gates", json!({}));
+    assert!(
+        before.contains("failed: 0") && before.contains("is_success: true"),
+        "expected clean initial gates, got:\n{before}"
+    );
+
+    // 2. Introduce violation on disk WITHOUT calling scan_workspace.
+    let server_ts = ws.root.join("CodeExplorer").join("server.ts");
+    let orig = std::fs::read_to_string(&server_ts).expect("read server.ts");
+    std::fs::write(
+        &server_ts,
+        format!("{orig}\nexport function forbiddenBypass() {{ return 1; }}\n"),
+    )
+    .expect("write violating server.ts");
+
+    let after_edit = mcp.call_tool("check_semantic_gates", json!({}));
+    assert!(
+        after_edit.contains("failed: 1") && after_edit.contains("forbiddenBypass"),
+        "check_semantic_gates must auto-refresh and catch newly introduced violation, got:\n{after_edit}"
+    );
+
+    // 3. Revert violation on disk WITHOUT calling scan_workspace -> gate returns to PASS immediately.
+    std::fs::write(&server_ts, orig).expect("restore server.ts");
+    let after_fix = mcp.call_tool("check_semantic_gates", json!({}));
+    assert!(
+        after_fix.contains("failed: 0") && after_fix.contains("is_success: true"),
+        "check_semantic_gates must auto-refresh and clear resolved violation, got:\n{after_fix}"
+    );
+}
+
+#[test]
+fn test_mcp_background_watcher_auto_reindexes_file_edits() {
+    let ws = TempWorkspace::new_nestjs("bg_watcher");
+    // Spawn default `ce mcp` (background watch enabled by default).
+    let mut mcp = McpClient::spawn(&ws);
+
+    // Give the background watcher thread a brief moment to attach to the temp directory.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    // Add a brand-new symbol on disk WITHOUT calling scan_workspace or check_semantic_gates.
+    let server_ts = ws.root.join("CodeExplorer").join("server.ts");
+    let orig = std::fs::read_to_string(&server_ts).expect("read server.ts");
+    std::fs::write(
+        &server_ts,
+        format!("{orig}\nexport function mcpWatchedAutoSymbol() {{ return 42; }}\n"),
+    )
+    .expect("edit server.ts");
+
+    // Poll find_symbol until the background watcher finishes debounced incremental re-indexing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut found = false;
+    let mut last_out = String::new();
+    while std::time::Instant::now() < deadline {
+        last_out = mcp.call_tool("find_symbol", json!({ "name": "mcpWatchedAutoSymbol" }));
+        if last_out.contains("mcpWatchedAutoSymbol") && !last_out.contains("total_matches: 0") {
+            found = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(
+        found,
+        "MCP background watcher did not auto-reindex edited file within 10s; last find_symbol:\n{last_out}"
+    );
+}
+
+#[test]
+fn test_callers_and_impact_distinguish_unresolved_symbol_from_zero_callers() {
+    let ws = TempWorkspace::new_nestjs("issue22_unresolved");
+    // Add a genuinely uncalled helper function so we can contrast 0-caller existing vs non-existent typo.
+    let server_ts = ws.root.join("CodeExplorer").join("server.ts");
+    let orig = std::fs::read_to_string(&server_ts).expect("read server.ts");
+    std::fs::write(
+        &server_ts,
+        format!("{orig}\nexport function unusedPriceReset() {{ return 0; }}\n"),
+    )
+    .expect("append unusedPriceReset");
+
+    let mut mcp = McpClient::spawn(&ws);
+    // Ensure fresh index contains unusedPriceReset.
+    let _ = mcp.call_tool("scan_workspace", json!({}));
+
+    // 1. Existing symbol with genuinely 0 callers / 0 dependents -> resolved: true, risk_level: NONE
+    let existing_callers = mcp.call_tool("get_callers", json!({ "target": "unusedPriceReset" }));
+    assert!(
+        existing_callers.contains("resolved: true")
+            && existing_callers.contains("total_callers: 0")
+            && !existing_callers.contains("symbol_not_found"),
+        "expected resolved existing 0-caller symbol in get_callers:\n{existing_callers}"
+    );
+
+    let existing_impact = mcp.call_tool(
+        "analyze_code_impact",
+        json!({ "symbolName": "unusedPriceReset" }),
+    );
+    assert!(
+        existing_impact.contains("resolved: true")
+            && existing_impact.contains("risk_level: NONE")
+            && existing_impact.contains("total_dependents: 0"),
+        "expected resolved NONE risk for existing 0-dependent symbol:\n{existing_impact}"
+    );
+
+    // 2. Typo / non-existent qualified symbol -> resolved: false, status: symbol_not_found, NO risk_level, closest trigram suggestion
+    let typo_callers = mcp.call_tool(
+        "get_callers",
+        json!({ "target": "OrdersController.chargeOrderr" }),
+    );
+    assert!(
+        typo_callers.contains("resolved: false")
+            && typo_callers.contains("status: symbol_not_found")
+            && typo_callers.contains("suggestions:")
+            && typo_callers.contains("OrdersController.chargeOrder"),
+        "expected unresolved status + suggestion in get_callers:\n{typo_callers}"
+    );
+
+    let typo_impact = mcp.call_tool(
+        "analyze_code_impact",
+        json!({ "symbolName": "OrdersController.chargeOrderr" }),
+    );
+    assert!(
+        typo_impact.contains("resolved: false")
+            && typo_impact.contains("status: symbol_not_found")
+            && !typo_impact.contains("risk_level:")
+            && typo_impact.contains("suggestions:")
+            && typo_impact.contains("OrdersController.chargeOrder"),
+        "expected unresolved status without risk_level + suggestion in analyze_code_impact:\n{typo_impact}"
+    );
+
+    // 3. CLI `ce callers` and `ce impact` exit non-zero (code 2) for unresolved symbols, and 0 for existing 0-caller symbols.
+    let cli_ok = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "impact",
+            "unusedPriceReset",
+            "--dir",
+            &ws.root.to_string_lossy(),
+            "--db-path",
+            &ws.db.to_string_lossy(),
+        ])
+        .output()
+        .expect("run ce impact on existing symbol");
+    assert!(
+        cli_ok.status.success(),
+        "expected exit 0 for existing symbol; stderr={}",
+        String::from_utf8_lossy(&cli_ok.stderr)
+    );
+
+    let cli_impact_miss = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "impact",
+            "OrdersController.chargeOrderr",
+            "--dir",
+            &ws.root.to_string_lossy(),
+            "--db-path",
+            &ws.db.to_string_lossy(),
+        ])
+        .output()
+        .expect("run ce impact on typo symbol");
+    let impact_stdout = String::from_utf8_lossy(&cli_impact_miss.stdout);
+    assert_eq!(
+        cli_impact_miss.status.code(),
+        Some(2),
+        "expected exit code 2 for unresolved impact target; stdout={impact_stdout}"
+    );
+    assert!(
+        impact_stdout.contains("symbol_not_found")
+            && !impact_stdout.contains("Risk Level: NONE")
+            && impact_stdout.contains("OrdersController.chargeOrder"),
+        "unexpected CLI impact output for typo:\n{impact_stdout}"
+    );
+
+    let cli_callers_miss = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "callers",
+            "OrdersController.chargeOrderr",
+            "--dir",
+            &ws.root.to_string_lossy(),
+            "--db-path",
+            &ws.db.to_string_lossy(),
+        ])
+        .output()
+        .expect("run ce callers on typo symbol");
+    let callers_stdout = String::from_utf8_lossy(&cli_callers_miss.stdout);
+    assert_eq!(
+        cli_callers_miss.status.code(),
+        Some(2),
+        "expected exit code 2 for unresolved callers target; stdout={callers_stdout}"
+    );
+    assert!(
+        callers_stdout.contains("symbol_not_found")
+            && callers_stdout.contains("OrdersController.chargeOrder"),
+        "unexpected CLI callers output for typo:\n{callers_stdout}"
+    );
 }

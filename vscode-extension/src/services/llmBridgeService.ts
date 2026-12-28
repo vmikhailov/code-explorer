@@ -3,11 +3,18 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { getModelStatus, ModelStatus } from '../modelManager';
 import { findInPath, getExecutableName } from '../binaryManager';
 import * as readline from 'readline';
 
-export type AiProvider = 'builtin' | 'openai' | 'gguf';
+export type AiProvider = 'builtin' | 'openai';
+
+export interface ProviderBackendStatus {
+  id: 'vscode_lm' | 'agy' | 'claude' | 'codex' | 'openai';
+  name: string;
+  available: boolean;
+  modelCount: number;
+  detail: string;
+}
 
 export const DOMAIN_MCP_SERVER_NAME = 'ce_domains';
 
@@ -40,7 +47,11 @@ export interface AiSettings {
   model: string;
   endpoint: string;
   apiKey: string;
+  hasApiKey?: boolean;
+  clearApiKey?: boolean;
 }
+
+const SECRET_KEY_AI_API_KEY = 'codeExplorer.ai.apiKey';
 
 const VSCODE_MODULE_ID = 'vscode';
 
@@ -515,6 +526,9 @@ function spawnProcessCollect(params: {
 export class LlmBridgeService {
   private static instance: LlmBridgeService;
   private activeCliTerminal: vscodeTypes.Terminal | null = null;
+  private secrets: vscodeTypes.SecretStorage | null = null;
+  private cachedApiKey = '';
+  private secretsLoaded = false;
 
   private constructor() {}
 
@@ -523,6 +537,35 @@ export class LlmBridgeService {
       LlmBridgeService.instance = new LlmBridgeService();
     }
     return LlmBridgeService.instance;
+  }
+
+  /**
+   * Binds VS Code SecretStorage for API keys and migrates any legacy plaintext
+   * `codeExplorer.ai.apiKey` setting into SecretStorage.
+   */
+  public async initialize(secrets: vscodeTypes.SecretStorage): Promise<void> {
+    this.secrets = secrets;
+    try {
+      const stored = (await secrets.get(SECRET_KEY_AI_API_KEY)) || '';
+      const vscode = getVsCode();
+      const config = vscode.workspace.getConfiguration('codeExplorer');
+      const legacyKey = config.get<string>('ai.apiKey', '').trim();
+
+      if (!stored && legacyKey) {
+        await secrets.store(SECRET_KEY_AI_API_KEY, legacyKey);
+        this.cachedApiKey = legacyKey;
+        try {
+          await config.update('ai.apiKey', undefined, vscode.ConfigurationTarget.Global);
+        } catch {
+          // Non-fatal if workspace-level override exists
+        }
+      } else {
+        this.cachedApiKey = stored;
+      }
+      this.secretsLoaded = true;
+    } catch {
+      this.secretsLoaded = true;
+    }
   }
 
   public revealTerminal(): void {
@@ -541,11 +584,33 @@ export class LlmBridgeService {
   public getSettings(): AiSettings {
     const vscode = getVsCode();
     const config = vscode.workspace.getConfiguration('codeExplorer');
+    const rawProvider = config.get<string>('ai.provider', 'builtin');
+    const provider: AiProvider = rawProvider === 'openai' ? 'openai' : 'builtin';
+    const legacyKey = config.get<string>('ai.apiKey', '').trim();
+    const apiKey = this.cachedApiKey || legacyKey;
     return {
-      provider: config.get<AiProvider>('ai.provider', 'builtin'),
+      provider,
       model: config.get<string>('ai.model', ''),
       endpoint: config.get<string>('ai.endpoint', 'http://localhost:11434/v1'),
-      apiKey: config.get<string>('ai.apiKey', ''),
+      apiKey,
+      hasApiKey: Boolean(apiKey),
+    };
+  }
+
+  /**
+   * Returns settings safe to send to webviews (masks raw API key while preserving `hasApiKey`).
+   */
+  public async getPublicSettings(): Promise<AiSettings> {
+    if (this.secrets && !this.secretsLoaded) {
+      await this.initialize(this.secrets);
+    }
+    const s = this.getSettings();
+    return {
+      provider: s.provider,
+      model: s.model,
+      endpoint: s.endpoint,
+      apiKey: '',
+      hasApiKey: Boolean(s.apiKey),
     };
   }
 
@@ -553,7 +618,8 @@ export class LlmBridgeService {
     const vscode = getVsCode();
     const config = vscode.workspace.getConfiguration('codeExplorer');
     if (settings.provider !== undefined) {
-      await config.update('ai.provider', settings.provider, vscode.ConfigurationTarget.Global);
+      const provider: AiProvider = settings.provider === 'openai' ? 'openai' : 'builtin';
+      await config.update('ai.provider', provider, vscode.ConfigurationTarget.Global);
     }
     if (settings.model !== undefined) {
       await config.update('ai.model', settings.model, vscode.ConfigurationTarget.Global);
@@ -561,8 +627,21 @@ export class LlmBridgeService {
     if (settings.endpoint !== undefined) {
       await config.update('ai.endpoint', settings.endpoint, vscode.ConfigurationTarget.Global);
     }
-    if (settings.apiKey !== undefined) {
-      await config.update('ai.apiKey', settings.apiKey, vscode.ConfigurationTarget.Global);
+    if (settings.clearApiKey) {
+      this.cachedApiKey = '';
+      if (this.secrets) {
+        await this.secrets.delete(SECRET_KEY_AI_API_KEY);
+      }
+      await config.update('ai.apiKey', undefined, vscode.ConfigurationTarget.Global);
+    } else if (settings.apiKey !== undefined && settings.apiKey.trim().length > 0) {
+      const cleanKey = settings.apiKey.trim();
+      this.cachedApiKey = cleanKey;
+      if (this.secrets) {
+        await this.secrets.store(SECRET_KEY_AI_API_KEY, cleanKey);
+        await config.update('ai.apiKey', undefined, vscode.ConfigurationTarget.Global);
+      } else {
+        await config.update('ai.apiKey', cleanKey, vscode.ConfigurationTarget.Global);
+      }
     }
   }
 
@@ -585,22 +664,68 @@ export class LlmBridgeService {
   }
 
   /**
-   * Discovers all available models across:
+   * Fetches available model IDs from an OpenAI-compatible `/models` endpoint.
+   */
+  public async fetchExternalModels(
+    endpoint: string,
+    apiKey?: string,
+    timeoutMs = 3500
+  ): Promise<{ models: ModelDescriptor[]; error?: string }> {
+    const cleanEp = String(endpoint || '').trim().replace(/\/$/, '');
+    if (!cleanEp) {
+      return { models: [], error: 'Endpoint URL is empty.' };
+    }
+    const effectiveKey = apiKey?.trim() || this.getSettings().apiKey;
+    try {
+      const res = await fetch(`${cleanEp}/models`, {
+        method: 'GET',
+        headers: effectiveKey ? { Authorization: `Bearer ${effectiveKey}` } : {},
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        return { models: [], error: `HTTP ${res.status} from ${cleanEp}/models` };
+      }
+      const data = (await res.json()) as any;
+      const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+      const models: ModelDescriptor[] = [];
+      for (const item of list) {
+        const mId = item.id || item.name;
+        if (mId) {
+          models.push({
+            id: mId,
+            name: mId,
+            vendor: 'OpenAI-Compatible',
+            family: 'custom',
+            provider: 'openai',
+            description: `External endpoint (${cleanEp})`,
+          });
+        }
+      }
+      return { models };
+    } catch (err: any) {
+      return { models: [], error: err?.message || `Failed to connect to ${cleanEp}` };
+    }
+  }
+
+  /**
+   * Discovers all available models and backend readiness statuses across:
    * 1. VS Code Language Model API (`vscode.lm` — GitHub Copilot Chat)
-   * 2. Google Antigravity unified auth (`~/.gemini/bin/agy models` — Neon, Carbon, Hydrogen, Claude)
+   * 2. Google Antigravity unified auth (`agy` CLI)
    * 3. Local signed-in Claude Code CLI (`claude`) & OpenAI Codex CLI (`codex`)
-   * 4. OpenAI / Ollama / Corporate HTTP endpoints
+   * 4. OpenAI / Ollama / LM Studio / Corporate HTTP endpoints
    */
   public async listAvailableModels(endpoint?: string, apiKey?: string): Promise<{
     builtinModels: ModelDescriptor[];
     externalModels: ModelDescriptor[];
-    ggufStatus: ModelStatus;
+    backends: ProviderBackendStatus[];
   }> {
     const vscode = getVsCode();
     const builtinModels: ModelDescriptor[] = [];
     const externalModels: ModelDescriptor[] = [];
+    const backends: ProviderBackendStatus[] = [];
 
     // 1a. Native VS Code `vscode.lm` (GitHub Copilot Chat, etc.)
+    let vsCodeLmCount = 0;
     try {
       const lm = (vscode as any).lm;
       if (lm && typeof lm.selectChatModels === 'function') {
@@ -613,21 +738,38 @@ export class LlmBridgeService {
               vendor: m.vendor || 'IDE',
               family: m.family || 'chat',
               provider: 'builtin',
-              description: `Built-in IDE model (${m.vendor || 'system'}) - 0 MB download required`,
+              description: `Built-in IDE model (${m.vendor || 'system'})`,
             });
+            vsCodeLmCount++;
           }
         }
       }
     } catch (err: any) {
       console.warn('[LlmBridge] Failed discovering vscode.lm models:', err);
     }
+    backends.push({
+      id: 'vscode_lm',
+      name: 'VS Code Copilot (vscode.lm)',
+      available: vsCodeLmCount > 0,
+      modelCount: vsCodeLmCount,
+      detail: vsCodeLmCount > 0 ? `${vsCodeLmCount} chat model(s)` : 'Not signed in or unavailable',
+    });
 
     // 1b. Google Antigravity unified auth (`agy` CLI — runs in VS Code Integrated Terminal)
     const agyModels = this.discoverAgyCliModels();
     builtinModels.push(...agyModels);
+    backends.push({
+      id: 'agy',
+      name: 'Antigravity CLI (agy)',
+      available: agyModels.length > 0,
+      modelCount: agyModels.length,
+      detail: agyModels.length > 0 ? `${agyModels.length} variants ready` : 'agy binary not found',
+    });
 
     // 1c. Local signed-in Claude Code CLI (`claude`)
-    if (resolveClaudeCliBinary()) {
+    const hasClaude = Boolean(resolveClaudeCliBinary());
+    let claudeCount = 0;
+    if (hasClaude) {
       for (const base of [
         { alias: 'sonnet', title: 'Claude Sonnet' },
         { alias: 'opus', title: 'Claude Opus' },
@@ -646,12 +788,22 @@ export class LlmBridgeService {
             provider: 'builtin',
             description: 'Local Claude Code CLI (VS Code Integrated Terminal)',
           });
+          claudeCount++;
         }
       }
     }
+    backends.push({
+      id: 'claude',
+      name: 'Claude Code CLI',
+      available: hasClaude,
+      modelCount: claudeCount,
+      detail: hasClaude ? 'claude CLI detected' : 'claude binary not found',
+    });
 
     // 1d. Local signed-in OpenAI Codex CLI (`codex`)
-    if (resolveCodexCliBinary()) {
+    const hasCodex = Boolean(resolveCodexCliBinary());
+    let codexCount = 0;
+    if (hasCodex) {
       for (const eff of [
         { key: 'medium', label: 'Medium' },
         { key: 'low', label: 'Low' },
@@ -665,53 +817,42 @@ export class LlmBridgeService {
           provider: 'builtin',
           description: 'Local OpenAI Codex CLI (VS Code Integrated Terminal)',
         });
+        codexCount++;
       }
     }
+    backends.push({
+      id: 'codex',
+      name: 'OpenAI Codex CLI',
+      available: hasCodex,
+      modelCount: codexCount,
+      detail: hasCodex ? 'codex CLI detected' : 'codex binary not found',
+    });
 
     // 2. OpenAI / Ollama / LM Studio / Corporate compatible endpoint
-    // Avoid blocking initial discovery for 2.5s on an offline default localhost:11434 port
-    // when the user is on Built-in / Antigravity provider and already has built-in models.
     const currentSettings = this.getSettings();
     const shouldProbeEndpoint =
       Boolean(endpoint) || currentSettings.provider === 'openai' || builtinModels.length === 0;
     const targetEndpoint = endpoint || currentSettings.endpoint;
+    let openAiDetail = targetEndpoint ? `Configured (${targetEndpoint})` : 'Not configured';
     if (shouldProbeEndpoint && targetEndpoint) {
-      try {
-        const cleanEp = targetEndpoint.replace(/\/$/, '');
-        const probeTimeoutMs = endpoint || currentSettings.provider === 'openai' ? 2500 : 600;
-        const res = await fetch(`${cleanEp}/models`, {
-          method: 'GET',
-          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-          signal: AbortSignal.timeout(probeTimeoutMs),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as any;
-          const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
-          for (const item of list) {
-            const mId = item.id || item.name;
-            if (mId) {
-              externalModels.push({
-                id: mId,
-                name: mId,
-                vendor: 'OpenAI-Compatible',
-                family: 'custom',
-                provider: 'openai',
-                description: `External endpoint (${cleanEp})`,
-              });
-            }
-          }
-        }
-      } catch {
-        // Non-blocking if local server is offline
+      const probeTimeoutMs = endpoint || currentSettings.provider === 'openai' ? 2500 : 600;
+      const fetched = await this.fetchExternalModels(targetEndpoint, apiKey, probeTimeoutMs);
+      externalModels.push(...fetched.models);
+      if (fetched.models.length > 0) {
+        openAiDetail = `${fetched.models.length} model(s) at ${targetEndpoint}`;
+      } else if (fetched.error) {
+        openAiDetail = `Offline (${targetEndpoint})`;
       }
     }
+    backends.push({
+      id: 'openai',
+      name: 'OpenAI-Compatible API',
+      available: externalModels.length > 0 || (currentSettings.provider === 'openai' && Boolean(targetEndpoint)),
+      modelCount: externalModels.length,
+      detail: openAiDetail,
+    });
 
-    // 3. Local GGUF Model status
-    const folders = vscode.workspace.workspaceFolders;
-    const wsRoot = folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
-    const ggufStatus = getModelStatus(wsRoot);
-
-    return { builtinModels, externalModels, ggufStatus };
+    return { builtinModels, externalModels, backends };
   }
 
   /**
@@ -724,7 +865,13 @@ export class LlmBridgeService {
     token?: vscodeTypes.CancellationToken;
     mcpContext?: McpWorkspaceContext;
   }): Promise<string> {
-    const settings = { ...this.getSettings(), ...params.overrideSettings };
+    const base = this.getSettings();
+    const override = params.overrideSettings || {};
+    const settings: AiSettings = {
+      ...base,
+      ...override,
+      apiKey: override.apiKey?.trim() ? override.apiKey.trim() : base.apiKey,
+    };
 
     switch (settings.provider) {
       case 'builtin':
@@ -745,9 +892,6 @@ export class LlmBridgeService {
           settings.apiKey,
           params.mcpContext
         );
-
-      case 'gguf':
-        throw new Error('GGUF inference is retired in v2. Please choose an IDE / Antigravity / OpenAI model.');
 
       default:
         throw new Error(`Unsupported AI provider: ${settings.provider}`);
@@ -1612,17 +1756,6 @@ export class LlmBridgeService {
           overrideSettings: settings,
         });
         return { success: true, message: `Connected to ${settings.endpoint}! Response: ${res.slice(0, 80).trim()}` };
-      }
-
-      if (settings.provider === 'gguf') {
-        const vscode = getVsCode();
-        const folders = vscode.workspace.workspaceFolders;
-        const wsRoot = folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
-        const status = getModelStatus(wsRoot);
-        if (status.exists) {
-          return { success: true, message: `Local GGUF model found at ${status.modelPath} (${status.sizeMb} MB).` };
-        }
-        return { success: false, message: 'GGUF model not found. Switch to Built-in IDE / Antigravity model.' };
       }
 
       return { success: false, message: `Unknown provider: ${settings.provider}` };

@@ -167,7 +167,7 @@ fn check_structural_anomalies_is_injection_safe_supports_optional_project_and_v2
           (1, 'proj:app', {proj}, 'billing-api', 'billing', 'billing/Cargo.toml', jsonb('{{}}')),
           (2, 'file:svc', {file}, 'svc.rs', 'billing/src/svc.rs', 'billing/src/svc.rs', jsonb('{{}}')),
           (3, 'fn:god', {func}, 'MegaHandler', 'billing/src/svc.rs', 'billing/src/svc.rs', jsonb('{{\"start_line\":1,\"end_line\":450,\"is_test\":false}}')),
-          (4, 'scope:catch', {scope}, 'catch', 'billing/src/svc.rs', 'billing/src/svc.rs', jsonb('{{\"scope_kind\":\"catch\",\"is_empty\":true,\"start_line\":42}}'));
+          (4, 'scope:catch', {scope}, 'catch', 'billing/src/svc.rs', 'billing/src/svc.rs', jsonb('{{\"kind\":\"catch\",\"is_empty\":true,\"start_line\":42}}'));
          INSERT INTO edges (from_id, to_id, kind, properties) VALUES
           (1, 2, {contains}, jsonb('{{}}')),
           (3, 2, {declared_in}, jsonb('{{}}')),

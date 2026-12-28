@@ -119,6 +119,72 @@ impl<'a> AnalysisService<'a> {
         })
     }
 
+    /// Returns up to `limit` closest symbol names from the hybrid/trigram index for an unresolved
+    /// `callers` or `impact` target (handling `Project::Type.Method`, `Type.Method`, and plain names).
+    pub(crate) fn suggest_similar_symbols(
+        &self,
+        raw_target: &str,
+        project: Option<&str>,
+        limit: usize,
+    ) -> Vec<String> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        // Strip optional `Project::` scope qualifier if present.
+        let (eff_project, clean_target) = match raw_target.trim().split_once("::") {
+            Some((proj, rest)) if !proj.trim().is_empty() && !rest.trim().is_empty() => {
+                (project.or(Some(proj.trim())), rest.trim())
+            }
+            _ => (project, raw_target.trim()),
+        };
+        if clean_target.is_empty() {
+            return Vec::new();
+        }
+
+        let mut ranked: Vec<(bool, f32, String)> = Vec::new();
+        let mut seen: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+
+        let qualified_owner = clean_target.rsplit_once('.').map(|(lhs, _)| lhs.to_ascii_lowercase());
+        let mut queries: Vec<&str> = vec![clean_target];
+        if let Some((lhs, rhs)) = clean_target.rsplit_once('.') {
+            if !rhs.is_empty() {
+                queries.push(rhs);
+            }
+            if !lhs.is_empty() {
+                queries.push(lhs);
+            }
+        }
+
+        let fetch_limit = (limit * 3).clamp(8, 25);
+        for q in queries {
+            if let Ok(hits) = self.search_symbols_hybrid_enhanced(q, None, eff_project, fetch_limit) {
+                for m in hits {
+                    let label = if !m.full_name.is_empty() {
+                        m.full_name
+                    } else {
+                        m.name
+                    };
+                    if label.is_empty() || !seen.insert(label.clone()) {
+                        continue;
+                    }
+                    let matches_owner = qualified_owner.as_ref().is_some_and(|owner| {
+                        let low = label.to_ascii_lowercase();
+                        low.starts_with(owner) && low.as_bytes().get(owner.len()) == Some(&b'.')
+                    });
+                    ranked.push((matches_owner, m.score, label));
+                }
+            }
+        }
+
+        ranked.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.2.len().cmp(&b.2.len()))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        ranked.into_iter().take(limit).map(|(_, _, s)| s).collect()
+    }
+
     /// Hybrid identifier search combining exact/substring recall, storage FTS5 trigram
     /// recall, subtoken union recall, and 128-dim FNV-1a feature-hashing cosine scoring
     /// (matching C# `IdentifierVectorEncoder.cs`).

@@ -96,7 +96,8 @@ pub struct ServerInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ToolDefinition {
     pub name: &'static str,
-    pub title: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<&'static str>,
     pub description: &'static str,
     pub input_schema: Value,
     pub annotations: ToolAnnotations,
@@ -106,17 +107,43 @@ pub struct ToolDefinition {
 #[serde(rename_all = "camelCase")]
 pub struct ToolAnnotations {
     pub read_only_hint: bool,
-    pub destructive_hint: bool,
-    pub idempotent_hint: bool,
-    pub open_world_hint: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
 }
 
 impl ToolAnnotations {
     pub const READ_ONLY: Self = Self {
         read_only_hint: true,
-        destructive_hint: false,
-        idempotent_hint: true,
-        open_world_hint: false,
+        destructive_hint: Some(false),
+        idempotent_hint: Some(true),
+        open_world_hint: Some(false),
+    };
+
+    /// Compact read-only annotation for low-token profiles (MCP spec ignores
+    /// destructiveHint/idempotentHint when readOnlyHint is true).
+    pub const READ_ONLY_COMPACT: Self = Self {
+        read_only_hint: true,
+        destructive_hint: None,
+        idempotent_hint: None,
+        open_world_hint: None,
+    };
+
+    pub const WRITE_IDEMPOTENT: Self = Self {
+        read_only_hint: false,
+        destructive_hint: Some(false),
+        idempotent_hint: Some(true),
+        open_world_hint: Some(false),
+    };
+
+    pub const WRITE_IDEMPOTENT_COMPACT: Self = Self {
+        read_only_hint: false,
+        destructive_hint: Some(false),
+        idempotent_hint: None,
+        open_world_hint: None,
     };
 }
 

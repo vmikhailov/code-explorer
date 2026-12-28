@@ -42,6 +42,23 @@ fn tools_list_exposes_all_thirteen_tools() {
         assert!(names.contains(&expected), "missing tool: {expected}");
     }
     assert_eq!(defs.len(), 21);
+
+    let coding_defs = tool_definitions_for_profile(McpToolProfile::Coding);
+    assert_eq!(coding_defs.len(), 10);
+    let coding_json = serde_json::to_string(tools_list_result_for_profile(McpToolProfile::Coding)).unwrap();
+    let full_json = serde_json::to_string(tools_list_result_for_profile(McpToolProfile::Full)).unwrap();
+    println!("coding tools/list = {} bytes (~{} tok/turn)", coding_json.len(), coding_json.len() / 4);
+    println!("full   tools/list = {} bytes (~{} tok/turn)", full_json.len(), full_json.len() / 4);
+    assert!(
+        coding_json.len() < 4_500,
+        "coding tools/list payload unexpectedly large: {} bytes",
+        coding_json.len()
+    );
+    assert!(
+        full_json.len() < 18_000,
+        "full tools/list payload unexpectedly large: {} bytes",
+        full_json.len()
+    );
 }
 
 #[test]
@@ -260,4 +277,113 @@ fn live_mcp_dispatcher_smoke_against_code_explorer_repo() {
             "view {view} (mermaid) invalid header: {mmd_text}"
         );
     }
+}
+
+#[test]
+fn gate_and_scan_descriptions_reflect_auto_refresh() {
+    for profile in [McpToolProfile::Coding, McpToolProfile::Full] {
+        let defs = tool_definitions_for_profile(profile);
+        let scan_def = defs
+            .iter()
+            .find(|t| t.name == "scan_workspace")
+            .expect("scan_workspace tool");
+        assert!(
+            !scan_def
+                .description
+                .to_ascii_lowercase()
+                .contains("before checking gates"),
+            "scan_workspace ({profile:?}) must not require manual scan before checking gates: {}",
+            scan_def.description
+        );
+
+        let gate_def = defs
+            .iter()
+            .find(|t| t.name == "check_semantic_gates")
+            .expect("check_semantic_gates tool");
+        assert!(
+            gate_def
+                .description
+                .to_ascii_lowercase()
+                .contains("auto-refresh"),
+            "check_semantic_gates ({profile:?}) should document auto-refresh: {}",
+            gate_def.description
+        );
+    }
+}
+
+#[test]
+fn watcher_filter_ignores_db_and_ignored_dirs_and_accepts_known_files() {
+    use ce_parser_sdk::ce_uast::{NodeId, UastArena};
+    use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId};
+    use notify::event::{AccessKind, CreateKind, ModifyKind};
+    use notify::{Event, EventKind};
+    use std::path::PathBuf;
+
+    struct DummyTsParser;
+    impl FileParser for DummyTsParser {
+        fn id(&self) -> ParserId {
+            ParserId("ts")
+        }
+        fn extensions(&self) -> &'static [&'static str] {
+            &["ts"]
+        }
+        fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+            unreachable!("stub parser only used for path filtering")
+        }
+    }
+
+    let root = PathBuf::from(if cfg!(windows) {
+        r"C:\repo"
+    } else {
+        "/repo"
+    });
+    let mut registry = ce_parser_sdk::ParserRegistry::new();
+    registry.register_file_parser(DummyTsParser);
+
+    // Access events never trigger rescan.
+    let access_ev = Event {
+        kind: EventKind::Access(AccessKind::Any),
+        paths: vec![root.join("src").join("app.ts")],
+        attrs: Default::default(),
+    };
+    assert!(!watcher::should_trigger_rescan(&access_ev, &root, &registry));
+
+    // .ce/graph.db writes never self-trigger rescan.
+    let db_ev = Event {
+        kind: EventKind::Modify(ModifyKind::Any),
+        paths: vec![root.join(".ce").join("graph.db-wal")],
+        attrs: Default::default(),
+    };
+    assert!(!watcher::should_trigger_rescan(&db_ev, &root, &registry));
+
+    // node_modules and .git are ignored even for .ts files.
+    let nm_ev = Event {
+        kind: EventKind::Create(CreateKind::File),
+        paths: vec![root.join("node_modules").join("pkg").join("index.ts")],
+        attrs: Default::default(),
+    };
+    assert!(!watcher::should_trigger_rescan(&nm_ev, &root, &registry));
+
+    let git_ev = Event {
+        kind: EventKind::Modify(ModifyKind::Any),
+        paths: vec![root.join(".git").join("index.ts")],
+        attrs: Default::default(),
+    };
+    assert!(!watcher::should_trigger_rescan(&git_ev, &root, &registry));
+
+    // Non-indexed extensions are ignored.
+    let txt_ev = Event {
+        kind: EventKind::Modify(ModifyKind::Any),
+        paths: vec![root.join("notes.txt")],
+        attrs: Default::default(),
+    };
+    assert!(!watcher::should_trigger_rescan(&txt_ev, &root, &registry));
+
+    // Parseable source file inside workspace triggers rescan.
+    let src_ev = Event {
+        kind: EventKind::Modify(ModifyKind::Any),
+        paths: vec![root.join("src").join("app.ts")],
+        attrs: Default::default(),
+    };
+    assert!(watcher::should_trigger_rescan(&src_ev, &root, &registry));
 }

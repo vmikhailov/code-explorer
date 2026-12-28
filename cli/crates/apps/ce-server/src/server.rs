@@ -5,7 +5,7 @@ use crate::protocol::{
     ERR_PARSE, InitializeResult, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION,
     SERVER_NAME, SERVER_VERSION, ServerCapabilities, ServerInfo, ToolsCapability,
 };
-use crate::tools::tools_list_result;
+use crate::tools::{McpToolProfile, tools_list_result_for_profile};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -20,11 +20,19 @@ pub trait ToolDispatcher {
 /// Line-delimited JSON-RPC 2.0 MCP server over stdio.
 pub struct McpServer<D: ToolDispatcher> {
     dispatcher: D,
+    profile: McpToolProfile,
 }
 
 impl<D: ToolDispatcher> McpServer<D> {
     pub fn new(dispatcher: D) -> Self {
-        Self { dispatcher }
+        Self::with_profile(dispatcher, McpToolProfile::Full)
+    }
+
+    pub fn with_profile(dispatcher: D, profile: McpToolProfile) -> Self {
+        Self {
+            dispatcher,
+            profile,
+        }
     }
 
     /// Processes a single JSON-RPC line. Returns `None` for notifications (requests without `id`).
@@ -99,7 +107,9 @@ impl<D: ToolDispatcher> McpServer<D> {
                 }
             }
             "ping" => JsonRpcResponse::ok(id, json!({})),
-            "tools/list" => JsonRpcResponse::ok(id, tools_list_result().clone()),
+            "tools/list" => {
+                JsonRpcResponse::ok(id, tools_list_result_for_profile(self.profile).clone())
+            }
             "tools/call" => self.handle_tools_call(id, req.params),
             _ => JsonRpcResponse::err(
                 id,

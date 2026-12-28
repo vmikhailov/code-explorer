@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { getVsCodeApi } from '../vscodeApi';
 import type { AiSettings, ModelDescriptor } from './SettingsView';
+import { ModelPicker } from './ModelPicker';
 import {
-  groupModelsByReasoningEffort,
-  resolveBestEffortVariant,
-  type ReasoningEffortKey,
-} from '../domain/modelEffortGrouping';
+  buildOverrideSettingsForOption,
+  buildUnifiedModelOptions,
+  resolvePreferredModelKey,
+} from '../domain/modelOptions';
 import {
   buildDomainUnitTree,
   flattenVisibleTreeUnits,
@@ -80,18 +81,6 @@ export interface WorkspaceSkeletonDto {
 export interface DomainIdentifierViewProps {
   onOpenSettings: () => void;
   onOpenArchitectureMap: () => void;
-}
-
-interface ModelOption {
-  key: string;
-  label: string;
-  rawName: string;
-  group: 'builtin' | 'endpoint';
-  provider: 'builtin' | 'openai';
-  modelId: string;
-  vendor: string;
-  endpoint?: string;
-  apiKey?: string;
 }
 
 const DOMAIN_COLORS = [
@@ -364,109 +353,18 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
     return () => window.clearInterval(id);
   }, [isRunning]);
 
-  // Build unified model choices
-  const modelOptions = useMemo<ModelOption[]>(() => {
-    const opts: ModelOption[] = [];
-    for (const m of builtinModels) {
-      const hasVendorInName = m.name.toLowerCase().includes(m.vendor.toLowerCase());
-      opts.push({
-        key: `builtin:${m.id}`,
-        label: hasVendorInName ? m.name : `${m.name} (${m.vendor})`,
-        rawName: m.name,
-        group: 'builtin',
-        provider: 'builtin',
-        modelId: m.id,
-        vendor: m.vendor,
-      });
-    }
-    if (aiSettings?.provider === 'openai' && aiSettings.endpoint) {
-      const configuredId = aiSettings.model || externalModels[0]?.id || 'default';
-      opts.push({
-        key: `openai:${configuredId}`,
-        label: `${configuredId} (Endpoint: ${aiSettings.endpoint})`,
-        rawName: configuredId,
-        group: 'endpoint',
-        provider: 'openai',
-        modelId: configuredId,
-        vendor: `Endpoint: ${aiSettings.endpoint}`,
-        endpoint: aiSettings.endpoint,
-        apiKey: aiSettings.apiKey,
-      });
-    }
-    for (const ext of externalModels) {
-      const k = `openai:${ext.id}`;
-      if (!opts.some((o) => o.key === k)) {
-        opts.push({
-          key: k,
-          label: `${ext.name} (${ext.description || 'External Endpoint'})`,
-          rawName: ext.name,
-          group: 'endpoint',
-          provider: 'openai',
-          modelId: ext.id,
-          vendor: ext.description || ext.vendor,
-          endpoint: aiSettings?.endpoint,
-          apiKey: aiSettings?.apiKey,
-        });
-      }
-    }
-    return opts;
-  }, [builtinModels, externalModels, aiSettings]);
-
-  const modelFamilies = useMemo(
-    () => groupModelsByReasoningEffort(modelOptions),
-    [modelOptions]
+  // Shared unified model options (synced with SettingsView via AI_SETTINGS_DATA)
+  const modelOptions = useMemo(
+    () => buildUnifiedModelOptions({ builtinModels, externalModels, aiSettings }),
+    [builtinModels, externalModels, aiSettings]
   );
-
-  const activeSelection = useMemo(() => {
-    for (const fam of modelFamilies) {
-      const hit = fam.variants.find((v) => v.key === selectedModelKey);
-      if (hit) {
-        return { family: fam, variant: hit };
-      }
-    }
-    if (modelFamilies.length > 0) {
-      const firstFam = modelFamilies[0];
-      return { family: firstFam, variant: resolveBestEffortVariant(firstFam) };
-    }
-    return null;
-  }, [modelFamilies, selectedModelKey]);
-
-  const handleFamilyChange = (nextFamilyKey: string) => {
-    const targetFam = modelFamilies.find((f) => f.familyKey === nextFamilyKey);
-    if (!targetFam) return;
-    const prevEffort: ReasoningEffortKey | undefined = activeSelection?.variant.effort;
-    const chosenVariant = resolveBestEffortVariant(targetFam, prevEffort);
-    setSelectedModelKey(chosenVariant.key);
-  };
-
-  const handleEffortChange = (nextVariantKey: string) => {
-    setSelectedModelKey(nextVariantKey);
-  };
 
   // Keep selectedModelKey defaulted to user's preferred model or first available
   useEffect(() => {
-    if (modelOptions.length === 0) {
-      setSelectedModelKey('');
-      return;
+    const nextKey = resolvePreferredModelKey(modelOptions, aiSettings, selectedModelKey);
+    if (nextKey !== selectedModelKey) {
+      setSelectedModelKey(nextKey);
     }
-    if (selectedModelKey && modelOptions.some((o) => o.key === selectedModelKey)) {
-      return;
-    }
-    if (aiSettings?.provider === 'openai' && aiSettings.model) {
-      const hit = modelOptions.find((o) => o.provider === 'openai' && o.modelId === aiSettings.model);
-      if (hit) {
-        setSelectedModelKey(hit.key);
-        return;
-      }
-    }
-    if (aiSettings?.model) {
-      const hit = modelOptions.find((o) => o.modelId === aiSettings.model);
-      if (hit) {
-        setSelectedModelKey(hit.key);
-        return;
-      }
-    }
-    setSelectedModelKey(modelOptions[0].key);
   }, [modelOptions, aiSettings, selectedModelKey]);
 
   useEffect(() => {
@@ -488,6 +386,17 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
           setIsDirty(false);
           setIsAiDraft(false);
           if (msg.aiSettings) setAiSettings(msg.aiSettings);
+          if (Array.isArray(msg.builtinModels)) setBuiltinModels(msg.builtinModels);
+          if (Array.isArray(msg.externalModels)) setExternalModels(msg.externalModels);
+          break;
+        }
+
+        case 'AI_SETTINGS_DATA': {
+          if (msg.settings) {
+            setAiSettings(msg.settings);
+            // Reset current key so preferred saved model from Settings takes effect immediately
+            setSelectedModelKey('');
+          }
           if (Array.isArray(msg.builtinModels)) setBuiltinModels(msg.builtinModels);
           if (Array.isArray(msg.externalModels)) setExternalModels(msg.externalModels);
           break;
@@ -606,12 +515,7 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
       type: 'DOMAIN_ID_RUN',
       customHint,
       modelLabel: `${chosen.vendor}/${chosen.modelId}`,
-      overrideSettings: {
-        provider: chosen.provider,
-        model: chosen.modelId,
-        ...(chosen.endpoint ? { endpoint: chosen.endpoint } : {}),
-        ...(chosen.apiKey ? { apiKey: chosen.apiKey } : {}),
-      },
+      overrideSettings: buildOverrideSettingsForOption(chosen),
     });
   };
 
@@ -1002,109 +906,19 @@ export const DomainIdentifierView: React.FC<DomainIdentifierViewProps> = ({
 
         {/* CARD 2: AI Model Selection, Hint & Live Execution Pipeline */}
         <section style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-            <div style={{ fontWeight: 600, fontSize: '0.94rem', color: 'var(--vscode-foreground, #fff)' }}>
-              2. AI Model &amp; Identification Run
-            </div>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button type="button" onClick={requestInit} style={{ ...tinyBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Refresh available IDE models and graph skeleton">
-                <RefreshCwIcon size={11} />
-                <span>Refresh</span>
-              </button>
-              <button type="button" onClick={onOpenSettings} style={{ ...tinyBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Configure OpenAI / Ollama / Corporate AI endpoint">
-                <SettingsIcon size={11} />
-                <span>AI Settings</span>
-              </button>
-            </div>
-          </div>
-
-          {isLoadingInit && modelOptions.length === 0 ? (
-            <div style={{ marginBottom: '10px' }}>
-              <label style={fieldLabelStyle}>AI Model (IDE Built-in or Configured Endpoint):</label>
-              <div
-                style={{
-                  ...selectInputStyle,
-                  opacity: 0.78,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <span>⟳ Discovering available IDE &amp; CLI AI models...</span>
-              </div>
-            </div>
-          ) : modelFamilies.length > 0 && activeSelection ? (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(190px, 1.85fr) minmax(135px, 1fr)',
-                gap: '10px',
-                marginBottom: '10px',
-              }}
-            >
-              <div>
-                <label style={fieldLabelStyle}>AI Model:</label>
-                <select
-                  value={activeSelection.family.familyKey}
-                  onChange={(e) => handleFamilyChange(e.target.value)}
-                  disabled={isRunning}
-                  style={selectInputStyle}
-                >
-                  {modelFamilies.map((fam) => (
-                    <option key={fam.familyKey} value={fam.familyKey}>
-                      {fam.displayLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label style={fieldLabelStyle}>Thinking Level:</label>
-                <select
-                  value={activeSelection.variant.key}
-                  onChange={(e) => handleEffortChange(e.target.value)}
-                  disabled={isRunning || !activeSelection.family.hasMultipleEfforts}
-                  style={{
-                    ...selectInputStyle,
-                    opacity: activeSelection.family.hasMultipleEfforts ? 1 : 0.65,
-                  }}
-                >
-                  {activeSelection.family.variants.map((v) => (
-                    <option key={v.key} value={v.key}>
-                      {v.effortLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          ) : (
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: '5px',
-                marginBottom: '10px',
-                backgroundColor: 'rgba(210, 153, 34, 0.14)',
-                border: '1px solid rgba(210, 153, 34, 0.4)',
-                fontSize: '0.82rem',
-              }}
-            >
-              <div style={{ fontWeight: 600, marginBottom: '4px', color: '#cca700' }}>
-                No built-in IDE or local CLI AI models detected
-              </div>
-              <div style={{ opacity: 0.9, marginBottom: '8px' }}>
-                Sign in to Antigravity (<code>agy</code>), GitHub Copilot (<code>vscode.lm</code>), Claude Code, or Codex CLI — or configure an OpenAI-compatible / Ollama endpoint in AI Settings.
-              </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button type="button" onClick={onOpenSettings} style={{ ...secondaryBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <SettingsIcon size={13} />
-                  <span>Configure AI Endpoint</span>
-                </button>
-                <button type="button" onClick={() => copyText(fullPromptText)} style={{ ...secondaryBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <CopyIcon size={13} />
-                  <span>Copy Prompt for Agent Chat</span>
-                </button>
-              </div>
-            </div>
-          )}
+          <ModelPicker
+            title="2. AI Model & Identification Run"
+            aiSettings={aiSettings}
+            builtinModels={builtinModels}
+            externalModels={externalModels}
+            selectedKey={selectedModelKey}
+            onChangeKey={setSelectedModelKey}
+            disabled={isRunning}
+            isLoading={isLoadingInit}
+            onOpenSettings={onOpenSettings}
+            onRefresh={requestInit}
+            onCopyPromptFallback={() => copyText(fullPromptText)}
+          />
 
           <div style={{ marginBottom: '12px' }}>
             <label style={fieldLabelStyle}>Optional Architect Instructions / Steering Hint:</label>

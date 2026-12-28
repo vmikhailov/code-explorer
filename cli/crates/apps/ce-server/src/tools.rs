@@ -1,876 +1,595 @@
 //! Static MCP tool schemas for CodeExplorer.
+//!
+//! Supports two `tools/list` profiles to minimize MCP schema token overhead:
+//! - [`McpToolProfile::Coding`] (10 core coding/lineage/gate tools with ultra-lean schemas, ~3.5 KB / ~880 tok)
+//! - [`McpToolProfile::Full`] (all 21 tools with tightened TDQS-compliant schemas, ~14 KB / ~3,500 tok)
+//!
+//! Regardless of profile, `tools/call` in `dispatcher.rs` always dispatches all 21 tools
+//! and all optional parameters for full backward compatibility.
 
 use crate::protocol::{ToolAnnotations, ToolDefinition};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> = LazyLock::new(build_tool_definitions);
-static TOOLS_LIST_PAYLOAD: LazyLock<Value> = LazyLock::new(|| {
+/// Controls which tools are advertised in MCP `tools/list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpToolProfile {
+    /// 10 core coding, lineage, blast-radius, and invariant-gate tools (lowest token tax).
+    Coding,
+    /// Full 21-tool inventory (architecture maps, blueprints, X-Ray, diagnostics, evidence).
+    #[default]
+    Full,
+}
+
+impl McpToolProfile {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "coding" | "compact" | "core" => Ok(Self::Coding),
+            "full" | "all" => Ok(Self::Full),
+            other => Err(format!(
+                "Unknown MCP profile '{other}' (expected 'coding' or 'full')"
+            )),
+        }
+    }
+}
+
+static FULL_TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> =
+    LazyLock::new(build_full_tool_definitions);
+static CODING_TOOL_DEFINITIONS: LazyLock<Vec<ToolDefinition>> =
+    LazyLock::new(build_coding_tool_definitions);
+
+static FULL_TOOLS_LIST_PAYLOAD: LazyLock<Value> = LazyLock::new(|| {
     json!({
-        "tools": &*TOOL_DEFINITIONS
+        "tools": &*FULL_TOOL_DEFINITIONS
+    })
+});
+static CODING_TOOLS_LIST_PAYLOAD: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "tools": &*CODING_TOOL_DEFINITIONS
     })
 });
 
-/// Returns the static list of MCP tool definitions.
+/// Returns the static full list of all 21 MCP tool definitions.
 pub fn tool_definitions() -> &'static [ToolDefinition] {
-    &TOOL_DEFINITIONS
+    &FULL_TOOL_DEFINITIONS
 }
 
-/// Returns the pre-built `tools/list` JSON-RPC result payload.
+/// Returns the static list of MCP tool definitions for the given profile.
+pub fn tool_definitions_for_profile(profile: McpToolProfile) -> &'static [ToolDefinition] {
+    match profile {
+        McpToolProfile::Coding => &CODING_TOOL_DEFINITIONS,
+        McpToolProfile::Full => &FULL_TOOL_DEFINITIONS,
+    }
+}
+
+/// Returns the pre-built `tools/list` JSON-RPC result payload for the full profile.
 pub fn tools_list_result() -> &'static Value {
-    &TOOLS_LIST_PAYLOAD
+    &FULL_TOOLS_LIST_PAYLOAD
 }
 
-fn build_tool_definitions() -> Vec<ToolDefinition> {
+/// Returns the pre-built `tools/list` JSON-RPC result payload for the given profile.
+pub fn tools_list_result_for_profile(profile: McpToolProfile) -> &'static Value {
+    match profile {
+        McpToolProfile::Coding => &CODING_TOOLS_LIST_PAYLOAD,
+        McpToolProfile::Full => &FULL_TOOLS_LIST_PAYLOAD,
+    }
+}
+
+fn ws_prop() -> Value {
+    json!({ "type": "string", "description": "Workspace root override." })
+}
+
+fn build_coding_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
-            name: "get_architecture_map",
-            title: "Get Workspace Architecture Map and Diagrams",
-            description: "Inspect workspace architecture as structured YAML inventory of projects, languages, dependencies, databases, endpoints, and external services.",
+            name: "get_task_context",
+            title: None,
+            description: "One-shot task subgraph: focal symbols, call chains, table owners, active SIG gates, file read plan.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Task keywords, symptom, route, or symbol." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "find_symbol",
+            title: None,
+            description: "Search symbols, endpoints, tables, topics, or projects.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Name or substring." },
+                    "symbolType": { "type": "string", "enum": ["Class", "Interface", "Type", "Function", "Member", "Endpoint", "Table", "Topic", "Project"], "description": "Kind filter." },
+                    "limit": { "type": "integer", "description": "Max results (default 50)." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "get_callers",
+            title: None,
+            description: "Direct 1-hop callers, consumers, table/topic accessors, or interface/DI implementations.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": { "type": "string", "description": "Symbol, service, table, or topic." },
+                    "methodName": { "type": "string", "description": "Interface method for DI implementations." },
+                    "file": { "type": "string", "description": "File path filter." },
+                    "project": { "type": "string", "description": "Project filter." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "get_call_chain",
+            title: None,
+            description: "Directed call paths from startFunction to endFunction.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["startFunction", "endFunction"],
+                "properties": {
+                    "startFunction": { "type": "string", "description": "Start caller." },
+                    "endFunction": { "type": "string", "description": "End callee." },
+                    "maxDepth": { "type": "integer", "description": "Max hops (1-10, default 5)." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "analyze_code_impact",
+            title: None,
+            description: "Multi-hop blast radius: callers, derived types, affected endpoints, downstream projects.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["symbolName"],
+                "properties": {
+                    "symbolName": { "type": "string", "description": "Symbol, service, or table." },
+                    "file": { "type": "string", "description": "File path filter." },
+                    "project": { "type": "string", "description": "Project filter." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "inspect_data_lineage",
+            title: None,
+            description: "Trace all readers, writers, ORM entities, and migrations for a DB table.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["tableName"],
+                "properties": {
+                    "tableName": { "type": "string", "description": "Table or collection name." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "get_affected_tests",
+            title: None,
+            description: "Tests impacted by modified files, git diff, or symbol.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional case-insensitive project or service name filter."
-                    },
+                    "filePath": { "type": "string", "description": "Modified file path." },
+                    "filePaths": { "type": "array", "items": { "type": "string" }, "description": "Modified file paths." },
+                    "gitDiff": { "type": "string", "description": "Unified git diff." },
+                    "symbolName": { "type": "string", "description": "Modified symbol." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "check_semantic_gates",
+            title: None,
+            description: "Auto-refreshes modified files and runs SIG architectural gates against .ce/ ratchet baseline to catch net-new violations.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "gateId": { "type": "string", "description": "Single gate ID." },
+                    "fileFilter": { "type": "string", "description": "File path substring." },
+                    "includeTolerated": { "type": "boolean", "description": "Include baselined debt." },
+                    "projectName": { "type": "string", "description": "Project filter." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "execute_custom_read_cypher",
+            title: None,
+            description: "Run read-only Cypher query (MATCH/RETURN) against .ce/graph.db.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Cypher query." },
+                    "savedQuery": { "type": "string", "description": "Saved query name in .ce/queries/." }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY_COMPACT,
+        },
+        ToolDefinition {
+            name: "scan_workspace",
+            title: None,
+            description: "Manually trigger a full or scoped re-index of .ce/graph.db.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Subfolder scope." },
+                    "clear": { "type": "boolean", "description": "Full rebuild." }
+                }
+            }),
+            annotations: ToolAnnotations::WRITE_IDEMPOTENT_COMPACT,
+        },
+    ]
+}
+
+fn build_full_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "get_architecture_map",
+            title: Some("Get Workspace Architecture Map"),
+            description: "Inspect projects, languages, dependencies, databases, endpoints, and diagrams (YAML/Mermaid/C4).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectName": { "type": "string", "description": "Project/service filter." },
                     "view": {
                         "type": "string",
                         "enum": [
-                            "overview",
-                            "c1",
-                            "c2",
-                            "c3",
-                            "layers",
-                            "tiers",
-                            "domain",
-                            "bounded-context",
-                            "services",
-                            "database",
-                            "project-map",
-                            "class-map",
-                            "clusters",
-                            "lineage",
-                            "cqrs"
+                            "overview", "c1", "c2", "c3", "layers", "tiers",
+                            "domain", "bounded-context", "services", "database",
+                            "project-map", "class-map", "clusters", "lineage", "cqrs"
                         ],
                         "default": "overview",
-                        "description": "Architecture viewpoint to project (default: 'overview')."
+                        "description": "Architecture viewpoint."
                     },
-                    "format": {
-                        "type": "string",
-                        "enum": ["yaml", "mermaid", "c4"],
-                        "default": "yaml",
-                        "description": "Output representation (default: 'yaml')."
-                    },
-                    "includeLibraries": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Whether to include shared libraries alongside deployable services."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "format": { "type": "string", "enum": ["yaml", "mermaid", "c4"], "default": "yaml", "description": "Output format." },
+                    "includeLibraries": { "type": "boolean", "default": false, "description": "Include shared libraries." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_project_dependencies",
-            title: "Get Project and Package Dependencies",
-            description: "List directed project-to-project references and external package dependencies from the workspace graph.",
+            title: Some("Get Project and Package Dependencies"),
+            description: "List directed project-to-project and package dependency edges.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "projectFilter": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional case-insensitive project name substring to filter dependencies."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 500,
-                        "default": 50,
-                        "description": "Maximum number of dependency edges to return (1 to 500, default: 50)."
-                    },
-                    "type": {
-                        "type": "string",
-                        "enum": ["all", "runtime", "build"],
-                        "default": "all",
-                        "description": "Dependency scope filter: 'all', 'runtime', or 'build'."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "projectFilter": { "type": "string", "description": "Project name substring." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50, "description": "Max edges." },
+                    "type": { "type": "string", "enum": ["all", "runtime", "build"], "default": "all", "description": "Dependency scope." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_service_contracts",
-            title: "Get Service Contracts and Cross-Service Flows",
-            description: "Inspect service boundaries including ingress endpoints/topics, egress external services, entry points, and multi-hop cross-service flows.",
+            title: Some("Get Service Contracts and Flows"),
+            description: "Inspect service ingress endpoints/topics, egress calls, entry points, and cross-service flows.",
             input_schema: json!({
                 "type": "object",
                 "required": ["serviceName"],
                 "properties": {
-                    "serviceName": {
-                        "type": "string",
-                        "description": "Required service or project name (case-insensitive exact or substring match)."
-                    },
-                    "direction": {
-                        "type": "string",
-                        "enum": ["all", "ingress", "egress", "entry_points", "flow"],
-                        "default": "all",
-                        "description": "Boundary inspection mode (default: 'all')."
-                    },
-                    "entryPoint": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional URL route substring, topic name, or handler method name to anchor flow traversal."
-                    },
-                    "maxDepth": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 10,
-                        "default": 3,
-                        "description": "Maximum cross-service hop depth when direction='flow' (default: 3)."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "serviceName": { "type": "string", "description": "Service or project name." },
+                    "direction": { "type": "string", "enum": ["all", "ingress", "egress", "entry_points", "flow"], "default": "all", "description": "Inspection mode." },
+                    "entryPoint": { "type": "string", "description": "Route, topic, or handler anchor for flow mode." },
+                    "maxDepth": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "Max cross-service hops." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_file_outline",
-            title: "Get Structural AST Outline of File or Directory",
-            description: "Extract structural AST outline (types, functions, members, endpoints, line ranges, visibility, complexity) for a file or directory.",
+            title: Some("Get Structural File Outline"),
+            description: "Extract AST symbols, line ranges, visibility, and complexity for a file or directory.",
             input_schema: json!({
                 "type": "object",
                 "required": ["filePath"],
                 "properties": {
-                    "filePath": {
-                        "type": "string",
-                        "description": "Required file or directory path to outline (workspace-relative, absolute, or '.')."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "filePath": { "type": "string", "description": "File or directory path." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "find_symbol",
-            title: "Find Code Symbols and Ontology Identifiers",
-            description: "Search the indexed workspace graph for code declarations and architectural entities (Class, Interface, Type, Function, Member, Endpoint, Table, Topic, Project).",
+            title: Some("Find Graph Symbols and Entities"),
+            description: "Search indexed declarations and architectural entities (types, functions, endpoints, tables, topics, projects).",
             input_schema: json!({
                 "type": "object",
                 "required": ["name"],
                 "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Required symbol name, substring, route fragment, or table name."
-                    },
+                    "name": { "type": "string", "description": "Symbol, route fragment, or table name." },
                     "symbolType": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["Class", "Interface", "Type", "Function", "Variable", "Member", "Endpoint", "Table", "Topic", "Project"],
-                        "description": "Optional entity kind filter."
-                    },
-                    "matchMode": {
                         "type": "string",
-                        "enum": ["substring", "hybrid"],
-                        "default": "substring",
-                        "description": "Search strategy: 'substring' or 'hybrid'."
+                        "enum": ["Class", "Interface", "Type", "Function", "Variable", "Member", "Endpoint", "Table", "Topic", "Project"],
+                        "description": "Entity kind filter."
                     },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 500,
-                        "default": 50,
-                        "description": "Maximum number of matching symbols to return (1 to 500, default: 50)."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "matchMode": { "type": "string", "enum": ["substring", "hybrid"], "default": "substring", "description": "Search strategy." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50, "description": "Max results." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_call_chain",
-            title: "Trace Function-to-Function Call Chain",
-            description: "Find directed function-to-function call paths connecting startFunction to endFunction within maxDepth hops.",
+            title: Some("Trace Function Call Chain"),
+            description: "Find directed call paths from startFunction to endFunction within maxDepth hops.",
             input_schema: json!({
                 "type": "object",
                 "required": ["startFunction", "endFunction"],
                 "properties": {
-                    "startFunction": {
-                        "type": "string",
-                        "description": "Required originating caller function or method name."
-                    },
-                    "endFunction": {
-                        "type": "string",
-                        "description": "Required destination callee function or method name."
-                    },
-                    "maxDepth": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 10,
-                        "default": 5,
-                        "description": "Maximum call-graph hop depth (1 to 10, default: 5)."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "startFunction": { "type": "string", "description": "Originating caller function." },
+                    "endFunction": { "type": "string", "description": "Destination callee function." },
+                    "maxDepth": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5, "description": "Max hop depth." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_callers",
-            title: "Find Inbound Callers or Interface Implementations",
-            description: "List all direct 1-hop inbound callers, references, service consumers, or table/topic accessors targeting a named symbol or resource.",
+            title: Some("Find Direct Inbound Callers"),
+            description: "List 1-hop inbound callers, consumers, table/topic accessors, or concrete interface/DI implementations.",
             input_schema: json!({
                 "type": "object",
                 "required": ["target"],
                 "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "Required target symbol, service, project, table, or topic name."
-                    },
-                    "includeTests": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Whether to include callers located in test projects."
-                    },
-                    "methodName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional interface or abstract method name to resolve concrete implementations."
-                    },
-                    "file": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional file path substring to disambiguate identically named symbols."
-                    },
-                    "project": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional project name to disambiguate identically named symbols."
-                    },
-                    "all": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Merge callers across all matching projects when a bare symbol name is ambiguous."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "target": { "type": "string", "description": "Target symbol, service, table, or topic." },
+                    "methodName": { "type": "string", "description": "Interface/abstract method to resolve implementations." },
+                    "file": { "type": "string", "description": "File path substring to disambiguate." },
+                    "project": { "type": "string", "description": "Project name to disambiguate." },
+                    "all": { "type": "boolean", "default": false, "description": "Merge across all matching projects." },
+                    "includeTests": { "type": "boolean", "default": false, "description": "Include callers in test projects." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "analyze_code_impact",
-            title: "Analyze Multi-Hop Refactoring Blast Radius",
-            description: "Compute the multi-hop transitive blast radius of modifying a symbol, aggregating upstream callers, derived types, affected endpoints, and downstream projects.",
+            title: Some("Analyze Multi-Hop Blast Radius"),
+            description: "Compute transitive blast radius: upstream callers, derived types, affected endpoints, and downstream projects.",
             input_schema: json!({
                 "type": "object",
                 "required": ["symbolName"],
                 "properties": {
-                    "symbolName": {
-                        "type": "string",
-                        "description": "Required name of the symbol, service, or database table being modified (supports `Project::Symbol` or `path::Symbol`)."
-                    },
-                    "file": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional file path substring to disambiguate identically named symbols."
-                    },
-                    "project": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional project name to disambiguate identically named symbols."
-                    },
-                    "all": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Merge blast radius across all matching projects when a bare symbol name is ambiguous."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "symbolName": { "type": "string", "description": "Symbol, service, or table (supports `Project::Symbol` or `path::Symbol`)." },
+                    "file": { "type": "string", "description": "File path substring to disambiguate." },
+                    "project": { "type": "string", "description": "Project name to disambiguate." },
+                    "all": { "type": "boolean", "default": false, "description": "Merge across all matching projects." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "inspect_data_lineage",
-            title: "Inspect Database Table Data Lineage",
-            description: "Trace end-to-end data lineage for a database table, identifying all readers, writers, and migrations touching tableName.",
+            title: Some("Inspect Table Data Lineage"),
+            description: "Trace all readers, writers, ORM entities, and migrations touching a database table.",
             input_schema: json!({
                 "type": "object",
                 "required": ["tableName"],
                 "properties": {
-                    "tableName": {
-                        "type": "string",
-                        "description": "Required database table or collection name to trace."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "tableName": { "type": "string", "description": "Database table or collection name." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_affected_tests",
-            title: "Analyze Affected Tests and Static Test Coverage",
-            description: "Select unit and integration tests impacted by code edits via filePath, filePaths, gitDiff, or symbolName, or audit static test coverage.",
+            title: Some("Select Impacted Tests and Coverage"),
+            description: "Find unit/integration tests impacted by file edits, gitDiff, or symbolName, or audit static coverage.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "filePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional single modified file path."
-                    },
-                    "filePaths": {
-                        "type": ["array", "null"],
-                        "items": { "type": ["string", "null"] },
-                        "default": null,
-                        "description": "Optional array of modified file paths."
-                    },
-                    "gitDiff": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional raw git unified diff text from which modified files are parsed."
-                    },
-                    "symbolName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional modified function, class, or interface name."
-                    },
-                    "projectName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional project name filter for static test coverage mode."
-                    },
-                    "pathPrefix": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional workspace-relative path prefix filter for static test coverage mode."
-                    },
-                    "coverageStatus": {
-                        "type": ["string", "null"],
-                        "enum": ["all", "covered", "uncovered"],
-                        "default": null,
-                        "description": "Optional static coverage filter: 'all', 'covered', or 'uncovered'."
-                    },
-                    "limit": {
-                        "type": ["integer", "null"],
-                        "minimum": 1,
-                        "maximum": 500,
-                        "default": null,
-                        "description": "Optional maximum number of symbol coverage entries to return."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "filePath": { "type": "string", "description": "Modified file path." },
+                    "filePaths": { "type": "array", "items": { "type": "string" }, "description": "Modified file paths." },
+                    "gitDiff": { "type": "string", "description": "Unified git diff text." },
+                    "symbolName": { "type": "string", "description": "Modified symbol name." },
+                    "projectName": { "type": "string", "description": "Project filter for coverage mode." },
+                    "pathPrefix": { "type": "string", "description": "Path prefix for coverage mode." },
+                    "coverageStatus": { "type": "string", "enum": ["all", "covered", "uncovered"], "description": "Static coverage filter." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max coverage entries." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "execute_custom_read_cypher",
-            title: "Execute Read-Only OpenCypher Query",
-            description: "Execute an ad-hoc or saved read-only OpenCypher query against the workspace SQLite knowledge graph.",
+            title: Some("Run Read-Only OpenCypher Query"),
+            description: "Execute a read-only OpenCypher query against .ce/graph.db.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional ad-hoc read-only OpenCypher query string (MATCH/RETURN only)."
-                    },
-                    "savedQuery": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional identifier of a saved query in .ce/queries/ to execute."
-                    },
-                    "parameters": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional YAML/JSON key-value mapping of parameter values for $param placeholders."
-                    },
-                    "listSaved": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, lists all saved OpenCypher queries in .ce/queries/."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "query": { "type": "string", "description": "Read-only Cypher query (MATCH/RETURN)." },
+                    "savedQuery": { "type": "string", "description": "Saved query name in .ce/queries/." },
+                    "parameters": { "type": "string", "description": "YAML/JSON map for $param placeholders." },
+                    "listSaved": { "type": "boolean", "default": false, "description": "List saved queries." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_taxonomy",
-            title: "Get Graph Ontology Schema and Workspace Status",
-            description: "Inspect the populated node labels, relationship types, counts, and sample property keys in .ce/graph.db.",
+            title: Some("Get Graph Ontology Schema"),
+            description: "Inspect node labels, edge types, counts, and sample properties in .ce/graph.db.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional ontology node kind name to inspect."
-                    },
-                    "statusOnly": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, reports workspace initialization health and counts."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "kind": { "type": "string", "description": "Node kind to inspect." },
+                    "statusOnly": { "type": "boolean", "default": false, "description": "Return index status/counts only." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "fetch_code_snippets",
-            title: "Fetch Exact Source Code Snippets",
-            description: "Read exact 1-based inclusive line ranges from workspace files specified as a YAML list of {file_path, start_line, end_line} objects.",
+            title: Some("Fetch Source Code Snippets"),
+            description: "Read 1-based inclusive line ranges from a YAML list of {file_path, start_line, end_line}.",
             input_schema: json!({
                 "type": "object",
                 "required": ["nodes"],
                 "properties": {
-                    "nodes": {
-                        "type": "string",
-                        "description": "Required YAML list of snippet request objects with file_path, start_line, and end_line."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "nodes": { "type": "string", "description": "YAML list of {file_path, start_line, end_line}." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "check_semantic_gates",
-            title: "Evaluate Semantic Invariant Gates",
-            description: "Evaluate Semantic Invariant Gates (architectural and platform rules) against the ratchet baseline in .ce/.",
+            title: Some("Evaluate Semantic Invariant Gates"),
+            description: "Auto-refreshes modified files and runs architectural/platform SIG gates against the .ce/ ratchet baseline to catch net-new violations.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "gateId": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional single Gate ID to evaluate (e.g. 'SIG-P-B-001')."
-                    },
-                    "category": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["Architectural", "Platform"],
-                        "description": "Optional rule category filter."
-                    },
-                    "platform": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional target platform filter."
-                    },
-                    "scope": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["Method", "Class", "Module", "Service", "System"],
-                        "description": "Optional FOIM scope filter."
-                    },
-                    "dimension": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["Contract", "Rules", "Resources", "Boundaries"],
-                        "description": "Optional FOIM dimension filter."
-                    },
-                    "includeTolerated": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Whether to include baseline-tolerated technical debt violations."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 500,
-                        "default": 50,
-                        "description": "Maximum number of violation entries per gate (default: 50)."
-                    },
-                    "fileFilter": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional case-insensitive file path substring filter."
-                    },
-                    "groupBy": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["file", "symbol", "callee"],
-                        "description": "Optional aggregation dimension for grouping violations."
-                    },
-                    "listOnly": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, lists configured gate definitions without executing queries."
-                    },
-                    "anomalies": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "enum": ["all", "dead_code", "god_objects", "empty_catches"],
-                        "description": "Optional structural anomaly detection mode (requires projectName)."
-                    },
-                    "projectName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional project name to scope gate evaluation (or required when anomalies is specified)."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "gateId": { "type": "string", "description": "Single gate ID (e.g. 'SIG-P-B-001')." },
+                    "category": { "type": "string", "enum": ["Architectural", "Platform"], "description": "Rule category." },
+                    "platform": { "type": "string", "description": "Target platform." },
+                    "scope": { "type": "string", "enum": ["Method", "Class", "Module", "Service", "System"], "description": "FOIM scope." },
+                    "dimension": { "type": "string", "enum": ["Contract", "Rules", "Resources", "Boundaries"], "description": "FOIM dimension." },
+                    "includeTolerated": { "type": "boolean", "default": false, "description": "Include baselined debt." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50, "description": "Max violations per gate." },
+                    "fileFilter": { "type": "string", "description": "File path substring." },
+                    "groupBy": { "type": "string", "enum": ["file", "symbol", "callee"], "description": "Group violations by dimension." },
+                    "listOnly": { "type": "boolean", "default": false, "description": "List gate definitions without running." },
+                    "anomalies": { "type": "string", "enum": ["all", "dead_code", "god_objects", "empty_catches"], "description": "Anomaly mode (requires projectName)." },
+                    "projectName": { "type": "string", "description": "Project scope filter." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "scan_workspace",
-            title: "Initialize and Index Workspace into Code Graph",
-            description: "Scan workspace source files, project manifests, AST symbols, call graphs, database schemas, and service contracts into a local .ce/graph.db SQLite cache.",
+            title: Some("Index Workspace Code Graph"),
+            description: "Manually trigger a full rebuild or subfolder scan of .ce/graph.db.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional workspace-relative subfolder path to scope the scan."
-                    },
-                    "clear": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "Whether to rebuild the graph database from scratch."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "path": { "type": "string", "description": "Subfolder scope." },
+                    "clear": { "type": "boolean", "default": false, "description": "Full rebuild from scratch." },
+                    "workspacePath": ws_prop()
                 }
             }),
-            annotations: ToolAnnotations {
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
+            annotations: ToolAnnotations::WRITE_IDEMPOTENT,
         },
         ToolDefinition {
             name: "get_task_context",
-            title: "Compile One-Shot Task Subgraph Context Pack",
-            description: "Compile a compact architectural context pack for a coding, bugfix, or refactoring task by matching task keywords against graph symbols, files, architecture clusters, call neighborhoods, and data entities.",
+            title: Some("Compile One-Shot Task Context Pack"),
+            description: "Compile a compact task subgraph: focal symbols, call chains, SQL table owners, active SIG gates, and file read plan.",
             input_schema: json!({
                 "type": "object",
                 "required": ["query"],
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Required task symptom, feature description, route, or domain keywords."
-                    },
-                    "maxAnchors": {
-                        "type": "integer",
-                        "minimum": 3,
-                        "maximum": 15,
-                        "default": 8,
-                        "description": "Maximum number of diversified anchor symbols to include (default: 8)."
-                    },
-                    "includeGates": {
-                        "type": "boolean",
-                        "default": true,
-                        "description": "When true, includes active Semantic Invariant Gates for the matched subgraph files."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "query": { "type": "string", "description": "Task symptom, feature, route, or domain keywords." },
+                    "maxAnchors": { "type": "integer", "minimum": 3, "maximum": 15, "default": 8, "description": "Max anchor symbols." },
+                    "includeGates": { "type": "boolean", "default": true, "description": "Include active SIG gates for matched files." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "get_workspace_clusters",
-            title: "Partition Workspace into Architectural Clusters or Subgraph Slice",
-            description: "Partition workspace projects into architectural clusters and shared-library hubs, or extract a ranked subgraph slice around seed entities.",
+            title: Some("Get Workspace Clusters or Slice"),
+            description: "Partition projects into clusters/shared hubs or extract a ranked subgraph slice around seeds.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "clusterName": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional cluster name to expand in detail (or 'shared-libraries')."
-                    },
-                    "seeds": {
-                        "type": ["array", "null"],
-                        "items": { "type": ["string", "null"] },
-                        "default": null,
-                        "description": "Optional list of 1-5 seed names to extract a ranked subgraph slice."
-                    },
-                    "resolution": {
-                        "type": "number",
-                        "minimum": 0.1,
-                        "maximum": 5.0,
-                        "default": 1.0,
-                        "description": "Cluster granularity resolution parameter (default: 1.0)."
-                    },
-                    "hubThreshold": {
-                        "type": "number",
-                        "minimum": 0.0,
-                        "maximum": 1.0,
-                        "default": 0.15,
-                        "description": "Inbound dependent-unit ratio threshold for shared libraries (default: 0.15)."
-                    },
-                    "maxUnits": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 100,
-                        "default": 10,
-                        "description": "Maximum number of ranked units to return in seed slice mode (default: 10)."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "clusterName": { "type": "string", "description": "Cluster name to expand." },
+                    "seeds": { "type": "array", "items": { "type": "string" }, "description": "1-5 seed names for slice mode." },
+                    "resolution": { "type": "number", "minimum": 0.1, "maximum": 5.0, "default": 1.0, "description": "Cluster granularity." },
+                    "hubThreshold": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.15, "description": "Shared-library hub ratio." },
+                    "maxUnits": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10, "description": "Max slice units." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "manage_service_blueprint",
-            title: "Extract, Rearchitect, Dump, and Verify Service Blueprint",
-            description: "Drive 100%-fidelity service rewrites and migrations across 4 stages ('extract', 'rearchitect', 'dump', 'status', 'next', 'verify') enforcing conceptual spine liveness, external/public contracts, parameter parity, anti-stub complexity, and SIG layer boundaries.",
+            title: Some("Manage Service Migration Blueprint"),
+            description: "Run service rewrite lifecycle stages (extract, rearchitect, dump, status, next, verify) with parity checks.",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["extract", "rearchitect", "dump", "status", "next", "verify"],
-                        "description": "Blueprint lifecycle stage to execute."
-                    },
-                    "blueprintPath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional path to blueprint.yaml (defaults to <workspacePath>/.ce/blueprint.yaml)."
-                    },
-                    "targetLanguage": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional target language (e.g. 'rust', 'csharp', 'go', 'typescript') for 'extract' or 'rearchitect'."
-                    },
-                    "specPath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Path to declarative rearchitect YAML file when action='rearchitect'."
-                    },
-                    "specYaml": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Inline YAML specification for action='rearchitect' (alternative to specPath)."
-                    },
-                    "targetWorkspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Target workspace directory for action='dump' or action='verify'."
-                    },
-                    "unitId": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional single WorkUnit ID to verify when action='verify'."
-                    },
-                    "scan": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true on action='verify', re-indexes targetWorkspacePath before checking parity."
-                    },
-                    "overwrite": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true on action='dump', overwrites existing scaffolded manifests and stub files."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the workspace root directory."
-                    }
+                    "action": { "type": "string", "enum": ["extract", "rearchitect", "dump", "status", "next", "verify"], "description": "Lifecycle stage." },
+                    "blueprintPath": { "type": "string", "description": "Path to blueprint.yaml." },
+                    "targetLanguage": { "type": "string", "description": "Target language (e.g. rust, go, typescript)." },
+                    "specPath": { "type": "string", "description": "Rearchitect spec YAML path." },
+                    "specYaml": { "type": "string", "description": "Inline rearchitect spec YAML." },
+                    "targetWorkspacePath": { "type": "string", "description": "Target workspace for dump/verify." },
+                    "unitId": { "type": "string", "description": "Single WorkUnit ID for verify." },
+                    "scan": { "type": "boolean", "default": false, "description": "Rescan target before verify." },
+                    "overwrite": { "type": "boolean", "default": false, "description": "Overwrite scaffolded files on dump." },
+                    "workspacePath": ws_prop()
                 }
             }),
-            annotations: ToolAnnotations {
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
+            annotations: ToolAnnotations::WRITE_IDEMPOTENT,
         },
         ToolDefinition {
             name: "get_evidence",
-            title: "Inspect Creation-Time Architectural Evidence",
-            description: "Inspect exact file:line symbol-level provenance backing an architectural edge (`mode='edge'`), semantic resource or service node (`mode='node'`), or database (`mode='database'`). Answers why a service calls an external service, endpoint, topic, or database with confidence='recorded'|'inferred'.",
+            title: Some("Inspect Architectural Evidence"),
+            description: "Inspect file:line provenance backing an edge, L4 resource node, or database.",
             input_schema: json!({
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": {
-                        "type": "string",
-                        "enum": ["edge", "node", "database"],
-                        "description": "Evidence lookup mode: 'edge' (source -> target provenance), 'node' (L4 resource or service provenance), or 'database' (database usage provenance)."
-                    },
-                    "sourceId": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Source service/project/type ID or name (required when mode='edge')."
-                    },
-                    "targetId": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Target service/external-service/topic/database/table ID or name (required when mode='edge')."
-                    },
-                    "edgeKind": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional relationship kind filter (e.g. 'SERVICE_CALL', 'USES_DB', 'PUBLISHES_TO', 'SUBSCRIBES_TO', 'DEPENDS_ON')."
-                    },
-                    "nodeId": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Target node ID or name (required when mode='node' or mode='database')."
-                    },
-                    "nodeKind": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional node kind filter when mode='node' (e.g. 'ExternalService', 'Table', 'Topic', 'Service')."
-                    },
-                    "service": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional service/project filter when mode='database'."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "default": 50,
-                        "minimum": 1,
-                        "maximum": 200,
-                        "description": "Maximum evidence items to return."
-                    },
-                    "format": {
-                        "type": "string",
-                        "enum": ["text", "yaml"],
-                        "default": "text",
-                        "description": "Output format: compact 'text' (default, token-efficient) or structured 'yaml'."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the workspace root directory."
-                    }
+                    "mode": { "type": "string", "enum": ["edge", "node", "database"], "description": "Lookup mode." },
+                    "sourceId": { "type": "string", "description": "Source ID/name (mode='edge')." },
+                    "targetId": { "type": "string", "description": "Target ID/name (mode='edge')." },
+                    "edgeKind": { "type": "string", "description": "Relationship kind filter." },
+                    "nodeId": { "type": "string", "description": "Target node ID/name (mode='node'|'database')." },
+                    "nodeKind": { "type": "string", "description": "Node kind filter (mode='node')." },
+                    "service": { "type": "string", "description": "Service filter (mode='database')." },
+                    "limit": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "Max items." },
+                    "format": { "type": "string", "enum": ["text", "yaml"], "default": "text", "description": "Output format." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
         ToolDefinition {
             name: "run_architecture_xray",
-            title: "Run Zero-Config Architecture X-Ray",
-            description: "Analyze the workspace graph for layer boundary breaches, circular import tangles with surgical cut edges, direct SQL table access / missing paired writes, DB/network calls inside loops or locks, misplaced files, and structural code clones with missing peer calls. Returns compact YAML.",
+            title: Some("Run Zero-Config Architecture X-Ray"),
+            description: "Detect layer breaches, circular tangles, direct SQL leaks, calls in loops/locks, and clones.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 50,
-                        "default": 10,
-                        "description": "Maximum findings per detector section (default: 10)."
-                    },
-                    "emitGates": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, writes discovered architectural boundary & table-ownership laws as SIG YAML gates under .ce/gates/discovered/."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10, "description": "Max findings per section." },
+                    "emitGates": { "type": "boolean", "default": false, "description": "Write discovered SIG gates under .ce/gates/discovered/." },
+                    "workspacePath": ws_prop()
                 }
             }),
-            annotations: ToolAnnotations {
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
+            annotations: ToolAnnotations::WRITE_IDEMPOTENT,
         },
         ToolDefinition {
             name: "diagnose_workspace",
-            title: "Diagnose Workspace Index Health and Parse Gaps",
-            description: "Inspect index health, total graph node/edge counts, ScanIssue parse or enrichment warnings, and unindexed source file extensions on disk. Returns compact YAML.",
+            title: Some("Diagnose Workspace Index Health"),
+            description: "Report index counts, ScanIssue parse warnings, and unindexed file extension gaps.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "issuesOnly": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, returns only ScanIssue parse/enrichment warnings."
-                    },
-                    "gapsOnly": {
-                        "type": "boolean",
-                        "default": false,
-                        "description": "When true, returns only unindexed file extension gaps."
-                    },
-                    "workspacePath": {
-                        "type": ["string", "null"],
-                        "default": null,
-                        "description": "Optional absolute path to the target workspace root directory."
-                    }
+                    "issuesOnly": { "type": "boolean", "default": false, "description": "Only return parse/enrichment warnings." },
+                    "gapsOnly": { "type": "boolean", "default": false, "description": "Only return unindexed extension gaps." },
+                    "workspacePath": ws_prop()
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY,

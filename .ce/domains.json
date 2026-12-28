@@ -78,14 +78,13 @@
       "id": "domain:architecture-analysis-governance",
       "name": "ArchitectureAnalysis",
       "displayName": "Architecture Analysis & Governance",
-      "description": "Provides code graph analysis, architectural blueprints, intent tracking, and quality gate evaluation over the indexed graph.",
+      "description": "Provides code graph analysis, architectural blueprints, and quality gate evaluation over the indexed graph.",
       "codicon": "pulse",
       "color": "#d97706",
       "projects": [
         "ce-analysis",
         "ce-blueprint",
-        "ce-gates",
-        "ce-intent"
+        "ce-gates"
       ],
       "paths": [
         "cli/crates/analysis"
@@ -181,7 +180,6 @@
     "ce-analysis": "Architecture Analysis & Governance",
     "ce-blueprint": "Architecture Analysis & Governance",
     "ce-gates": "Architecture Analysis & Governance",
-    "ce-intent": "Architecture Analysis & Governance",
     "cli/crates/analysis": "Architecture Analysis & Governance",
     "ce-cli": "CLI, Server & API Contracts",
     "ce-server": "CLI, Server & API Contracts",

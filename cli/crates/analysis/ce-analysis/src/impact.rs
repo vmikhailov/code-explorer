@@ -72,9 +72,12 @@ impl<'a> AnalysisService<'a> {
         let effective_limit = limit.clamp(1, 500);
         let candidates = self.resolve_target_candidates(trimmed, file, project)?;
         if candidates.is_empty() {
+            let suggestions = self.suggest_similar_symbols(trimmed, project, 5);
             return Ok(CodeImpactReport {
                 symbol: trimmed.to_string(),
-                risk_level: "NONE".to_string(),
+                resolved: false,
+                status: Some("symbol_not_found".to_string()),
+                risk_level: String::new(),
                 total_dependents: 0,
                 more_dependents: 0,
                 direct_dependents: Vec::new(),
@@ -82,6 +85,7 @@ impl<'a> AnalysisService<'a> {
                 impacted_files: Vec::new(),
                 impacted_projects: Vec::new(),
                 ambiguous_matches: Vec::new(),
+                suggestions,
             });
         }
         if !allow_all {
@@ -109,6 +113,8 @@ impl<'a> AnalysisService<'a> {
                 });
                 return Ok(CodeImpactReport {
                     symbol: trimmed.to_string(),
+                    resolved: false,
+                    status: Some("ambiguous".to_string()),
                     risk_level: "AMBIGUOUS".to_string(),
                     total_dependents: 0,
                     more_dependents: 0,
@@ -117,6 +123,7 @@ impl<'a> AnalysisService<'a> {
                     impacted_files: Vec::new(),
                     impacted_projects: Vec::new(),
                     ambiguous_matches: matches,
+                    suggestions: Vec::new(),
                 });
             }
         }
@@ -385,6 +392,8 @@ impl<'a> AnalysisService<'a> {
 
         Ok(CodeImpactReport {
             symbol: trimmed.to_string(),
+            resolved: true,
+            status: None,
             risk_level,
             total_dependents,
             more_dependents,
@@ -393,6 +402,7 @@ impl<'a> AnalysisService<'a> {
             impacted_files: impacted_files.into_iter().collect(),
             impacted_projects: impacted_projects.into_iter().collect(),
             ambiguous_matches: Vec::new(),
+            suggestions: Vec::new(),
         })
     }
 }

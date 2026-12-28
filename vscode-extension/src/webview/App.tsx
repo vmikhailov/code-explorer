@@ -23,7 +23,13 @@ import { BoundedContextMapView } from './components/BoundedContextMapView';
 import { C1SystemContextView } from './components/C1SystemContextView';
 import { NodeGridView, NodeCategorySelection } from './components/NodeGridView';
 import { MermaidDiagramView } from './components/MermaidDiagramView';
-import { SettingsView, AiSettings, ModelDescriptor, ModelStatus } from './components/SettingsView';
+import {
+  SettingsView,
+  AiSettings,
+  ExtensionGeneralSettings,
+  ModelDescriptor,
+  ProviderBackendStatus,
+} from './components/SettingsView';
 import { GateEditorView } from './components/GateEditorView';
 import { ProjectMapView } from './components/ProjectMapView';
 import { ProjectDependenciesView } from './components/ProjectDependenciesView';
@@ -236,13 +242,16 @@ export const App: React.FC = () => {
   const serverHttpUrlRef = useRef<string | undefined>(serverHttpUrl);
   serverHttpUrlRef.current = serverHttpUrl;
 
-  // AI Settings & Models State
+  // AI & Extension Settings State
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const [extensionSettings, setExtensionSettings] = useState<ExtensionGeneralSettings | null>(null);
   const [builtinModels, setBuiltinModels] = useState<ModelDescriptor[]>([]);
   const [externalModels, setExternalModels] = useState<ModelDescriptor[]>([]);
-  const [ggufStatus, setGgufStatus] = useState<ModelStatus | null>(null);
+  const [aiBackends, setAiBackends] = useState<ProviderBackendStatus[]>([]);
   const [isTestingAi, setIsTestingAi] = useState<boolean>(false);
   const [testAiResult, setTestAiResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [isFetchingModels, setIsFetchingModels] = useState<boolean>(false);
+  const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
 
   // Active error and diagnostics state
   const [activeError, setActiveError] = useState<ErrorInfo | null>(null);
@@ -579,9 +588,24 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handleDownloadGguf = useCallback(() => {
+  const handleSaveExtensionSettings = useCallback((settings: ExtensionGeneralSettings) => {
+    setExtensionSettings(settings);
     if (vscodeApi) {
-      vscodeApi.postMessage({ type: 'DOWNLOAD_GGUF_MODEL' });
+      vscodeApi.postMessage({ type: 'SAVE_EXTENSION_SETTINGS', settings });
+    }
+  }, []);
+
+  const handleFetchOpenAiModels = useCallback((endpoint: string, apiKey: string) => {
+    setIsFetchingModels(true);
+    setFetchModelsError(null);
+    if (vscodeApi) {
+      vscodeApi.postMessage({ type: 'FETCH_OPENAI_MODELS', endpoint, apiKey });
+    }
+  }, []);
+
+  const handleRefreshAiBackends = useCallback(() => {
+    if (vscodeApi) {
+      vscodeApi.postMessage({ type: 'GET_AI_SETTINGS' });
     }
   }, []);
 
@@ -1599,10 +1623,17 @@ export const App: React.FC = () => {
 
         case 'AI_SETTINGS_DATA':
           logToExtension('INFO', 'Received AI_SETTINGS_DATA from extension');
-          setAiSettings(msg.settings);
-          setBuiltinModels(msg.builtinModels || []);
-          setExternalModels(msg.externalModels || []);
-          setGgufStatus(msg.ggufStatus || null);
+          if (msg.settings) setAiSettings(msg.settings);
+          if (Array.isArray(msg.builtinModels)) setBuiltinModels(msg.builtinModels);
+          if (Array.isArray(msg.externalModels)) setExternalModels(msg.externalModels);
+          if (Array.isArray(msg.backends)) setAiBackends(msg.backends);
+          if (msg.extensionSettings) setExtensionSettings(msg.extensionSettings);
+          break;
+
+        case 'FETCH_OPENAI_MODELS_RESULT':
+          setIsFetchingModels(false);
+          if (Array.isArray(msg.models)) setExternalModels(msg.models);
+          setFetchModelsError(msg.error || null);
           break;
 
         case 'TEST_AI_CONNECTION_RESULT':
@@ -2065,15 +2096,20 @@ export const App: React.FC = () => {
             {viewMode === 'settings' && (
               <SettingsView
                 initialSettings={aiSettings || undefined}
+                initialExtensionSettings={extensionSettings || undefined}
                 availableBuiltinModels={builtinModels}
                 availableExternalModels={externalModels}
-                ggufStatus={ggufStatus || undefined}
+                backends={aiBackends}
                 onSaveSettings={handleSaveAiSettings}
+                onSaveExtensionSettings={handleSaveExtensionSettings}
                 onTestConnection={handleTestAiConnection}
-                onDownloadGguf={handleDownloadGguf}
+                onFetchOpenAiModels={handleFetchOpenAiModels}
+                onRefreshBackends={handleRefreshAiBackends}
                 onClose={() => handleViewModeChange(settingsReturnViewRef.current || 'contexts')}
                 testResult={testAiResult}
                 isTesting={isTestingAi}
+                isFetchingModels={isFetchingModels}
+                fetchModelsError={fetchModelsError}
               />
             )}
 

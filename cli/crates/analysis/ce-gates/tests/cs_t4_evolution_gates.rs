@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ce_gates::{
     GateCheckResult, GateCheckStatus, GateExecutionEngine, GateSerializer, SemanticGate,
-    starter_gate_catalog,
 };
 use ce_ontology::{NodeKind, RelationshipKind};
 use ce_storage::{GraphStore, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
@@ -72,7 +71,7 @@ impl GraphSeed {
             kind: NodeKind::Function,
             name: name.to_owned(),
             path: Some(path.to_owned()),
-            file_path: None,
+            file_path: Some(path.to_owned()),
             properties_json: props.to_string(),
         });
         nid
@@ -127,13 +126,6 @@ impl GraphSeed {
         let engine = GateExecutionEngine::new(&store, ws);
         engine.check_gate(gate)
     }
-}
-
-fn starter_gate(id: &str) -> SemanticGate {
-    starter_gate_catalog()
-        .into_iter()
-        .find(|g| g.id.eq_ignore_ascii_case(id))
-        .unwrap_or_else(|| panic!("starter gate '{id}' must exist"))
 }
 
 fn parser_project_isolation_gate() -> SemanticGate {
@@ -305,6 +297,36 @@ ratchet:
 const L3: &str = "src/Analysis/Layers/Layer3_Syntactic/A.cs";
 const L4: &str = "src/Analysis/Layers/Layer4_Semantic/B.cs";
 
+fn pipeline_layer_order_gate() -> SemanticGate {
+    GateSerializer::deserialize_gate(
+        r#"
+id: SIG-P-B-001
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: Pipeline Layer Strict Hierarchy
+severity: Error
+message: "Pipeline stage violation: {src.name} calls {tgt.name} declared in a higher-order layer"
+query: |
+  MATCH (src:Function)-[r:CALLS]->(tgt:Function)
+  WHERE NOT src.is_test
+    AND NOT tgt.name IN ['Push', 'Pop', 'Match', 'Select', 'Stop', 'Start', 'Clear', 'Add', 'Remove', 'Contains', 'Dispose', 'Close', 'Flush', 'Reset']
+    AND (
+      (src.file_path CONTAINS 'Layer1_Physical' AND (tgt.file_path CONTAINS 'Layer2_Boundaries' OR tgt.file_path CONTAINS 'Layer3_Syntactic' OR tgt.file_path CONTAINS 'Layer4_Semantic' OR tgt.file_path CONTAINS 'Layer5_Global'))
+      OR (src.file_path CONTAINS 'Layer2_Boundaries' AND (tgt.file_path CONTAINS 'Layer3_Syntactic' OR tgt.file_path CONTAINS 'Layer4_Semantic' OR tgt.file_path CONTAINS 'Layer5_Global'))
+      OR (src.file_path CONTAINS 'Layer3_Syntactic' AND (tgt.file_path CONTAINS 'Layer4_Semantic' OR tgt.file_path CONTAINS 'Layer5_Global'))
+      OR (src.file_path CONTAINS 'Layer4_Semantic' AND tgt.file_path CONTAINS 'Layer5_Global')
+    )
+  RETURN src, r, tgt
+ratchet:
+  enabled: false
+"#,
+        "Test",
+    )
+    .expect("parse SIG-P-B-001")
+}
+
 // 1. PipelineLayerOrder_UpwardCall_Fails
 #[test]
 fn pipeline_layer_order_upward_call_fails() {
@@ -314,7 +336,7 @@ fn pipeline_layer_order_upward_call_fails() {
     let b = g.fn_node("b", "Resolve", L4, false);
     g.edge(a, b, RelationshipKind::Calls);
 
-    let res = g.run_gate(&starter_gate("SIG-P-B-001"), ws.path(), "up.db");
+    let res = g.run_gate(&pipeline_layer_order_gate(), ws.path(), "up.db");
     assert_eq!(res.status, GateCheckStatus::FailedNew);
     assert_eq!(res.violations.len(), 1);
     assert!(
@@ -338,7 +360,7 @@ fn pipeline_layer_order_downward_test_and_ambiguous_calls_pass() {
     g.edge(a, c, RelationshipKind::Calls);
     g.edge(t, b, RelationshipKind::Calls);
 
-    let res = g.run_gate(&starter_gate("SIG-P-B-001"), ws.path(), "down.db");
+    let res = g.run_gate(&pipeline_layer_order_gate(), ws.path(), "down.db");
     assert_eq!(res.status, GateCheckStatus::Passed);
 }
 

@@ -453,7 +453,7 @@ fn file_gate_repository_init_starter_gates_creates_directories_and_templates() {
     assert!(
         repo.gates_dir()
             .join("architectural")
-            .join("sig-m-i-002.yaml")
+            .join("sig-m-r-001.yaml")
             .is_file()
     );
 }
@@ -638,7 +638,17 @@ fn gate_sig_m_i_001_detects_hardcoded_call_arguments_and_tolerates_allowed_patte
     let store = b.build_store(ws.path(), "sig_mi001.db");
     let repo = FileGateRepository::new(ws.path());
     let engine = GateExecutionEngine::with_repository(&store, repo.clone());
-    let gate = find_starter_gate("SIG-M-I-001");
+    let mut gate = make_gate(
+        "SIG-M-I-001",
+        "Disallow Hardcoded Call Arguments",
+        "MATCH (caller:Function)-[:PASSES_LITERAL]->(lit:CallLiteral) WHERE NOT caller.is_test AND NOT lit.is_test AND lit.role = 'Business' RETURN caller, lit",
+    );
+    gate.target = Some("{lit.callee}".to_owned());
+    gate.message = Some("Hardcoded string literal \"{lit.value}\" passed to {lit.callee}".to_owned());
+    gate.ratchet = GateRatchetSettings {
+        enabled: true,
+        baseline: Some("baselines/SIG-M-I-001.json".to_owned()),
+    };
 
     // 1. Check without baseline -> fails with exactly 3 new violations
     let res1 = engine.check_gate(&gate);
@@ -708,7 +718,7 @@ fn gate_sig_m_i_002_detects_methods_exceeding_500_lines() {
     let store = b.build_store(ws.path(), "sig_mi002.db");
     let repo = FileGateRepository::new(ws.path());
     let engine = GateExecutionEngine::with_repository(&store, repo.clone());
-    let gate = find_starter_gate("SIG-M-I-002");
+    let gate = find_starter_gate("SIG-M-R-001");
 
     let res1 = engine.check_gate(&gate);
     assert_eq!(res1.status, GateCheckStatus::FailedNew);
@@ -847,7 +857,17 @@ fn test_gate_sig_mi001_only_flags_business_literals_excludes_classified_roles() 
 
     let store = b.build_store(ws.path(), "sig_mi001_roles.db");
     let engine = GateExecutionEngine::new(&store, ws.path());
-    let gate = find_starter_gate("SIG-M-I-001");
+    let mut gate = make_gate(
+        "SIG-M-I-001",
+        "Disallow Hardcoded Call Arguments",
+        "MATCH (caller:Function)-[:PASSES_LITERAL]->(lit:CallLiteral) WHERE NOT caller.is_test AND NOT lit.is_test AND lit.role = 'Business' RETURN caller, lit",
+    );
+    gate.target = Some("{lit.callee}".to_owned());
+    gate.message = Some("Hardcoded string literal \"{lit.value}\" passed to {lit.callee}".to_owned());
+    gate.ratchet = GateRatchetSettings {
+        enabled: true,
+        baseline: Some("baselines/SIG-M-I-001.json".to_owned()),
+    };
 
     let res = engine.check_gate(&gate);
     assert_eq!(res.status, GateCheckStatus::FailedNew);
@@ -874,13 +894,10 @@ fn test_gate_sig_mi005_flags_empty_catch_without_comment_allows_commented_or_han
         Some("Services/WorkerService.cs"),
         json!({
             "kind": "catch",
-            "scope_kind": "catch",
             "exception_type": "Exception",
             "file_path": "Services/WorkerService.cs",
             "start_line": 12,
-            "is_empty": true,
-            "has_comment": false,
-            "is_test": false
+            "is_empty": true
         }),
     );
     b.add_node(
@@ -891,13 +908,11 @@ fn test_gate_sig_mi005_flags_empty_catch_without_comment_allows_commented_or_han
         Some("Services/WorkerService.cs"),
         json!({
             "kind": "catch",
-            "scope_kind": "catch",
             "exception_type": "Exception",
             "file_path": "Services/WorkerService.cs",
             "start_line": 23,
             "is_empty": true,
-            "has_comment": true,
-            "is_test": false
+            "has_comment": true
         }),
     );
     b.add_node(
@@ -908,13 +923,9 @@ fn test_gate_sig_mi005_flags_empty_catch_without_comment_allows_commented_or_han
         Some("Services/WorkerService.cs"),
         json!({
             "kind": "catch",
-            "scope_kind": "catch",
             "exception_type": "Exception",
             "file_path": "Services/WorkerService.cs",
-            "start_line": 34,
-            "is_empty": false,
-            "has_comment": false,
-            "is_test": false
+            "start_line": 34
         }),
     );
 
@@ -1014,7 +1025,7 @@ fn test_gate_sig_ac001_flags_dead_internal_egress() {
         None,
         json!({
             "name": "GetUsers",
-            "route_template": "/api/v1/users"
+            "route": "/api/v1/users"
         }),
     );
 
@@ -1066,7 +1077,7 @@ fn gate_check_endpoint_identity_uniqueness_detects_duplicates() {
         json!({
             "name": "GET:/ping",
             "http_method": "GET",
-            "route_template": "/ping",
+            "route": "/ping",
             "path": "src/services/order-service/src/index.ts"
         }),
     );
@@ -1079,7 +1090,7 @@ fn gate_check_endpoint_identity_uniqueness_detects_duplicates() {
         json!({
             "name": "GET:/ping",
             "http_method": "GET",
-            "route_template": "/ping",
+            "route": "/ping",
             "path": "src/services/order-service/src/index.ts"
         }),
     );
@@ -1111,7 +1122,13 @@ fn gate_check_sql_table_sanitization_detects_invalid_keyword_table() {
 
     let store = b.build_store(ws.path(), "graph_tbl_san.db");
     let engine = GateExecutionEngine::new(&store, ws.path());
-    let gate = find_starter_gate("SIG-S-C-001");
+    let mut gate = make_gate(
+        "SIG-S-C-001",
+        "SQL Table Entity Sanitization",
+        "MATCH (t:Table) WHERE t.name IN ['SKIP', 'LOCKED', 'NOWAIT', 'RETURNING', 'CASCADE', 'RESTRICT', 'CONFLICT', 'DO', 'NOTHING', 'FETCH', 'NEXT', 'ROWS', 'ONLY', 'ROW', 'FIRST', 'LAST', 'FILTER', 'MATERIALIZED', 'COLLATE', 'CHECK', 'CONSTRAINT', 'DEFAULT'] OR t.name CONTAINS ' ' OR t.name CONTAINS '`' OR t.name CONTAINS '(' OR t.name CONTAINS ')' OR t.name CONTAINS ';' RETURN t",
+    );
+    gate.target = Some("{t.name}".to_owned());
+    gate.message = Some("Invalid or keyword SQL Table entity detected in graph: {t.name}".to_owned());
 
     let res = engine.check_gate(&gate);
     assert_eq!(res.status, GateCheckStatus::FailedNew);
@@ -1139,7 +1156,7 @@ fn gate_check_unmounted_express_route_detects_bare_param_route() {
         json!({
             "name": "GET:/api/orders/:id",
             "http_method": "GET",
-            "route_template": "/api/orders/:id",
+            "route": "/api/orders/:id",
             "path": "src/services/orders/routes.ts"
         }),
     );
@@ -1152,7 +1169,7 @@ fn gate_check_unmounted_express_route_detects_bare_param_route() {
         json!({
             "name": "DELETE:/:id",
             "http_method": "DELETE",
-            "route_template": "/:id",
+            "route": "/:id",
             "path": "src/services/orders/routes.ts"
         }),
     );
@@ -1183,11 +1200,9 @@ fn gate_check_ontology_layer_strict_hierarchy_detects_backward_dependency() {
         NodeKind::Type,
         "FileNode",
         Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer1_Physical/FileNode.cs"),
-        None,
+        Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer1_Physical/FileNode.cs"),
         json!({
-            "name": "FileNode",
-            "path": "cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer1_Physical/FileNode.cs",
-            "is_test": false
+            "name": "FileNode"
         }),
     );
     let l2 = b.add_node(
@@ -1195,18 +1210,21 @@ fn gate_check_ontology_layer_strict_hierarchy_detects_backward_dependency() {
         NodeKind::Type,
         "ProjectNode",
         Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer2_Boundaries/ProjectNode.cs"),
-        None,
+        Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer2_Boundaries/ProjectNode.cs"),
         json!({
-            "name": "ProjectNode",
-            "path": "cli/src/Core/CodeExplorer.Core/Common/Nodes/Layer2_Boundaries/ProjectNode.cs",
-            "is_test": false
+            "name": "ProjectNode"
         }),
     );
     b.add_edge(l1, l2, RelationshipKind::UsesType, None);
 
     let store = b.build_store(ws.path(), "graph_ontology_hierarchy.db");
     let engine = GateExecutionEngine::new(&store, ws.path());
-    let gate = find_starter_gate("SIG-P-B-005");
+    let mut gate = make_gate(
+        "SIG-P-B-005",
+        "Ontology Layer Strict Hierarchy",
+        "MATCH (src:Type)-[r:CALLS|USES_TYPE]->(tgt:Type) WHERE NOT src.is_test AND ((src.file_path CONTAINS 'Common/Nodes/Layer1_' AND (tgt.file_path CONTAINS 'Common/Nodes/Layer2_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer3_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer4_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer5_')) OR (src.file_path CONTAINS 'Common/Nodes/Layer2_' AND (tgt.file_path CONTAINS 'Common/Nodes/Layer3_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer4_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer5_')) OR (src.file_path CONTAINS 'Common/Nodes/Layer3_' AND (tgt.file_path CONTAINS 'Common/Nodes/Layer4_' OR tgt.file_path CONTAINS 'Common/Nodes/Layer5_')) OR (src.file_path CONTAINS 'Common/Nodes/Layer4_' AND tgt.file_path CONTAINS 'Common/Nodes/Layer5_')) RETURN src, r, tgt",
+    );
+    gate.message = Some("Ontology layer violation: Lower layer model {src.name} references higher layer model {tgt.name}".to_owned());
 
     let res = engine.check_gate(&gate);
     assert_eq!(res.status, GateCheckStatus::FailedNew);
@@ -1231,11 +1249,9 @@ fn gate_check_ontology_model_cohesion_detects_unauthorized_external_node() {
         NodeKind::Type,
         "IOntologyNode",
         Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/IOntologyNode.cs"),
-        None,
+        Some("cli/src/Core/CodeExplorer.Core/Common/Nodes/IOntologyNode.cs"),
         json!({
-            "name": "IOntologyNode",
-            "path": "cli/src/Core/CodeExplorer.Core/Common/Nodes/IOntologyNode.cs",
-            "is_test": false
+            "name": "IOntologyNode"
         }),
     );
     let rogue = b.add_node(
@@ -1243,18 +1259,21 @@ fn gate_check_ontology_model_cohesion_detects_unauthorized_external_node() {
         NodeKind::Type,
         "RogueNode",
         Some("cli/src/UI/CodeExplorer/RogueNode.cs"),
-        None,
+        Some("cli/src/UI/CodeExplorer/RogueNode.cs"),
         json!({
-            "name": "RogueNode",
-            "path": "cli/src/UI/CodeExplorer/RogueNode.cs",
-            "is_test": false
+            "name": "RogueNode"
         }),
     );
     b.add_edge(rogue, contract, RelationshipKind::Implements, None);
 
     let store = b.build_store(ws.path(), "graph_ontology_cohesion.db");
     let engine = GateExecutionEngine::new(&store, ws.path());
-    let gate = find_starter_gate("SIG-C-B-002");
+    let mut gate = make_gate(
+        "SIG-C-B-002",
+        "Ontology Model Layer Cohesion and Isolation",
+        "MATCH (src:Type)-[r:IMPLEMENTS|USES_TYPE]->(contract:Type) WHERE contract.name IN ['IOntologyNode', 'CompositeNode'] AND NOT src.is_test AND NOT coalesce(src.file_path, '') CONTAINS 'Common/Nodes/' AND NOT src.name IN ['IOntologyNode', 'CompositeNode', 'OntologyRegistry'] RETURN src, r, contract",
+    );
+    gate.message = Some("Ontology cohesion violation: Model {src.name} implements/uses ontology contract outside ontology layer".to_owned());
 
     let res = engine.check_gate(&gate);
     assert_eq!(res.status, GateCheckStatus::FailedNew);
@@ -1669,4 +1688,81 @@ fn sqlite_graph_store_unrolls_multi_call_site_edge_in_gate_check() {
         res.violations[1].message.as_deref(),
         Some("Function HandleRequest calls forbidden LegacyHelper at line 34:13")
     );
+}
+
+#[test]
+fn all_starter_gates_compile_and_execute_against_graph_db_schema() {
+    let ws = TempWorkspace::new("ce_gate_all_starter_compile");
+    let store = GraphSeedBuilder::new().build_store(ws.path(), "empty.db");
+    let engine = GateExecutionEngine::new(&store, ws.path());
+    let catalog = starter_gate_catalog();
+    assert!(!catalog.is_empty(), "starter gate catalog must not be empty");
+
+    for gate in &catalog {
+        let res = engine.check_gate(gate);
+        assert!(
+            res.status != GateCheckStatus::Error && res.error_message.is_none(),
+            "starter gate '{}' failed to compile/execute: {:?}",
+            gate.id,
+            res.error_message
+        );
+    }
+}
+
+#[test]
+fn gate_sig_c_r_001_detects_god_class_with_omitted_is_test_and_excludes_tests() {
+    let ws = TempWorkspace::new("ce_gate_cr001_defaults");
+    let mut b = GraphSeedBuilder::new();
+    // Production God Class with omitted is_test (compact v8 JSONB) and LOC > 1000
+    b.add_node(
+        "ws:t:god",
+        NodeKind::Type,
+        "GateStateManager",
+        Some("src/gateStateManager.ts"),
+        Some("src/gateStateManager.ts"),
+        json!({ "kind": "class", "loc": 1200 }),
+    );
+    // Test class with LOC > 1000 must be excluded by `NOT t.is_test`
+    b.add_node(
+        "ws:t:test",
+        NodeKind::Type,
+        "GiantSuiteTests",
+        Some("tests/GiantSuiteTests.ts"),
+        Some("tests/GiantSuiteTests.ts"),
+        json!({ "kind": "class", "loc": 1800, "is_test": true }),
+    );
+    // Small production class with 31 methods must be flagged via COUNT { ... }
+    let busy = b.add_node(
+        "ws:t:busy",
+        NodeKind::Type,
+        "BusyService",
+        Some("src/busy.ts"),
+        Some("src/busy.ts"),
+        json!({ "kind": "struct", "loc": 200 }),
+    );
+    for i in 0..31 {
+        let m = b.add_node(
+            &format!("ws:fn:busy:{i}"),
+            NodeKind::Function,
+            &format!("Method{i}"),
+            Some("src/busy.ts"),
+            Some("src/busy.ts"),
+            json!({ "loc": 5 }),
+        );
+        b.add_edge(busy, m, RelationshipKind::HasMethod, None);
+    }
+
+    let store = b.build_store(ws.path(), "sig_cr001.db");
+    let engine = GateExecutionEngine::new(&store, ws.path());
+    let gate = find_starter_gate("SIG-C-R-001");
+
+    let res = engine.check_gate(&gate);
+    assert_eq!(res.status, GateCheckStatus::FailedNew);
+    let mut symbols: Vec<String> = res
+        .violations
+        .iter()
+        .filter_map(|v| v.symbol.clone())
+        .collect();
+    symbols.sort();
+    assert_eq!(symbols, vec!["BusyService", "GateStateManager"]);
 }

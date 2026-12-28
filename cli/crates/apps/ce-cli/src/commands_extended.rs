@@ -45,11 +45,18 @@ fn invoke_mcp_tool(
         std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     );
     let result = dispatcher.call_tool(tool_name, &Value::Object(args));
+    let mut symbol_not_found = false;
     for block in &result.content {
         let ce_server::ContentBlock::Text { text } = block;
         if result.is_error {
             eprintln!("{text}");
         } else {
+            if matches!(tool_name, "get_callers" | "analyze_code_impact")
+                && let Ok(v) = serde_yaml::from_str::<Value>(text)
+                && v.get("status").and_then(Value::as_str) == Some("symbol_not_found")
+            {
+                symbol_not_found = true;
+            }
             let rendered =
                 crate::human_fmt::format_mcp_payload(text, hint.unwrap_or(tool_name), format);
             crate::human_fmt::write_stdout_safe(&rendered)?;
@@ -57,6 +64,8 @@ fn invoke_mcp_tool(
     }
     if result.is_error {
         Ok(ExitCode::FAILURE)
+    } else if symbol_not_found {
+        Ok(ExitCode::from(2))
     } else {
         Ok(ExitCode::SUCCESS)
     }

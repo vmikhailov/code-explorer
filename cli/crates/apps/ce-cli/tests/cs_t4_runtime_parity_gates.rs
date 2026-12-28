@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ce_gates::{FileGateRepository, GateExecutionEngine, SemanticGate, starter_gate_catalog};
+use ce_gates::{FileGateRepository, GateExecutionEngine, SemanticGate};
 use ce_http_server::http::HttpRequest;
 use ce_http_server::routes::{ServerContext, dispatch_http};
 use ce_http_server::views::build_domain_architecture_dto;
@@ -157,13 +157,6 @@ impl SeedBuilder {
             .expect("write seeded db");
         GraphStore::open_read_only(&ws.db).expect("open seeded db")
     }
-}
-
-fn starter_gate(id: &str) -> SemanticGate {
-    starter_gate_catalog()
-        .into_iter()
-        .find(|g| g.id.eq_ignore_ascii_case(id))
-        .unwrap_or_else(|| panic!("starter gate {id} must exist"))
 }
 
 fn parse_csproj_role(rel_path: &str, content: &str) -> (bool, ProjectRoleHint, Vec<String>) {
@@ -346,9 +339,36 @@ fn csharp_parser_extract_manifest_properties_classifies_aspire_apphost_as_orches
     );
 }
 
+fn inline_parity_gate(id: &str, name: &str, target: &str, message: &str, query: &str) -> SemanticGate {
+    SemanticGate {
+        id: id.to_owned(),
+        category: ce_gates::GateCategory::Architectural,
+        platform: "agnostic".to_owned(),
+        scope: ce_gates::InvariantScope::Module,
+        dimension: ce_gates::InvariantDimension::Boundaries,
+        name: name.to_owned(),
+        severity: ce_gates::GateSeverity::Error,
+        description: None,
+        remediation: None,
+        message: Some(message.to_owned()),
+        target: Some(target.to_owned()),
+        thresholds: None,
+        query: query.to_owned(),
+        ratchet: ce_gates::GateRatchetSettings::default(),
+        parameters: std::collections::BTreeMap::new(),
+        source: "Test".to_owned(),
+    }
+}
+
 #[test]
 fn built_in_gate_catalog_contains_sig_ob001_and_catches_misclassifications() {
-    let gate = starter_gate("SIG-O-B-001");
+    let gate = inline_parity_gate(
+        "SIG-O-B-001",
+        "Semantic Runtime Entity & View Kind Integrity",
+        "{n.kind}",
+        "Workload node {n.name} has misclassified test project or kind mismatch ({n.kind})",
+        "MATCH (n) WHERE (n:App OR n:Service OR n:Worker OR n:CliTool) AND (n.is_test_project OR n.is_test OR n.role = 'Test' OR toLower(n.name) ENDS WITH '.unittests' OR toLower(n.name) ENDS WITH '.functionaltests' OR toLower(n.name) ENDS WITH '.integrationtests' OR toLower(n.name) ENDS WITH '.tests' OR toLower(n.name) ENDS WITH '.test') RETURN n",
+    );
     assert_eq!(gate.name, "Semantic Runtime Entity & View Kind Integrity");
 
     // 1. Clean graph
@@ -696,7 +716,13 @@ fn ontology_queries_internal_mediatr_topics_are_filtered_from_parity() {
 
 #[test]
 fn built_in_gate_catalog_contains_sig_ob002_and_catches_abstract_engine_databases() {
-    let gate = starter_gate("SIG-O-B-002");
+    let gate = inline_parity_gate(
+        "SIG-O-B-002",
+        "No Abstract Engine-Only Database Nodes",
+        "{d.engine|unknown}",
+        "Abstract engine-only database node {d.name} ({d.id}) is not associated with a concrete schema or domain database",
+        "MATCH (d:Database) WHERE toLower(d.name) IN ['postgresql', 'postgres', 'sql server', 'sqlserver', 'mssql', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'mongo', 'oracle', 'database', 'db', 'default', 'relational', 'redis', 'cache', 'ef-core', 'dapper', 'typeorm', 'prisma', 'hibernate', 'nhibernate', 'sequelize', 'drizzle'] OR d.schema = 'default' OR d.id ENDS WITH ':relational:postgresql' OR d.id ENDS WITH ':relational:sqlserver' OR d.id ENDS WITH ':relational:mysql' OR d.id ENDS WITH ':relational:sqlite' OR d.id ENDS WITH ':relational:database' OR d.id ENDS WITH ':document:mongodb' OR d.id ENDS WITH ':cache:redis' OR d.id ENDS WITH ':keyvalue:redis' OR d.id ENDS WITH ':default:default' RETURN d",
+    );
     assert_eq!(gate.name, "No Abstract Engine-Only Database Nodes");
 
     let ws1 = TempWorkspace::new("sig_ob002_clean");

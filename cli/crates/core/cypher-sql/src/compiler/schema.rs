@@ -61,6 +61,28 @@ impl EnumSchema {
     }
 }
 
+/// Default scalar value used when an omitted JSON property evaluates to `NULL`
+/// on an existing (non-null) node or edge row — e.g. compact `skip_serializing_if`
+/// boolean flags (`false`) or zero-default numeric counters (`0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropertyDefault {
+    Bool(bool),
+    Int(i64),
+    String(Cow<'static, str>),
+}
+
+impl PropertyDefault {
+    /// Renders the default value as a SQL literal compatible with JSON-extracted scalars.
+    pub fn to_sql_literal(&self) -> String {
+        match self {
+            Self::Bool(true) => "1".to_owned(),
+            Self::Bool(false) => "0".to_owned(),
+            Self::Int(n) => n.to_string(),
+            Self::String(s) => format!("'{}'", s.replace('\'', "''")),
+        }
+    }
+}
+
 /// Physical table and column mappings for Cypher-to-SQL compilation.
 #[derive(Clone)]
 pub struct SchemaConfig {
@@ -87,6 +109,9 @@ pub struct SchemaConfig {
     pub enum_schemas: Vec<EnumSchema>,
     /// Maps `(optional_label, property_name)` -> canonical `EnumSchema.name`.
     pub property_enums: BTreeMap<(Option<String>, String), String>,
+    /// Maps `(optional_label_or_rel_type, property_name)` -> default scalar value
+    /// substituted via `COALESCE` when the JSON key is omitted on a non-null row.
+    pub property_defaults: BTreeMap<(Option<String>, String), PropertyDefault>,
     /// Optional scalar SQL function `fn(enum_name, val)` used to decode enum codes on `RETURN`.
     pub enum_decode_fn: Option<Cow<'static, str>>,
     /// Optional scalar SQL function `fn(node_kind_id, prop_name, val)` for unlabeled node `kind` decode on `RETURN`.
@@ -127,6 +152,25 @@ impl SchemaConfig {
             return self.find_enum(enum_name);
         }
         None
+    }
+
+    /// Resolves the registered default scalar value for a property on a variable with optional labels.
+    ///
+    /// Checks label-scoped entries `(Some(label), prop)` first, then falls back to unscoped `(None, prop)`.
+    pub fn find_property_default(&self, labels: &[String], prop: &str) -> Option<&PropertyDefault> {
+        if self.property_defaults.is_empty() {
+            return None;
+        }
+        let prop_key = prop.to_owned();
+        for label in labels {
+            if let Some(def) = self
+                .property_defaults
+                .get(&(Some(label.clone()), prop_key.clone()))
+            {
+                return Some(def);
+            }
+        }
+        self.property_defaults.get(&(None, prop_key))
     }
 }
 
@@ -170,6 +214,7 @@ pub fn default_schema_config() -> SchemaConfig {
         node_prop_resolver: None,
         enum_schemas: Vec::new(),
         property_enums: BTreeMap::new(),
+        property_defaults: BTreeMap::new(),
         enum_decode_fn: None,
         node_prop_decode_fn: None,
         node_props_decode_fn: None,
