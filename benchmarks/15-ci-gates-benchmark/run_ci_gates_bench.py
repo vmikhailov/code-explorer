@@ -267,13 +267,31 @@ def load_competitor_calls(engine: str, db_path: Path) -> list[tuple[str, str, st
                 WHERE e.edge_type IN ('calls', 'dispatches_to')
             """
         elif engine == "gortex":
-            sql = """
-                SELECT n1.file_path, n1.name, n2.file_path, n2.name
-                FROM edges e
-                JOIN nodes n1 ON n1.id = e.from_id
-                JOIN nodes n2 ON n2.id = e.to_id
-                WHERE lower(e.kind) LIKE '%call%'
-            """
+            edge_cols = {r[1] for r in con.execute("PRAGMA table_info(edges)")}
+            node_cols = {r[1] for r in con.execute("PRAGMA table_info(nodes)")}
+            if "from_key" in edge_cols:
+                vg_join = (
+                    " AND n1.view_gen = e.view_gen AND n2.view_gen = e.view_gen"
+                    if ("view_gen" in edge_cols and "view_gen" in node_cols)
+                    else ""
+                )
+                sql = f"""
+                    SELECT n1.file_path, n1.name, n2.file_path, n2.name
+                    FROM edges e
+                    JOIN symbol_ids s1 ON s1.key = e.from_key
+                    JOIN symbol_ids s2 ON s2.key = e.to_key
+                    JOIN nodes n1 ON n1.id = s1.text{vg_join.replace(' AND n2.view_gen = e.view_gen', '')}
+                    JOIN nodes n2 ON n2.id = s2.text{vg_join.replace(' AND n1.view_gen = e.view_gen', '')}
+                    WHERE lower(e.kind) LIKE '%call%'
+                """
+            else:
+                sql = """
+                    SELECT n1.file_path, n1.name, n2.file_path, n2.name
+                    FROM edges e
+                    JOIN nodes n1 ON n1.id = e.from_id
+                    JOIN nodes n2 ON n2.id = e.to_id
+                    WHERE lower(e.kind) LIKE '%call%'
+                """
         else:
             return edges
 
@@ -514,6 +532,23 @@ def run_benchmark(engine: str, repo_dir: Path, keep_db: bool = False) -> dict:
                 cwd=repo_dir,
                 timeout=COLD_TIMEOUT_SEC,
             )
+            if os.name == "posix":
+                daemon_hwm_mb = None
+                for proc_dir in Path("/proc").iterdir():
+                    if not proc_dir.name.isdigit():
+                        continue
+                    try:
+                        cmd_txt = (proc_dir / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+                        if "gortex" in cmd_txt and "daemon" in cmd_txt:
+                            st = (proc_dir / "status").read_text(encoding="utf-8", errors="ignore")
+                            m = re.search(r"VmHWM:\s*(\d+)\s*kB", st)
+                            if m:
+                                val = round(int(m.group(1)) / 1024.0, 1)
+                                daemon_hwm_mb = max(daemon_hwm_mb or 0.0, val)
+                    except OSError:
+                        pass
+                if daemon_hwm_mb is not None:
+                    scan_res["peak_ram_mb"] = daemon_hwm_mb
             subprocess.run([gx_bin, "daemon", "stop"], capture_output=True, timeout=20)
             disk_bytes = sum(dir_size_bytes(Path(str(db_path) + s)) for s in ("", "-wal", "-shm"))
         else:
