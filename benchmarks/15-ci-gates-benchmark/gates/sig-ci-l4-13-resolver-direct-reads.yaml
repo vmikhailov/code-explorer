@@ -1,0 +1,23 @@
+id: SIG-CI-L4-13
+category: Architectural
+platform: agnostic
+scope: Class
+dimension: Boundaries
+name: "Resolver Direct Table Reads"
+severity: Error
+description: "GraphQL resolvers in core-modules must not query database tables directly."
+remediation: "Move database reads behind a domain service or query handler."
+target: "{t.name}"
+message: "Resolver function '{fn.name}' directly reads table '{t.name}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-13.json
+query: |
+  MATCH (fn:Function)-[r:READS_FROM]->(t:Table)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/engine/core-modules/'
+    AND fn.path ENDS WITH '.resolver.ts'
+    AND NOT coalesce(fn.is_test, false)
+  RETURN fn, r, t

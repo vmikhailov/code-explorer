@@ -1,0 +1,76 @@
+{
+  "gateId": "SIG-CI-L3-10",
+  "allowedViolations": 7,
+  "entries": [
+    {
+      "fingerprint": "7aec953431890950426bb3f05586eefb72cb86c8482a87d856e825ab2c1bb7a4",
+      "file": "packages/twenty-server/src/engine/core-modules/company-enrichment/utils/read-is-company-enrichment-enabled.util.ts",
+      "line": 13,
+      "column": 5,
+      "symbol": "readIsCompanyEnrichmentEnabled",
+      "target": "get",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f7ed5f92fac42e9f28987770fe15281bef1a164f276773e25ca02b4cf4dd1810",
+      "file": "packages/twenty-server/src/engine/core-modules/company-enrichment/utils/read-is-person-enrichment-enabled.util.ts",
+      "line": 8,
+      "column": 3,
+      "symbol": "readIsPersonEnrichmentEnabled",
+      "target": "get",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d992d6292634e169b137e85fd8b9448f8d5599593d2ee5cd94a13c9aa4cbc0f3",
+      "file": "packages/twenty-server/src/engine/core-modules/logic-function/logic-function-drivers/drivers/lambda/utils/get-lambda-connection-options.util.ts",
+      "line": 14,
+      "column": 18,
+      "symbol": "getLambdaConnectionOptions",
+      "target": "get",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5605896cecd47ee04a3e8fc346335586caf9d71dc90915341d4cf712e9d2ba65",
+      "file": "packages/twenty-server/src/engine/core-modules/onboarding/utils/read-book-call-step-min-employee-count.util.ts",
+      "line": 8,
+      "column": 28,
+      "symbol": "readBookCallStepMinEmployeeCount",
+      "target": "get",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6459760bf00a8ec7733c60a0c398e36e01e8db8975980521b3cc15df9db1f885",
+      "file": "packages/twenty-server/src/engine/core-modules/tool-provider/utils/get-crud-tool-label.util.ts",
+      "line": 33,
+      "column": 16,
+      "symbol": "getCrudToolLabels",
+      "target": "getI18nInstance",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "529fb861b04fc987285a634b1e8dfb8fac59dc7dc58ab680e839c6953da5fcc8",
+      "file": "packages/twenty-server/src/engine/core-modules/tool-provider/utils/resolve-object-icon.util.ts",
+      "line": 9,
+      "column": 11,
+      "symbol": "resolveObjectIcon",
+      "target": "getOrRecomputeManyOrAllFlatEntityMaps",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1cf31a709b7965c311f94e8a6f06e4a39a93adc28ef64f606c580b39a07a1f77",
+      "file": "packages/twenty-server/src/engine/core-modules/tool-provider/utils/translate-tool-label.util.ts",
+      "line": 16,
+      "column": 22,
+      "symbol": "translateToolLabel",
+      "target": "translateMessage",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

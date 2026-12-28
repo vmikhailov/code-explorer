@@ -1,0 +1,46 @@
+{
+  "gateId": "SIG-CI-L4-11",
+  "allowedViolations": 4,
+  "entries": [
+    {
+      "fingerprint": "e922635eb00a7df427761d0a8fcf88c1112dd977e68e2f6ae0c1968a6916f90f",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts",
+      "line": 57,
+      "column": 3,
+      "symbol": "register",
+      "target": "applicationRegistration",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "4eba66468774ab0f569b7ccc14725336f2814bd67a5257235e55fb6aa49f564e",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/auth.resolver.ts",
+      "line": 331,
+      "column": 3,
+      "symbol": "verifyEmailAndGetLoginToken",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "79da497ff14630518600c06bbf632d44b6b0d431fd86117f5b27d74ef2571331",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/auth.resolver.ts",
+      "line": 378,
+      "column": 3,
+      "symbol": "verifyEmailAndGetWorkspaceAgnosticToken",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "cb6ff06194f99e0dfcca0166b03522aa6b383619a79d528637ecb208cd3df422",
+      "file": "packages/twenty-server/src/engine/core-modules/two-factor-authentication/two-factor-authentication.resolver.ts",
+      "line": 213,
+      "column": 3,
+      "symbol": "deleteTwoFactorAuthenticationMethod",
+      "target": "twoFactorAuthenticationMethod",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

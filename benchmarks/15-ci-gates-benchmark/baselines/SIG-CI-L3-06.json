@@ -1,0 +1,246 @@
+{
+  "gateId": "SIG-CI-L3-06",
+  "allowedViolations": 24,
+  "entries": [
+    {
+      "fingerprint": "12635089654cbcc42699020116ab71b134689a5659068e81b397086696a4400e",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/build-user-context-section.util.ts",
+      "line": 7,
+      "column": 3,
+      "symbol": "formatCurrentDate",
+      "target": "format",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e6b930255e1ec1f4364b81eb561d1ced4224dd5ecc5070bd13788289cf80a65c",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/inject-message-timestamps.util.ts",
+      "line": 5,
+      "column": 3,
+      "symbol": "formatMessageTimestamp",
+      "target": "format",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "bfa933af59a75440a28433554d1eed23d18db412a5b4839e16808d035781a11b",
+      "file": "packages/twenty-server/src/engine/metadata-modules/calendar-channel/resolvers/calendar-channel.resolver.ts",
+      "line": 103,
+      "column": 13,
+      "symbol": "updateCalendarChannel",
+      "target": "resetAndMarkAsCalendarEventListFetchPending",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0f0cc8817c04fad41483aa8aef11cefdf5bc1be7f7458f97fcb143fc318eb018",
+      "file": "packages/twenty-server/src/engine/metadata-modules/connected-account/connected-account-metadata.service.ts",
+      "line": 742,
+      "column": 9,
+      "symbol": "stopWebhookSubscriptions",
+      "target": "deleteSubscription",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "199fcbac9985937d3a73e8276e31bc92f3d7babf036cc923fea82c806e29654a",
+      "file": "packages/twenty-server/src/engine/metadata-modules/connected-account/connected-account-metadata.service.ts",
+      "line": 736,
+      "column": 9,
+      "symbol": "stopWebhookSubscriptions",
+      "target": "deleteSubscription",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c364b95e3b1c8a4491ba4e0657543fab152706a7eb97e9d7def05be31671649e",
+      "file": "packages/twenty-server/src/engine/metadata-modules/mcp-server/services/mcp-server-client.service.ts",
+      "line": 142,
+      "column": 13,
+      "symbol": "resolveAccessToken",
+      "target": "resolveTokens",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5aa52bf175ad22668e23b2d71050c1a25ae561ce3650c2e10a8d8383b093adb4",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/message-channel-metadata.service.ts",
+      "line": 59,
+      "column": 12,
+      "symbol": "getImportProgress",
+      "target": "getImportProgress",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "99f4f379c96f3f113c5487c808085846c11d55a0b1b9a82a3369ff64ea90c8a3",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/resolvers/message-channel.resolver.ts",
+      "line": 248,
+      "column": 13,
+      "symbol": "updateMessageChannel",
+      "target": "markMessageChannelAsPendingGroupEmailsAction",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "404ab56296013b97bb8192cc0d511ec7c7653544ba2f2884d50130d07e22c77b",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/services/application-message-channels.service.ts",
+      "line": 212,
+      "column": 13,
+      "symbol": "resolveChannelHandleOrThrow",
+      "target": "findByUniversalIdentifier",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "df39e36c3be8cc08ce4caea0664652a504751aff6b5b4d5e83f4e48ddbc201c4",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/services/application-message-channels.service.ts",
+      "line": 224,
+      "column": 29,
+      "symbol": "resolveChannelHandleOrThrow",
+      "target": "canonicalizePersonHandle",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "07cdb5b38ea572a6e79533207bf20dad2af70770e16e81ee215fbf0a7fd56706",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/services/application-message-ingestion.service.ts",
+      "line": 104,
+      "column": 9,
+      "symbol": "ingest",
+      "target": "saveMessagesAndEnqueueContactCreation",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1f0275f9325e1477c88096ae6f289754ba51627b220b82bf58b1fbbcaa6f85e2",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/services/application-message-ingestion.service.ts",
+      "line": 311,
+      "column": 13,
+      "symbol": "findPersonHandleFieldOrThrow",
+      "target": "findByUniversalIdentifier",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "fcf08e386f026a3439838cc02cc7aeec5c013a062226db79758f41843270850c",
+      "file": "packages/twenty-server/src/engine/metadata-modules/message-channel/utils/with-canonical-participant-handles-or-throw.util.ts",
+      "line": 26,
+      "column": 20,
+      "symbol": "withCanonicalParticipantHandlesOrThrow",
+      "target": "canonicalizePersonHandle",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b1890c919235fb8b099063388b5b90aba1a0aa7349bd64e7dfbafbbb0d0ff82a",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-tab/services/page-layout-tab.service.ts",
+      "line": 199,
+      "column": 11,
+      "symbol": "create",
+      "target": "updateLinkedDashboardsUpdatedAtByTabId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "573215d0182f9db9cc7b51beada1bcedf8ac5dcf65c18bb0ba8895a3f894215d",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-tab/services/page-layout-tab.service.ts",
+      "line": 282,
+      "column": 11,
+      "symbol": "update",
+      "target": "updateLinkedDashboardsUpdatedAtByTabId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "7abefd796802ff11dc9970b5d25a6873ec588c91d36e30f7479fa815ebe2f56f",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-tab/services/page-layout-tab.service.ts",
+      "line": 341,
+      "column": 11,
+      "symbol": "destroy",
+      "target": "updateLinkedDashboardsUpdatedAtByTabId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5419ae8a5fbd0145d0fe2d3f1f7ca8cab06675fa13f7107ac276858afb4ca3ea",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-widget/services/page-layout-widget.service.ts",
+      "line": 323,
+      "column": 11,
+      "symbol": "create",
+      "target": "updateLinkedDashboardsUpdatedAtByWidgetId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f85b8ae8082b7b1eecb02b9c097b0271785bb715cf73f1eac1107380dc92d489",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-widget/services/page-layout-widget.service.ts",
+      "line": 461,
+      "column": 11,
+      "symbol": "update",
+      "target": "updateLinkedDashboardsUpdatedAtByWidgetId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "dbc2bb604aecc99c51e4743fa3a0dba91c8248ea5a82b3fd90884a9e81d5d659",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout-widget/services/page-layout-widget.service.ts",
+      "line": 519,
+      "column": 11,
+      "symbol": "destroy",
+      "target": "updateLinkedDashboardsUpdatedAtByWidgetId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "338a5b70d26fbc938535e6c03325119ff2861651ca130568f34fe17ecadec11c",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout/services/page-layout-reset.service.ts",
+      "line": 210,
+      "column": 11,
+      "symbol": "resetPageLayoutWidgetToDefault",
+      "target": "updateLinkedDashboardsUpdatedAtByWidgetId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d3a2e6e943572c96610f024c75d521c7f19295eff67b05f6064d182d45c3e6b7",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout/services/page-layout-reset.service.ts",
+      "line": 364,
+      "column": 11,
+      "symbol": "resetPageLayoutTabToDefault",
+      "target": "updateLinkedDashboardsUpdatedAtByTabId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "15fda8849f60a9d6124c66137814a31d74f56b1e8adb3d11931614104e6fe069",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout/services/page-layout-reset.service.ts",
+      "line": 565,
+      "column": 11,
+      "symbol": "resetPageLayoutToDefault",
+      "target": "updateLinkedDashboardsUpdatedAtByPageLayoutId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d539969f52eb36084770d3f4c8e3f98ff13e3a021ea5a18e056d699a055c5076",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout/services/page-layout-update.service.ts",
+      "line": 243,
+      "column": 11,
+      "symbol": "updatePageLayoutWithTabs",
+      "target": "updateLinkedDashboardsUpdatedAtByPageLayoutId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6634559afff9f2698bb7c41a7bce09f7de2607e55002f91b9d8640eebd4d87f7",
+      "file": "packages/twenty-server/src/engine/metadata-modules/page-layout/services/page-layout.service.ts",
+      "line": 421,
+      "column": 11,
+      "symbol": "update",
+      "target": "updateLinkedDashboardsUpdatedAtByPageLayoutId",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

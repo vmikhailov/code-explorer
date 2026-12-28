@@ -1,0 +1,25 @@
+id: SIG-CI-L3-09
+category: Architectural
+platform: agnostic
+scope: Class
+dimension: Boundaries
+name: "Resolvers Must Not Call Other Resolvers"
+severity: Error
+description: "GraphQL resolvers (*.resolver.ts) must delegate shared logic to services rather than calling other resolver files."
+remediation: "Move shared orchestration into a domain service injected by both resolvers."
+target: "{target.name}"
+message: "Resolver function '{caller.name}' directly calls resolver function '{target.name}' in '{target.path}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L3-09.json
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(target:Function)
+  WHERE caller.path STARTS WITH 'packages/twenty-server/src/'
+    AND caller.path ENDS WITH '.resolver.ts'
+    AND target.path ENDS WITH '.resolver.ts'
+    AND caller.path <> target.path
+    AND NOT coalesce(caller.is_test, false)
+  RETURN caller, r, target

@@ -1,0 +1,23 @@
+id: SIG-CI-L3-08
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Billing Domain Must Not Call Auth Internals"
+severity: Error
+description: "Billing core module (core-modules/billing/**) must not directly call auth internals (core-modules/auth/**)."
+remediation: "Consume authenticated workspace context from guards/request metadata rather than calling auth internals directly."
+target: "{target.name}"
+message: "Billing function '{caller.name}' directly calls auth function '{target.name}' in '{target.path}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L3-08.json
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(target:Function)
+  WHERE caller.path STARTS WITH 'packages/twenty-server/src/engine/core-modules/billing/'
+    AND target.path STARTS WITH 'packages/twenty-server/src/engine/core-modules/auth/'
+    AND NOT coalesce(caller.is_test, false)
+  RETURN caller, r, target

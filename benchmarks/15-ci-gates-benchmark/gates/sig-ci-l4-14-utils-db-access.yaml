@@ -1,0 +1,23 @@
+id: SIG-CI-L4-14
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Pure Utils Must Not Touch Database Tables"
+severity: Error
+description: "Utility functions under /utils/ must stay pure and never read or write database tables."
+remediation: "Pass already-loaded data into utility functions instead of querying the database."
+target: "{t.name}"
+message: "Utility function '{fn.name}' directly accesses table '{t.name}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-14.json
+query: |
+  MATCH (fn:Function)-[r:READS_FROM|WRITES_TO]->(t:Table)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/'
+    AND fn.path CONTAINS '/utils/'
+    AND NOT coalesce(fn.is_test, false)
+  RETURN fn, r, t

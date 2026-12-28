@@ -1,0 +1,23 @@
+id: SIG-CI-L3-03
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Shared Package Independence (twenty-shared)"
+severity: Error
+description: "packages/twenty-shared must remain independent of twenty-server and twenty-front."
+remediation: "Keep shared contracts and utilities self-contained inside packages/twenty-shared."
+target: "{target.name}"
+message: "Shared function '{caller.name}' calls app function '{target.name}' in '{target.path}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L3-03.json
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(target:Function)
+  WHERE caller.path STARTS WITH 'packages/twenty-shared/'
+    AND (target.path STARTS WITH 'packages/twenty-server/' OR target.path STARTS WITH 'packages/twenty-front/')
+    AND NOT coalesce(caller.is_test, false)
+  RETURN caller, r, target

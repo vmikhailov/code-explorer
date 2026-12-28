@@ -1,0 +1,23 @@
+id: SIG-CI-L3-02
+category: Architectural
+platform: agnostic
+scope: Method
+dimension: Boundaries
+name: "No Direct Background Job .handle() Invocation"
+severity: Error
+description: "Application code must not invoke background job .handle() methods directly."
+remediation: "Enqueue the job asynchronously via MessageQueueService.add()."
+target: "{h.name}"
+message: "Function '{caller.name}' directly calls job handler '{h.name}' in '{h.path}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L3-02.json
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(h:Function {name: 'handle'})
+  WHERE caller.path STARTS WITH 'packages/twenty-server/src/'
+    AND h.path CONTAINS '/jobs/'
+    AND NOT coalesce(caller.is_test, false)
+  RETURN caller, r, h

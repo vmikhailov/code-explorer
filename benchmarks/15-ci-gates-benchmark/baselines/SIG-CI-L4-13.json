@@ -1,0 +1,106 @@
+{
+  "gateId": "SIG-CI-L4-13",
+  "allowedViolations": 10,
+  "entries": [
+    {
+      "fingerprint": "f0641e5e3bc31d57b8afb78d36e0833fa3c79f786a6bec862dd82558575e4c38",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/admin-panel.resolver.ts",
+      "line": 611,
+      "column": 3,
+      "symbol": "getAdminAiUsageByWorkspace",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1afb6bfa15c05e087997bcb0681a567327b64de71a14ee7df576a0eb60bcbf20",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/auth.resolver.ts",
+      "line": 1011,
+      "column": 3,
+      "symbol": "validateAndLogImpersonation",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0cfdb2d137579c0fd3db307f4f8f981cfc7f54920bb87558f3f3894e1175c697",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/billing-subscription-item.resolver.ts",
+      "line": 61,
+      "column": 3,
+      "symbol": "findItemPrice",
+      "target": "billingPrice",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "25fb48b4e4904a04a8579ff891a25314544b4dfc79871da6ad5f69263f696898",
+      "file": "packages/twenty-server/src/engine/core-modules/public-domain/public-domain.resolver.ts",
+      "line": 81,
+      "column": 3,
+      "symbol": "findManyPublicDomains",
+      "target": "publicDomain",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5aa01406bc82994ef02d284556c53b291c9370fd74c1e3d06dbd2b049830fec0",
+      "file": "packages/twenty-server/src/engine/core-modules/public-domain/public-domain.resolver.ts",
+      "line": 124,
+      "column": 3,
+      "symbol": "checkPublicDomainValidRecords",
+      "target": "publicDomain",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "69481c2e13fce92798c713b3faa199c08d64e970c4768104659cfa061f115dae",
+      "file": "packages/twenty-server/src/engine/core-modules/two-factor-authentication/two-factor-authentication.resolver.ts",
+      "line": 213,
+      "column": 3,
+      "symbol": "deleteTwoFactorAuthenticationMethod",
+      "target": "twoFactorAuthenticationMethod",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "aec7766e0fd729a8d2cb31d334ca1cf7fd309be6b3fa0f3429a0b5ebc6345798",
+      "file": "packages/twenty-server/src/engine/core-modules/usage/usage.resolver.ts",
+      "line": 58,
+      "column": 3,
+      "symbol": "getUsageAnalytics",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8b306addad7750cac01cf5e984ec6cf3559927f8eb84b91e065703338c373bfb",
+      "file": "packages/twenty-server/src/engine/core-modules/usage/usage.resolver.ts",
+      "line": 189,
+      "column": 3,
+      "symbol": "resolveUserNames",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b595b3a7e5d456acce86c0a49f04bb56b6787a63d042867ae02c567aaa407b08",
+      "file": "packages/twenty-server/src/engine/core-modules/user/user.resolver.ts",
+      "line": 144,
+      "column": 3,
+      "symbol": "currentUser",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "021bee22c952dc7eb8cca5221f9bd4c674aa09212595d8e536f8491a31d2e52a",
+      "file": "packages/twenty-server/src/engine/core-modules/user/user.resolver.ts",
+      "line": 291,
+      "column": 3,
+      "symbol": "workspaceMembers",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

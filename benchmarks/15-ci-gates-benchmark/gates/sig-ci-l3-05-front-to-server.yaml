@@ -1,0 +1,23 @@
+id: SIG-CI-L3-05
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Frontend to Server Boundary Isolation"
+severity: Error
+description: "packages/twenty-front must never call functions inside packages/twenty-server directly."
+remediation: "Communicate with twenty-server via GraphQL or REST APIs and share types through twenty-shared."
+target: "{target.name}"
+message: "Frontend function '{caller.name}' calls server function '{target.name}' in '{target.path}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L3-05.json
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(target:Function)
+  WHERE caller.path STARTS WITH 'packages/twenty-front/'
+    AND target.path STARTS WITH 'packages/twenty-server/'
+    AND NOT coalesce(caller.is_test, false)
+  RETURN caller, r, target

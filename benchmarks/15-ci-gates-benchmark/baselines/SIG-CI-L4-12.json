@@ -1,0 +1,1496 @@
+{
+  "gateId": "SIG-CI-L4-12",
+  "allowedViolations": 149,
+  "entries": [
+    {
+      "fingerprint": "9a165257a1a23ad24cbf8c3763afcb32a6b05032a6b5d034654fdfc9702512a3",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/admin-panel.resolver.ts",
+      "line": 148,
+      "column": 8,
+      "symbol": "AdminPanelResolver",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5eb32da8567d022e4f36fb79a051e6458835fa19a183985b9fb6421e690d2e76",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/indicators/app.health.ts",
+      "line": 14,
+      "column": 8,
+      "symbol": "AppHealthIndicator",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5cb0695b64c346660a8628253429cbd7f5db080e3e62125668e6aabf1f9eb8a1",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-billing.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "AdminPanelBillingService",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "270a5a386a7f9897ac2789d4e484b2fce32dc8547bf5fff247293fdac3e7a7a0",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-billing.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "AdminPanelBillingService",
+      "target": "billingPrice",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b85ded4c600aa43f4f3a1863a8ac99fc9202eb35f09821cfb958765debdb0482",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-billing.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "AdminPanelBillingService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "713ee3b6dd9f0d94603551717fba6f6d135f782619897c041f12539394cea43f",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-chat.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "AdminPanelChatService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f3dab64fc5d0a5ec1486fb402d33b368083be0bf6fc7bdb0f3b7792f2f82f42d",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-server-admin.service.ts",
+      "line": 24,
+      "column": 8,
+      "symbol": "AdminPanelServerAdminService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c88d20a5fc8bb63d24a63556a035a4d02ea3ea857aab1d233ee5520908a9bd19",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-statistics.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "AdminPanelStatisticsService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0916fad7e6f1a675e139fd71b3d4a1b7bd8427644df7dd27ba57cbf84bb7f055",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-statistics.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "AdminPanelStatisticsService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f620ea59b2ef6dc386203a410a07d51224a05f7fb88c06aefb0c846a8f437807",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-user-lookup.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "AdminPanelUserLookupService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "21821a0633c1e2d912ad74e03246da9a241db805a74c30a25ee2893921ecbfe9",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-user-lookup.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "AdminPanelUserLookupService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0287c870f51d4c39cc22a9c27f032ddc60be54e2bcac0dfddad2a3a8d87ea80f",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-user-lookup.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "AdminPanelUserLookupService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "67d4e86747c7fc5dc38fe5e294349a9f7f94b491c3f98842df6cbc7fbcce0c1f",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/services/admin-panel-user-lookup.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "AdminPanelUserLookupService",
+      "target": "featureFlag",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a9a6b90aa3b003eac1d6bb30731fe2552e52ff0b854da083867cce7a9e9d1c5e",
+      "file": "packages/twenty-server/src/engine/core-modules/api-key/commands/generate-api-key.command.ts",
+      "line": 32,
+      "column": 8,
+      "symbol": "GenerateApiKeyCommand",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "af5cd869b14e643fa1a97d9d5a303c1b3f80786834e67cd0a4f0227bcaec064b",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-development/application-file-upload.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "ApplicationFileUploadService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "82144d8d5171046f1130d50fb298d41de1a0786f2a6d4c4b589534f6085f476f",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-key-value/services/application-key-value.service.ts",
+      "line": 26,
+      "column": 8,
+      "symbol": "ApplicationKeyValueService",
+      "target": "keyValuePair",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "95146cc22f4d30e0fcec849039be73f22738cf4fa8f8025f86b336977fe415cc",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-monitoring/application-monitoring.service.ts",
+      "line": 53,
+      "column": 8,
+      "symbol": "ApplicationMonitoringService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "523dafb8945e9b8ca2b407782ca98bb9d37a910192d726fe52464e6673f16b95",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-oauth/oauth.service.ts",
+      "line": 31,
+      "column": 8,
+      "symbol": "OAuthService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "43962b58aff094bd1e6548231c1b94f64b4e1080d6d8032b5051546502d22e48",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-oauth/oauth.service.ts",
+      "line": 31,
+      "column": 8,
+      "symbol": "OAuthService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f122c6f136bb3aa798b77bf1bcee781692189e1ab5449eefaee294279c958f77",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-package/application-package-fetcher.service.ts",
+      "line": 57,
+      "column": 8,
+      "symbol": "ApplicationPackageFetcherService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "00fd28e415fc5ec0f8f3496bb8d683b325c0fda078f0555afa7ac5127d230bf2",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration-claim.service.ts",
+      "line": 65,
+      "column": 8,
+      "symbol": "ApplicationRegistrationClaimService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e9ad5348421b278d49427eaff6c0503d83fe3ee5630b8a796e60e787177815dc",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration.service.ts",
+      "line": 124,
+      "column": 8,
+      "symbol": "ApplicationRegistrationService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "787ef7082c0c9927c0888a3759605f587df8a4008c81c4f7c5edb026eeb4cb97",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-registration/application-tarball.service.ts",
+      "line": 72,
+      "column": 8,
+      "symbol": "ApplicationTarballService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "cb1247c4e43f0b424b534f5520426120958d238e997818f61a056bc25c4903d1",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-variable/user-application-variable-value.service.ts",
+      "line": 42,
+      "column": 8,
+      "symbol": "UserApplicationVariableValueService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "add10580d2e7a581bb77b71c85f297c6e1ea2d05b795ad8959ed4a9f33155ebf",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 54,
+      "column": 8,
+      "symbol": "ApplicationService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1d050347e5ebbb17cb2108e825258df4ea8245cd17a7f7b2e9aa33b1911c4fa1",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-connected-account.service.ts",
+      "line": 32,
+      "column": 8,
+      "symbol": "ConnectionProviderConnectedAccountService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d96ff7288436a8f6a78c2540dac5b78ea8234cc0f2f92f221da46d8c055a45a7",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-flow-redirect.service.ts",
+      "line": 26,
+      "column": 8,
+      "symbol": "ConnectionProviderFlowRedirectService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "92f6ec35f175eb787ebce0270a229da6e03a3755357ae84afe080390b6b85beb",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-oauth.controller.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "ConnectionProviderOAuthController",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ba281bae8d6163ce3fe43da5578527ccb4f4a33df6747890cf761649c60d40d4",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-oauth.controller.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "ConnectionProviderOAuthController",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "3c7cac5e199f92e3cdff06c89186d569151330a3d6744a5af720cc711b815635",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/auth.resolver.ts",
+      "line": 164,
+      "column": 8,
+      "symbol": "AuthResolver",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6fd962d3761e60f3474e7b1bd030499fd229026d27a6fe0ba71a00296ffe4b2c",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/auth.resolver.ts",
+      "line": 164,
+      "column": 8,
+      "symbol": "AuthResolver",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "2212ffb4b4e3e4ed45178f9015e121080baad46f6039ba724740e5ae0c2736a9",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/controllers/google-apis-auth.controller.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "GoogleAPIsAuthController",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "495f419941e650154057e844cf445be5de8b23ead41d81e1e43fd36791250867",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/controllers/microsoft-apis-auth.controller.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "MicrosoftAPIsAuthController",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8a580d899fcc735fd2ff836ab85f575305839b47484a1c83f54cf1a7ca1a0bb2",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/controllers/sso-auth.controller.ts",
+      "line": 53,
+      "column": 8,
+      "symbol": "SsoAuthController",
+      "target": "workspaceSSOIdentityProvider",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "4a5510cad0d9a5fc499e257bc5eccfee3c838a5fd5260732afa6bbdf3f71f19c",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/guards/google-apis-oauth-exchange-code-for-token.guard.ts",
+      "line": 19,
+      "column": 8,
+      "symbol": "GoogleAPIsOauthExchangeCodeForTokenGuard",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "af46fcf4e1d008060df9f25a08f7123dfe7e2ea9d946b3ceec3f922a85f32d0b",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/guards/google-apis-oauth-request-code.guard.ts",
+      "line": 20,
+      "column": 8,
+      "symbol": "GoogleAPIsOauthRequestCodeGuard",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d3cdd5bfb896740cd82d410eb27e4e3ffc726373d1dc61bf660c2702bfba01ae",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/guards/google-oauth.guard.ts",
+      "line": 17,
+      "column": 8,
+      "symbol": "GoogleOauthGuard",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "81f948b5c3a4109ac28ac0a89a7ed80f2766ed1893520997003b3b8e298c9d2a",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/guards/microsoft-apis-oauth-request-code.guard.ts",
+      "line": 21,
+      "column": 8,
+      "symbol": "MicrosoftAPIsOauthRequestCodeGuard",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "31fff1f6fccfacf90588b998fb161dfa36837975323773a7a751360265ab08a4",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/guards/microsoft-oauth.guard.ts",
+      "line": 22,
+      "column": 8,
+      "symbol": "MicrosoftOAuthGuard",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "883921d997cbd32c09ca3f0dfb75003d0ee19074c772456bf03445caf96973e7",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/auth-sso.service.ts",
+      "line": 11,
+      "column": 8,
+      "symbol": "AuthSsoService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a005d8f9752b194a6aa9ca12aa58803a8f7986558a41e40604150c07ddfb85bb",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/auth.service.ts",
+      "line": 83,
+      "column": 8,
+      "symbol": "AuthService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "69e2a3479529f614784c06963ac0dfa51bc6e70e284d07be796045707aba771b",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/auth.service.ts",
+      "line": 83,
+      "column": 8,
+      "symbol": "AuthService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b9909096a02e511e1c74ebf74dc0cd9dcc12b7926ff5ab1a03128c6cdded0e08",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/auth.service.ts",
+      "line": 83,
+      "column": 8,
+      "symbol": "AuthService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ca4d7d4515c266dbbdf0ddd200b3fdbdca918c9c0d7c58da558825d270d448ec",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/connected-account-oauth.service.ts",
+      "line": 17,
+      "column": 8,
+      "symbol": "ConnectedAccountOAuthService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "7a69f9a4d787ea2d17ba34b8d1f6e2f00483e95e8f2a2d60dab37584b966d0a4",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/create-connected-account.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "CreateConnectedAccountService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "4c27c242fc7ad4c47afbcf149df022b11d16be3aa5ac947512745eda557c8018",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/create-sso-connected-account.service.ts",
+      "line": 20,
+      "column": 8,
+      "symbol": "CreateSsoConnectedAccountService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e19f076e6e0f3907be07e91f16fb1e504f97ae23e5cc803304e6122f014ec8c0",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 60,
+      "column": 8,
+      "symbol": "GoogleAPIsService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "71def8b4ac453c5d599adfea788cdb81cd19badcc134c4f4c29f0e3c1c136af1",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 58,
+      "column": 8,
+      "symbol": "MicrosoftAPIsService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "41577ee2bb9075afedb986689b65c9af318c752b0a530aca4fdbde50a90d3cb8",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/reset-password.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "ResetPasswordService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e4cc93128e7ce02665e23071637387c777d33f6b1055657b425f94e4ab9609e2",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/reset-password.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "ResetPasswordService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c6ea7b0480f07a619c928643069780053e1a3dfa309a7eda50c3b6bf29b0a1a8",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/sign-in-up.service.ts",
+      "line": 74,
+      "column": 8,
+      "symbol": "SignInUpService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "933168ba3f2c6f5d786008835d1ef7ff4b5adda0e2f848506bdb382aec259506",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/sign-in-up.service.ts",
+      "line": 74,
+      "column": 8,
+      "symbol": "SignInUpService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b3f830433f1441bce7e453c1fda783d5b534d0227e576aa6ff10e24e62932229",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "JwtAuthStrategy",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0fd46bdbd90ab310579748f8d059b148806ee98210e630a3bb4e0c7a97320a3f",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "JwtAuthStrategy",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a7bec6e52900e9c1e85aef7a4ad9828344ae14bdd32d132b84dca7703bcaadba",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/access-token.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "AccessTokenService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e06f58ab95de39946528973b2e1b1a5b43de04c954f38257a8079fd68fbb17c3",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/access-token.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "AccessTokenService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "59d44fbbc161ca67e2e82cdc07ad7e3d394bae78a2afb3a84d82de0f8e2dbed9",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/access-token.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "AccessTokenService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c77f3422874961a3b7748c7d27e09bd68593e6f4e78c34c5abfc2d892452e270",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/application-token.service.ts",
+      "line": 34,
+      "column": 8,
+      "symbol": "ApplicationTokenService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "24f413fcff44f65b4bf9a91fba193ee5c601ac9cbee770f9f079b101fb15000a",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/application-token.service.ts",
+      "line": 34,
+      "column": 8,
+      "symbol": "ApplicationTokenService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "4bc14c940044d5a8353fa3ce5ce7ef2995f1dac742ca9629d1bb8ad67152aea1",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/email-verification-token.service.ts",
+      "line": 24,
+      "column": 8,
+      "symbol": "EmailVerificationTokenService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "168e14f4148e3fb2a2e4dfa7948fb36016e2e27985ef9b8a2469e7b140666c7b",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/email-verification-token.service.ts",
+      "line": 24,
+      "column": 8,
+      "symbol": "EmailVerificationTokenService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a0525100520a545ab6ca33169c3394a6f6e3144c2c91db83a47f62fc04a72496",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/refresh-token.service.ts",
+      "line": 25,
+      "column": 8,
+      "symbol": "RefreshTokenService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8dfc8ba979d9d311561c506a279be9f3522ef72fbeee2dc784c68d028d95357d",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/refresh-token.service.ts",
+      "line": 25,
+      "column": 8,
+      "symbol": "RefreshTokenService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ed0c9582c665ebb5be52f52d1dc8f654afd3a9aecad9720c9b340caed200f120",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/renew-token.service.ts",
+      "line": 21,
+      "column": 8,
+      "symbol": "RenewTokenService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "59b60914830812f9fe2bc6878e77c5e3a6cd9529fcf45a01ebac926c148e2e43",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/sso-exchange-token.service.ts",
+      "line": 36,
+      "column": 8,
+      "symbol": "SsoExchangeTokenService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "25c7002a899dfd566aafa18ff9dd0bbf530586170df13d8764781639a4d98485",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/token/services/workspace-agnostic-token.service.ts",
+      "line": 23,
+      "column": 8,
+      "symbol": "WorkspaceAgnosticTokenService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "10dfdc9d34f1d0d466f81976cb31c3be26d7fab6af44e3c50e428195e3d4fdd3",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/commands/billing-sync-entitlements.command.ts",
+      "line": 26,
+      "column": 8,
+      "symbol": "BillingSyncEntitlementsCommand",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "561cce11168c180aac165918636d4675e87378b77c685ad75a7660d7ec3b9f44",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-entitlement-sync.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "BillingEntitlementSyncService",
+      "target": "billingEntitlement",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5980498df5d385e792be1a2c8aeac17975f1ed060db70a33c8d822b7cd39f800",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-customer.service.ts",
+      "line": 22,
+      "column": 8,
+      "symbol": "BillingWebhookCustomerService",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ca19c74bddbcf47d8117ef64d1bf7e80323caa649ef66c807bd39ccba0260c77",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-entitlement.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "BillingWebhookEntitlementService",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c69c928d547ce8ddb08ed6661ff00fdc2fed5c12aa6cb0af16253d326cfb6958",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-invoice.service.ts",
+      "line": 36,
+      "column": 8,
+      "symbol": "BillingWebhookInvoiceService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8020875ba59e06c554a836d535a806be52fd2647c11aa572c59f4f6182c71ad8",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-invoice.service.ts",
+      "line": 36,
+      "column": 8,
+      "symbol": "BillingWebhookInvoiceService",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "7bd709f2c7025046e6b2a829a7f3b63e61e8d48a7be5077d68d71d72efb03057",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-price.service.ts",
+      "line": 20,
+      "column": 8,
+      "symbol": "BillingWebhookPriceService",
+      "target": "billingPrice",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "535ea1f148543dff9a50afd9501fea7316b84c8e298c38a90a7d2b314723bc2a",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-price.service.ts",
+      "line": 20,
+      "column": 8,
+      "symbol": "BillingWebhookPriceService",
+      "target": "billingProduct",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "fb52bedecbdd324eb686912cbfe374dfc02b1a5c4133e1b0fb704a59da0a2f37",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-product.service.ts",
+      "line": 14,
+      "column": 8,
+      "symbol": "BillingWebhookProductService",
+      "target": "billingProduct",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a038eb759c860f58d8bfe9e0b1a99b8e99144fc827683117b8ccba0b7632fc52",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-subscription-schedule.service.ts",
+      "line": 15,
+      "column": 8,
+      "symbol": "BillingWebhookSubscriptionScheduleService",
+      "target": "billingSubscription",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ac337d330e03742f221dcd2d90ff53b090e764d10f75bfa1f9b49dbc9908e33c",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-subscription.service.ts",
+      "line": 51,
+      "column": 8,
+      "symbol": "BillingWebhookSubscriptionService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "42238444a1d29867348bac7a7710e657d22115534023794de93ab87e7ec36c55",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-subscription.service.ts",
+      "line": 51,
+      "column": 8,
+      "symbol": "BillingWebhookSubscriptionService",
+      "target": "billingCustomer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "649ab305df4ebd1e09cc3f080d1451268329ce8e9ab07ff6770cb02cb2bfc773",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-subscription.service.ts",
+      "line": 51,
+      "column": 8,
+      "symbol": "BillingWebhookSubscriptionService",
+      "target": "billingSubscription",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "05af8970f156fbb760e2bc39b8bb361b22c9a2f1de287871a682a784b7aac053",
+      "file": "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-subscription.service.ts",
+      "line": 51,
+      "column": 8,
+      "symbol": "BillingWebhookSubscriptionService",
+      "target": "billingSubscriptionItem",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "006b788a3bc3b68c0e784e87361a48af3ee162f06ce8d6d7f3a54017eeb0ae0b",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/app-billing/app-billing.service.ts",
+      "line": 44,
+      "column": 8,
+      "symbol": "AppBillingService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "466eefad092926ff73586c87b51445edfacc1de5c2c07e4d85fb439eaed4169b",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/app-billing/crons/jobs/application-recurring-charge.cron.job.ts",
+      "line": 23,
+      "column": 8,
+      "symbol": "ApplicationRecurringChargeCronJob",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a40d0b337d19670aa7e5fa15f2fde99f7f29b497df7c674bdc242e7c0c592d3b",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/billing-gauge.service.ts",
+      "line": 17,
+      "column": 8,
+      "symbol": "BillingGaugeService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "628d5b686eb953eaaa9f98c69c3ebbb1bda07a247fa582db352e9fd8d6a851af",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/reminders/services/billing-reminder.service.ts",
+      "line": 43,
+      "column": 8,
+      "symbol": "BillingReminderService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5971f010e093e6f49a80ba650cc4be82653c783dce619be78260dbdc0d517fc3",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/services/billing-portal.workspace-service.ts",
+      "line": 43,
+      "column": 8,
+      "symbol": "BillingPortalWorkspaceService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "4375c4a3507a0a63a9af5d685583aa8703089966c8c564f14adc80a47631e8ec",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/services/billing-subscription.service.ts",
+      "line": 46,
+      "column": 8,
+      "symbol": "BillingSubscriptionService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d65b3ee2ed8c59e718102e6da3e2014af69532fb5eb717f4daa763ce7c6378ae",
+      "file": "packages/twenty-server/src/engine/core-modules/billing/services/billing-usage.service.ts",
+      "line": 37,
+      "column": 8,
+      "symbol": "BillingUsageService",
+      "target": "usageEvent",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c72d4eaf60e6466f9f0c165d2bf486555bdb4331b98dcc3bc2ac7ba1b98d5a49",
+      "file": "packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts",
+      "line": 23,
+      "column": 8,
+      "symbol": "CustomDomainManagerService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8922d96f31e7e32c5c461c3e8e410df401178bb104c327b32836efe353effb0e",
+      "file": "packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts",
+      "line": 23,
+      "column": 8,
+      "symbol": "CustomDomainManagerService",
+      "target": "publicDomain",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8945225a831dbee5db858a158f066f074b10edb1f09fcc5e41f15869149a7e49",
+      "file": "packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts",
+      "line": 29,
+      "column": 8,
+      "symbol": "SubdomainManagerService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c73aa09fad9b5fd8e701f5ee22c7779018dc0c1c2806d5dc8d321d97e8facf35",
+      "file": "packages/twenty-server/src/engine/core-modules/domain/workspace-domains/services/workspace-domains.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "WorkspaceDomainsService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "15dcf3b68e11820659cb3bb1ff7cb764a7b7b5fd9f1ca58ba978de0b52ca8b6e",
+      "file": "packages/twenty-server/src/engine/core-modules/domain/workspace-domains/services/workspace-domains.service.ts",
+      "line": 18,
+      "column": 8,
+      "symbol": "WorkspaceDomainsService",
+      "target": "publicDomain",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6e4fd17b2af56c69671c547742acec4982a1039c474ffaf4d5fb2ade0f25fde7",
+      "file": "packages/twenty-server/src/engine/core-modules/email-verification/services/email-verification.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "EmailVerificationService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "de060065b31bc5ce4a4a9227f87c58054996d49116fd1f2c52a3d14bfdc78c42",
+      "file": "packages/twenty-server/src/engine/core-modules/email-verification/services/email-verification.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "EmailVerificationService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f7ed0c3982c34b10918bafe0bf33630151f8c21812af0308c2ec379dd8ab5090",
+      "file": "packages/twenty-server/src/engine/core-modules/emailing-domain/drivers/log/services/log-emailing-domain-driver.service.ts",
+      "line": 32,
+      "column": 8,
+      "symbol": "LogEmailingDomainDriver",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "45cec86635fb8970c625ce4b780eaa1a24dd499bfe05f7376b026cfd7ff6c2ea",
+      "file": "packages/twenty-server/src/engine/core-modules/enterprise/services/enterprise-plan.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "EnterprisePlanService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1b87e20ecad0f6361e502bbeee438ee45dbd8e707fae8a1f806348c34aaaf8e4",
+      "file": "packages/twenty-server/src/engine/core-modules/enterprise/services/enterprise-plan.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "EnterprisePlanService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ea1bf24f8b8e084db19fa5e2788ef8f49b5c256267b8cf580a35bb1cc519e550",
+      "file": "packages/twenty-server/src/engine/core-modules/enterprise/services/enterprise-plan.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "EnterprisePlanService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e17a4806d6de3a8849ec4799711caf0442fea3540f3a7f71ac94219deb887f3c",
+      "file": "packages/twenty-server/src/engine/core-modules/enterprise/services/enterprise-plan.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "EnterprisePlanService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "411b320ae90a972dc44d65bc5b1ec0cd9837024397c890e22a62ba471b489464",
+      "file": "packages/twenty-server/src/engine/core-modules/event-logs/cleanup/crons/event-log-cleanup.cron.job.ts",
+      "line": 22,
+      "column": 8,
+      "symbol": "EventLogCleanupCronJob",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "39c1789d3033f02f62588277af942108f284caca65265742ae705c9377eff8e7",
+      "file": "packages/twenty-server/src/engine/core-modules/event-logs/event-logs.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "EventLogsService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "911b7c20e7bd9a10266d39545b4dd043bfae1375262d86786f1a18da3d479b8c",
+      "file": "packages/twenty-server/src/engine/core-modules/file-storage/services/file-storage.service.ts",
+      "line": 60,
+      "column": 8,
+      "symbol": "FileStorageService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "70caa7927d2c0f539d6cff7373619788de7efc04ff282e217d60efe364961aa1",
+      "file": "packages/twenty-server/src/engine/core-modules/file-storage/services/server-file-storage.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "ServerFileStorageService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b8f67af64d0bd5c5156396fa94b5bef9f23e97ee2c12d97ef1231136b480da9b",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-core-picture/services/file-core-picture.service.ts",
+      "line": 47,
+      "column": 8,
+      "symbol": "FileCorePictureService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ec90e13f1756c9db966508a5fddef5e9583a740e928677b4a6e4c70a195201ac",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-core-picture/services/file-core-picture.service.ts",
+      "line": 47,
+      "column": 8,
+      "symbol": "FileCorePictureService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5cb7442af8a3cd6d206bc2ab5251ef7255bfb498fd6d3c983ccad1e0cafd39c5",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-upload/services/file-upload.service.ts",
+      "line": 61,
+      "column": 8,
+      "symbol": "FileUploadService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0fd1ee0a36b80d43803ebd0598a68311c070d52f835dda6212e09abd6ebc3380",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-upload/services/file-upload.service.ts",
+      "line": 61,
+      "column": 8,
+      "symbol": "FileUploadService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "70725fe628fe5285e02c5b10dea17a5b1fd9922b2bbb201f987d8893a428ecfd",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-upload/services/pending-file-cleanup.service.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "PendingFileCleanupService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ed511bf9f134ba600cd0389484914b16371d3a5b1d16974b179e3e84886a4bc5",
+      "file": "packages/twenty-server/src/engine/core-modules/file/files-field/services/files-field.service.ts",
+      "line": 29,
+      "column": 8,
+      "symbol": "FilesFieldService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ae70579e3151eb4071b1a7c7c81c62a6446bbaee40d441475d948511437d277a",
+      "file": "packages/twenty-server/src/engine/core-modules/file/services/file.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "FileService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "792831be81f65d2aaf3b59feeb653600d45a8c04221768a0db1fdbb8a279f268",
+      "file": "packages/twenty-server/src/engine/core-modules/getting-started/services/getting-started.service.ts",
+      "line": 59,
+      "column": 8,
+      "symbol": "GettingStartedService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5743167de6b4aab15f1708516a83ece5d98544c9fbc01b55d8be08d380e1ea83",
+      "file": "packages/twenty-server/src/engine/core-modules/impersonation/services/impersonation.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "ImpersonationService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "3bd772541eb8b0b06f75934708b2627485c5e4f3480411535cb93291f3d8ead0",
+      "file": "packages/twenty-server/src/engine/core-modules/logic-function/logic-function-executor/logic-function-executor.service.ts",
+      "line": 116,
+      "column": 8,
+      "symbol": "LogicFunctionExecutorService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "222abcc4568b24aecf9cd6b5117dddb506aba89e89424e4817c9da92a758e0ad",
+      "file": "packages/twenty-server/src/engine/core-modules/logic-function/logic-function-trigger/triggers/cron/cron-trigger.cron.job.ts",
+      "line": 34,
+      "column": 8,
+      "symbol": "CronTriggerCronJob",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "101fe40e6bf5f49495c29dc91b258695fbab7dbd1418376ae6f998467436a165",
+      "file": "packages/twenty-server/src/engine/core-modules/onboarding/onboarding.service.ts",
+      "line": 60,
+      "column": 8,
+      "symbol": "OnboardingService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0bdbe15267bf7e7f1b08dc045c5d84dc78da0bd305a280250cd3acaad2e8f5c9",
+      "file": "packages/twenty-server/src/engine/core-modules/onboarding/onboarding.service.ts",
+      "line": 60,
+      "column": 8,
+      "symbol": "OnboardingService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c0cb913277c871daaecc5d9b5b272075bfe9da5067b47e2b8b298296d0b3b137",
+      "file": "packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts",
+      "line": 22,
+      "column": 8,
+      "symbol": "PublicDomainService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1579d326fd7901e3a590f9f11d09dc3bf2c8e51b6fc420614426851c30d5bac7",
+      "file": "packages/twenty-server/src/engine/core-modules/public-domain/public-domain.service.ts",
+      "line": 22,
+      "column": 8,
+      "symbol": "PublicDomainService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "24489832a2c8d0a9ecd73c69de20e8049f0a04ef35fb1b95522b20b2f89ba31d",
+      "file": "packages/twenty-server/src/engine/core-modules/record-export/jobs/generate-record-export.job.ts",
+      "line": 40,
+      "column": 8,
+      "symbol": "GenerateRecordExportJob",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1c01cc4e5bec50ab33133efced05bff75bb698be56205ae07c4b8af42ba1ecee",
+      "file": "packages/twenty-server/src/engine/core-modules/record-export/services/record-export.workspace-service.ts",
+      "line": 91,
+      "column": 8,
+      "symbol": "RecordExportWorkspaceService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "06696920069e8b9bd959320d2b24aded880d78e3df16e1703eafe29e46e83a51",
+      "file": "packages/twenty-server/src/engine/core-modules/sdk-client/sdk-client-archive.service.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "SdkClientArchiveService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5b098a44c2ef67543d82cd15a8fefb9358d85d1e72ffde06cdb181d201c5c24a",
+      "file": "packages/twenty-server/src/engine/core-modules/sdk-client/sdk-client-generation.service.ts",
+      "line": 45,
+      "column": 8,
+      "symbol": "SdkClientGenerationService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "552edd761b1a01a5050cf470a84a5665fa84e67a1d3ab00a3dde92fe7a016e11",
+      "file": "packages/twenty-server/src/engine/core-modules/tool-provider/services/record-files-resolver.service.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "RecordFilesResolverService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "2f4dbd798874d0b42af065880fa1e299e53b69462d6572c2d2963b512e40b287",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/email-composer.service.ts",
+      "line": 53,
+      "column": 8,
+      "symbol": "EmailComposerService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "09573cb95175300da46124aea6e154c7f3b5760a6c2c22a90a5fa7debffb57c3",
+      "file": "packages/twenty-server/src/engine/core-modules/twenty-config/storage/config-storage.service.ts",
+      "line": 25,
+      "column": 8,
+      "symbol": "ConfigStorageService",
+      "target": "keyValuePair",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8f371a6fa1346ce751424fb3d4d4485f8af230c231b380ef7f3ce5d36f99dc54",
+      "file": "packages/twenty-server/src/engine/core-modules/two-factor-authentication/services/two-factor-authentication-recovery.service.ts",
+      "line": 75,
+      "column": 8,
+      "symbol": "TwoFactorAuthenticationRecoveryService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "19fb704357dba5a45f01c7ad2820b885c52fef47092b5c6a54f9a6daa85013d7",
+      "file": "packages/twenty-server/src/engine/core-modules/two-factor-authentication/two-factor-authentication.service.ts",
+      "line": 55,
+      "column": 8,
+      "symbol": "TwoFactorAuthenticationService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "285acc2f4b58c15f0c8ecbddf62295dbd1a7a31ca721005cea4b00174c7e8cd4",
+      "file": "packages/twenty-server/src/engine/core-modules/upgrade/services/upgrade-status.service.ts",
+      "line": 91,
+      "column": 8,
+      "symbol": "UpgradeStatusService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1c1ef63240c0d6f56b03679755eb0d88d3b00a8602e9eb5f61e62ebfc9b2bcca",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "UsageLimitService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f687011d892c6e3684eb815d2737b9b7a720d309219112f5563929aff567c49b",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "UsageLimitService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5e562ae4409d168f02855ca12f366ec8fcb8e85995b653e4ec842636bda0d9b0",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts",
+      "line": 38,
+      "column": 8,
+      "symbol": "UsageLimitService",
+      "target": "apiKey",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "20b3d3549db375b00c88c01cb328bea15a2377850f2c52fe1cddc2610957576d",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-quota-consumption.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "UsageQuotaConsumptionService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "fc6685b40eecdfce308a6c9d65ef6a81af24273e2d8a014caaf5d9bdc48f2e75",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-quota-consumption.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "UsageQuotaConsumptionService",
+      "target": "application",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c4c80443bb8a15c2363808c8bbb91dd982e34fd3a8135cd79b50fc085f4d37fb",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-quota-consumption.service.ts",
+      "line": 33,
+      "column": 8,
+      "symbol": "UsageQuotaConsumptionService",
+      "target": "apiKey",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e8098878a831b7a6be567c05063d92139429d1cd6c96d1105df353fd86bc8750",
+      "file": "packages/twenty-server/src/engine/core-modules/usage/usage.resolver.ts",
+      "line": 49,
+      "column": 8,
+      "symbol": "UsageResolver",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ca1e306c1c1194bb1b05d6ff102f91e1c1d57c8b0c62486dea8fb9141b0d2550",
+      "file": "packages/twenty-server/src/engine/core-modules/user-session/crons/jobs/user-session-cleanup.cron.job.ts",
+      "line": 21,
+      "column": 8,
+      "symbol": "UserSessionCleanupCronJob",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5162d59df0cfac22a35efd62bfb27103660bacda8d92f69738811e5e47fc437e",
+      "file": "packages/twenty-server/src/engine/core-modules/user-session/services/user-session.service.ts",
+      "line": 64,
+      "column": 8,
+      "symbol": "UserSessionService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "01d9ab6da68be84f9a3bb53aacc891326c0a14135bba8af76dfb6eeee41bc39a",
+      "file": "packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts",
+      "line": 50,
+      "column": 8,
+      "symbol": "UserWorkspaceService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "252bdf777c1f4aaeb31fb4dade176472db4b8209f199b545d325643bb288f07b",
+      "file": "packages/twenty-server/src/engine/core-modules/user/user.resolver.ts",
+      "line": 102,
+      "column": 8,
+      "symbol": "UserResolver",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ed64930c73b17a471c539999455a6c77251d12188782ade219b3b169b80c6129",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/controllers/workflow-trigger.controller.ts",
+      "line": 41,
+      "column": 8,
+      "symbol": "WorkflowTriggerController",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a5e20676291b894c1d392b53300e89c4a72810b6788894ec790174ba354890a2",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/workflow-core-sync.service.ts",
+      "line": 27,
+      "column": 8,
+      "symbol": "WorkflowCoreSyncService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "650e980aee680a04d8b7e45aa653998d79d1eb8330eeffcf59ff401a8c15a200",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-data-export/services/workspace-data-export-cleanup.service.ts",
+      "line": 20,
+      "column": 8,
+      "symbol": "WorkspaceDataExportCleanupService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "df2f1468486828459a2d75c58f592e156cdc2fa6ccad0c13bcf73a9546514cf5",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-data-export/services/workspace-data-export-step.service.ts",
+      "line": 28,
+      "column": 8,
+      "symbol": "WorkspaceDataExportStepService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "782f451b64bed7464ad286db2e176ce82854578830526617a5588cf45035c453",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-data-export/services/workspace-data-export.service.ts",
+      "line": 35,
+      "column": 8,
+      "symbol": "WorkspaceDataExportService",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c9d1f5f15db82ff8e6312428a24e2663216dd24e70ccc756295bda55b4e8ebdb",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-data-export/services/workspace-data-export.service.ts",
+      "line": 35,
+      "column": 8,
+      "symbol": "WorkspaceDataExportService",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a24a9aa2804d274f28e8c9fd6f3faeb71f5b600fc23c5eba7da9461984d8d6c5",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-invitation/services/workspace-invitation.service.ts",
+      "line": 52,
+      "column": 8,
+      "symbol": "WorkspaceInvitationService",
+      "target": "appToken",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "556b30dc71a0436e954455c616d65b626772b183effdf34bd7717a0920de33cf",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace-invitation/services/workspace-invitation.service.ts",
+      "line": 52,
+      "column": 8,
+      "symbol": "WorkspaceInvitationService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "130f97db9d1d008929c153615b60e60eeaf519a3e7340b14e8352807ad644e4c",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace/services/workspace.service.ts",
+      "line": 141,
+      "column": 8,
+      "symbol": "WorkspaceService",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e8d8c2c3df401c7016e0fb4f29f17b9d302a84ad0260a356802f5fcc9dd74cc3",
+      "file": "packages/twenty-server/src/engine/core-modules/workspace/services/workspace.service.ts",
+      "line": 141,
+      "column": 8,
+      "symbol": "WorkspaceService",
+      "target": "user",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

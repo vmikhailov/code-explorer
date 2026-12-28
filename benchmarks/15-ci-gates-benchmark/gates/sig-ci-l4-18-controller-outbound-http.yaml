@@ -1,0 +1,23 @@
+id: SIG-CI-L4-18
+category: Architectural
+platform: agnostic
+scope: Class
+dimension: Boundaries
+name: "Controllers Must Not Make Direct Outbound Service Calls"
+severity: Error
+description: "HTTP controllers must not invoke external HTTP services directly."
+remediation: "Encapsulate external HTTP calls inside a dedicated client or domain service."
+target: "{ext.name}"
+message: "Controller function '{fn.name}' directly calls external service '{ext.name}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-18.json
+query: |
+  MATCH (fn:Function)-[r:SERVICE_CALL]->(ext:ExternalService)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/'
+    AND fn.path ENDS WITH '.controller.ts'
+    AND NOT coalesce(fn.is_test, false)
+  RETURN fn, r, ext

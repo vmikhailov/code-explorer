@@ -1,0 +1,716 @@
+{
+  "gateId": "SIG-CI-L4-14",
+  "allowedViolations": 71,
+  "entries": [
+    {
+      "fingerprint": "c293d49be08b9bcf261e3f02b1ca7aab7fd108425fae3b82745c5da1925e93eb",
+      "file": "packages/twenty-server/src/database/commands/agent-history/utils/backfill-legacy-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillLegacyChatThreadOwnerGrants",
+      "target": "recordShare",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d74faa7e7189586d9df968749ac8197683ea113f02dde9deec04c2b56f925724",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-23/utils/ensure-application-registration-logo-file-id-column.util.ts",
+      "line": 4,
+      "column": 14,
+      "symbol": "ensureApplicationRegistrationLogoFileIdColumn",
+      "target": "applicationRegistration",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c2603601f0d0b20f73b47025087045da53864a59946ac67cafd81924dbd2787e",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-23/utils/ensure-application-registration-logo-file-id-column.util.ts",
+      "line": 24,
+      "column": 14,
+      "symbol": "dropApplicationRegistrationLogoFileIdColumn",
+      "target": "applicationRegistration",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "034df5d448b8c09e8bce5de0f45a30024f5061774e63f823b668b7274f46f8d4",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-41/utils/set-legacy-inherited-readability.util.ts",
+      "line": 4,
+      "column": 14,
+      "symbol": "setLegacyInheritedReadability",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ad0a149a4086751ea6d269ec090407838e6ff373bba4e32b44f2733bc6827c0c",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-43/utils/preserve-legacy-record-access.util.ts",
+      "line": 28,
+      "column": 14,
+      "symbol": "preserveLegacyRecordAccess",
+      "target": "keyValuePair",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "7f8aad28093bf3130df52f8657d9a7868d50cc0f5c0dc1c291e360132ac8c23b",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-43/utils/preserve-legacy-record-access.util.ts",
+      "line": 28,
+      "column": 14,
+      "symbol": "preserveLegacyRecordAccess",
+      "target": "recordShare",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "15f495c413defa10c570b57a96f30f6efb28cbe9d63850eb7d6474bd4242a7c3",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/backfill-agent-chat-thread-inbox-state.util.ts",
+      "line": 95,
+      "column": 7,
+      "symbol": "backfillAgentChatThreadParticipants",
+      "target": "recordShare",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "613c673c29fb98135c438060cc11c32262418fb293ebbe16439033ba8b27f941",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/backfill-agent-chat-thread-inbox-state.util.ts",
+      "line": 95,
+      "column": 7,
+      "symbol": "backfillAgentChatThreadParticipants",
+      "target": "thread",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "9c74962b17a41e1fb7a7d055322aab4e47f66da8d593354167f797f922fce122",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/backfill-agent-chat-thread-inbox-state.util.ts",
+      "line": 95,
+      "column": 7,
+      "symbol": "backfillAgentChatThreadParticipants",
+      "target": "participant",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "05b72fc981b77a613fb8917bce094d9c2176817c3b7be46393a4a610b4af4450",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/ensure-usage-limit-meter-compatibility.util.ts",
+      "line": 27,
+      "column": 14,
+      "symbol": "ensureUsageLimitMeterCompatibility",
+      "target": "usageLimit",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b0687f92c557a2e70994f78f613a8e7c20c68034b5f8e872ea734184f2120775",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "36f6122a835a2fe9b166124046dcf0b50c8d22923ab56d665028826a710d0a3f",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "fieldMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "0a31220a015c331e8aa5d62aa41e2862e089bcc04445aeba1786b980b46c885f",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "dataSource",
+      "acknowledgedAt": "2026-12-28T00:51:12+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:51:12"
+    },
+    {
+      "fingerprint": "c2b4c779e8f9aa5e17c6bc3f7c2b43174274d891d5f5955b65a0b0b6188d7c56",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "indexMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8940be7577e044742f922f136c1489a23efe9a87e9816e4e3bf72d9128c7a66d",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "roleTarget",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "84646b5c9ca75e1bfbb4fb25a3b3cbeab067c1b3c85ade75c7981f48c6183497",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "role",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b625ac318eeae2bae6fc03ccaa205ae6e69868b03bbb97d343370fe53d784427",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "objectPermission",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d73b4595dd9b7f26a8c183721a704e6d340d13856cbd6d60409389a2998919f5",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "permissionFlag",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "fdfd5f87796b990d4b9dd00fc0a281544eeb07a8215ff28caa2ded16a513626f",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "workspaceMigration",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c9e42d9a227c90a55d856407a684b7d2286ffed335a42b11490f8a8471b43c8e",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "cronTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "201375382b4cfc6e2a6b2639e16ecc9ba76798749d3e52641f0eb55fc8bd86f8",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "databaseEventTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e040cf1138e78bfdb555d4655ac0bfbb3c14174fa0beb3860d77c9bbf67c581a",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "serverlessFunction",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "9bedadbd14870dc69e6b13e3d50297d2c2b9f7c769d91820c10b7271d13b16d7",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "serverlessFunctionLayer",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "64bf0807ed4c7857576a6aaea38d9fdb1d22d5a361a32c2009877d732ef030ff",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767002571103-addWorkspaceForeignKeys.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addWorkspaceForeignKeysQueries",
+      "target": "routeTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "71f6de47a469064155847453178f145da97f245a48d13dccbace15129fb20900",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1767277454048-makeFieldMetadataUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeFieldMetadataUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "fieldMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "2d0456da7418ca75106dab80c7976890ff64f63c032d2292d58afb66173a5db8",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768212224801-makeObjectMetadataUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeObjectMetadataUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b0b3ba1b403cd67b30f887beeec4aa0dd7dff6677037a8c5e297f043d89eef16",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174271-makeViewUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeViewUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "view",
+      "acknowledgedAt": "2026-12-28T00:51:12+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:51:12"
+    },
+    {
+      "fingerprint": "88f7c1994ec137fd317a29ad6ea659786bb2a5b98e0d7a94b9e72b13545a1009",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174272-makeViewFieldUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeViewFieldUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "viewField",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "958d91fdaeba244ed9fb03ff03949ce063eee535638414ecaa5761f8bf21a339",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174273-makeViewFilterUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeViewFilterUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "viewFilter",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a8697e084d8add7a33400ea7713e77ecbebadd2c59697f3e3964e85ed0c9a373",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174274-makeAgentUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeAgentUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "agent",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "cdc3af47e496285ffe4937c965891d3843282c044d1c8a10eb906b69208fbf7d",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174274-makeViewGroupUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeViewGroupUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "viewGroup",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "fa434beaa75678e529edfe8389cfa9f4b56f63a6fe07574fbd5c82ff251d557d",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768213174275-makeRoleUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRoleUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "role",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ac803e19dd9c7494d424d616ff07977c6bc17845cfd4da55c6aaa5ce24dcdb42",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768572831179-updateFileTable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "updateFileTableQueries",
+      "target": "file",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "44f541fbcb3692179de4aef24f60ede1995e226d0622df463f5101353d2987d8",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768830235328-makeIndexMetadataUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeIndexMetadataUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "indexMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b39518fc94f279272fafc6cb8b2254921b398cf9e1fdaff0785b7ac64bad3733",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "pageLayoutWidget",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ee064786a3d25745032cf25349d1a5e955a43c907d6202935ab2be003f295126",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "pageLayout",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a3857f75339e969b1d7cf2d8804b1521eb8f0409ad5daf32134fe619b0b0e358",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "roleTarget",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6adc53ae464e99021fc807e245a41ece15daf1422db80e992e55af7858361a66",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "viewSort",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "c6fb3eaaf960f013c665f08d0c685f1b08cdd963c211abe807d1483eadedc73c",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "pageLayoutTab",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "da018c55b4b1eaba9d456a7a88598a81266a4923b2968f263a5a2de4b7080fea",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "skill",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f0eebca466cc05d234c7b86a6e26355aa447a4e1486125539d7fcc38f5f89f80",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "rowLevelPermissionPredicate",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1423a47f3d971debcb670197895fd17d7babb3160c5eb9152224cd585027984b",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "rowLevelPermissionPredicateGroup",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "37afcad96d3a3c158ee093b864d891e995b0ad03cb7c1c32f739f880c7921459",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "viewFilterGroup",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5dd4c3f31346509f9a5e2061ef09189c54cd2ba1c3002ef5b1b0f106c3898994",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "cronTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "9df6f59d2b2c838e5ff35a69d42f96b3ad5bdb7ddab1c3d23d63b1e473844486",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "databaseEventTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b9421e0de9ca0b2ca03db4b7e97156989f609d8290a0a6c3eef885d1cc069e3a",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "serverlessFunction",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6872cbbff11a69743cbbbd4ae87925b3f0faa7f9b17e59b3dfc85d95eabf89b3",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1768916632478-makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullable.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeRemainingEntitiesUniversalIdentifierAndApplicationIdNotNullableQueries",
+      "target": "routeTrigger",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e5f022ad3c35c475b7bea39d9ac0f7a41464721eb8bc5e43722140a07fd3f98e",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1769525557511-makeWebhookUniversalIdentifierAndApplicationIdNotNull.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeWebhookUniversalIdentifierAndApplicationIdNotNullQueries",
+      "target": "webhook",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "e40627d3b678cdce8305964287886d68aba9f8447596dbb900ab1770394491db",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1773232418467-make-permission-flag-universal-identifier-and-application-id-not-null.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makePermissionFlagUniversalIdentifierAndApplicationIdNotNullQueries",
+      "target": "permissionFlag",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "b35387eed1ecad0da303d5de921a55091274063f487d1763649529a6a68c0fbf",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1773317160558-make-object-permission-universal-identifier-and-application-id-not-null.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeObjectPermissionUniversalIdentifierAndApplicationIdNotNullQueries",
+      "target": "objectPermission",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "59177f118809ac233c6f9b679f46e8bf962463ef22b0cdce6f2b915ad00c68fd",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1773400000000-make-field-permission-universal-identifier-and-application-id-not-null.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeFieldPermissionUniversalIdentifierAndApplicationIdNotNullQueries",
+      "target": "fieldPermission",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "bc1029410a3c826c1c93f96ea13e433fc4f556764fcd56c1970a7d802fa5b825",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1773681736596-makeNavigationMenuItemTypeNotNull.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "makeNavigationMenuItemTypeNotNullQueries",
+      "target": "navigationMenuItem",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5c6850217242430b6ab6dd2446f08f9a493884a9896c75b3cdb604ed5b0ed3a7",
+      "file": "packages/twenty-server/src/database/typeorm/core/migrations/utils/1775129635528-add-payload-to-command-menu-item.util.ts",
+      "line": 3,
+      "column": 14,
+      "symbol": "addPayloadCheckConstraintToCommandMenuItem",
+      "target": "commandMenuItem",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "5844d8acf03a356de49921e0eb6693c4d60c94220460a4b4a277875d4afc3c7e",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/backfill-workspace-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillWorkspaceChatThreadOwnerGrants",
+      "target": "recordShare",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "9bbbb6fa08056c3aa23b5322956e2af9494f2343b81cf705a9cc6087de63ff9d",
+      "file": "packages/twenty-server/src/engine/workspace-manager/standard-objects-prefill-data/utils/prefill-workflows.util.ts",
+      "line": 59,
+      "column": 14,
+      "symbol": "prefillWorkflows",
+      "target": "workflowVersion",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6048f66631157476c8192fc283c6b862911b5a20471708be5e89ad022e1278d6",
+      "file": "packages/twenty-server/src/database/commands/agent-history/utils/backfill-legacy-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillLegacyChatThreadOwnerGrants",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8aedc1f7239bd4437439850d9481d414bb590e3b8af413a3c5d5535f3b55db31",
+      "file": "packages/twenty-server/src/database/commands/agent-history/utils/backfill-legacy-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillLegacyChatThreadOwnerGrants",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "1fc0462efe8079749fc31633dec4f234bb650f806a61475c4f31d60562f70faf",
+      "file": "packages/twenty-server/src/database/commands/agent-history/utils/backfill-legacy-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillLegacyChatThreadOwnerGrants",
+      "target": "workspaceMember",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "92de4a7cf7c20be0e0cc76a5ad7c15ac6e887be4aa5fe49c651d5ba5137b2920",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-43/utils/build-initial-company-target-repair-queries.util.ts",
+      "line": 16,
+      "column": 0,
+      "symbol": "buildInitialCompanyTargetRepairQueries",
+      "target": "timelineActivity",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "edcd22f80cf28a5fd2da5fba28f6eded8362f84c772563ee2fad65e387dd2c9e",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-43/utils/build-initial-company-target-repair-queries.util.ts",
+      "line": 44,
+      "column": 0,
+      "symbol": "buildInitialCompanyTargetRepairQueries",
+      "target": "initial_assignments",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a81d14312362ffa0b85bc27234b34871945998e1a89a127591bb686a316e04d5",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-43/utils/preserve-legacy-record-access.util.ts",
+      "line": 28,
+      "column": 14,
+      "symbol": "preserveLegacyRecordAccess",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8dec9d3a8bc03d593afa925834ff6bf4b2e9be8db02dd64053325e1bb5f3d2b8",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/backfill-agent-chat-thread-inbox-state.util.ts",
+      "line": 95,
+      "column": 7,
+      "symbol": "backfillAgentChatThreadParticipants",
+      "target": "workspaceMember",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "81418e529d5bff4c30eb572a0521d1a357114ef7aab43e364d624f3699ca094f",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/backfill-agent-chat-thread-inbox-state.util.ts",
+      "line": 95,
+      "column": 7,
+      "symbol": "backfillAgentChatThreadParticipants",
+      "target": "upgradeMigration",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "2e58c1f05ec34c772252888c6a82c5c1f0b9f08d310501ae71b48fe9bb677a91",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/ensure-usage-limit-meter-compatibility.util.ts",
+      "line": 27,
+      "column": 14,
+      "symbol": "ensureUsageLimitMeterCompatibility",
+      "target": "unit",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ea73c63d98046d0c30d67139513557455c62b2502f080cf3086f0da68dec00ef",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/ensure-usage-limit-meter-compatibility.util.ts",
+      "line": 27,
+      "column": 14,
+      "symbol": "ensureUsageLimitMeterCompatibility",
+      "target": "meter",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "8fe21dec392c5b32cd3610bd7633a0fe38e2bdaa17818d79d246d0fad6340623",
+      "file": "packages/twenty-server/src/database/commands/upgrade-version-command/2-46/utils/ensure-usage-limit-meter-compatibility.util.ts",
+      "line": 27,
+      "column": 14,
+      "symbol": "ensureUsageLimitMeterCompatibility",
+      "target": "operationType",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "f1de1f3de924c9b6d53a053424a5a75247a48c7b84b48e29100d6710c4716eae",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/utils/resolve-core-workflow-ids-by-workspace-workflow-id.util.ts",
+      "line": 33,
+      "column": 0,
+      "symbol": "resolveCoreWorkflowIdsByWorkspaceWorkflowId",
+      "target": "workflow",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "a29646656ca2e3250d9820ade8d99b7a4071678057ef4c1d287a483a081b809b",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/backfill-workspace-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillWorkspaceChatThreadOwnerGrants",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "3a8834b271a3c78a555ff79c49c7c08c7462a70a71740f7394c759894e31ada2",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/backfill-workspace-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillWorkspaceChatThreadOwnerGrants",
+      "target": "userWorkspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "bcb779fc38d1ebb688973f7306714ec05145755e79ec9a291670a9459b37a132",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/utils/backfill-workspace-chat-thread-owner-grants.util.ts",
+      "line": 6,
+      "column": 14,
+      "symbol": "backfillWorkspaceChatThreadOwnerGrants",
+      "target": "workspaceMember",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "ba665d7ded85ce5bee4c22d225bb7ae062c8c5c16fb39818ab90d60e8a67d756",
+      "file": "packages/twenty-server/src/engine/workspace-manager/standard-objects-prefill-data/utils/prefill-workflows.util.ts",
+      "line": 59,
+      "column": 14,
+      "symbol": "prefillWorkflows",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

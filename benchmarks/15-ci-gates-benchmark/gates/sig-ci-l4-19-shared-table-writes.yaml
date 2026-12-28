@@ -1,0 +1,24 @@
+id: SIG-CI-L4-19
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Core-Module Shared Table Writes Outside Owner"
+severity: Error
+description: "Functions in core-modules must not write to a database table whose TypeORM entity belongs to a different core module."
+remediation: "Route writes through the owning core module's service API."
+target: "{t.name}"
+message: "Function '{fn.name}' writes to table '{t.name}' owned by '{e.name}' in '{e.path}'"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-19.json
+query: |
+  MATCH (fn:Function)-[r:WRITES_TO]->(t:Table)-[:IMPLEMENTED_BY]->(e:Type)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/engine/core-modules/'
+    AND e.path STARTS WITH 'packages/twenty-server/src/engine/core-modules/'
+    AND split(fn.path, '/')[5] <> split(e.path, '/')[5]
+    AND NOT coalesce(fn.is_test, false)
+  RETURN DISTINCT fn, t, e

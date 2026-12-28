@@ -1,0 +1,26 @@
+{
+  "gateId": "SIG-CI-L4-18",
+  "allowedViolations": 2,
+  "entries": [
+    {
+      "fingerprint": "769089c8392b1952a2d392aa29010bfb0b8cad7edbf38c6ce2d0da6000afb993",
+      "file": "packages/twenty-server/src/engine/api/rest/core/controllers/rest-api-core.controller.ts",
+      "line": 115,
+      "column": 0,
+      "symbol": "handleApiGet",
+      "target": "ArbitraryInternetResource",
+      "acknowledgedAt": "2026-12-28T00:51:12+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:51:12"
+    },
+    {
+      "fingerprint": "7b072b3cdd15a213b1920b7902933f3b09d66c10c8efecc69b3a85cde83758c0",
+      "file": "packages/twenty-server/src/engine/api/rest/core/controllers/rest-api-core.controller.ts",
+      "line": 128,
+      "column": 0,
+      "symbol": "handleApiDelete",
+      "target": "ArbitraryInternetResource",
+      "acknowledgedAt": "2026-12-28T00:51:12+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:51:12"
+    }
+  ]
+}

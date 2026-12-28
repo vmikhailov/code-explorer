@@ -1,0 +1,236 @@
+name: "Benchmark 15: Single CI Run (Index + 20 Gates on twenty)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      engines:
+        description: "Comma-separated engines to run (or 'all')"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: "CI Run (${{ matrix.engine }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 36
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - ce_full
+          - ce_lite
+          - ripwire
+          - cbm
+          - spannercg
+          - crg
+          - repowise
+          - graphify
+          - gortex
+
+    steps:
+      - name: Check engine filter
+        id: filter
+        shell: bash
+        run: |
+          ENG="${{ matrix.engine }}"
+          REQ="${{ github.event.inputs.engines || 'all' }}"
+          if [ "$REQ" = "all" ] || echo ",$REQ," | grep -q ",$ENG,"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout code-explorer benchmark harness
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            benchmarks/15-ci-gates-benchmark
+
+      - name: Checkout twentyhq/twenty @ 12e8fae4 (pinned)
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: twentyhq/twenty
+          ref: 12e8fae471865e9dab60c0b0fd59f318505c804e
+          fetch-depth: 1
+          path: twenty-repo
+
+      - name: Install GNU time & Python 3.12
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure /usr/bin/time is available
+        if: steps.filter.outputs.run == 'true'
+        shell: bash
+        run: |
+          if [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq time
+          fi
+          lscpu | grep -E 'Model name|CPU\(s\):' || true
+          free -h || true
+
+      - name: Setup Node.js 22 (for SpannerCG)
+        if: steps.filter.outputs.run == 'true' && matrix.engine == 'spannercg'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install engine (${{ matrix.engine }})
+        if: steps.filter.outputs.run == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+
+          case "${{ matrix.engine }}" in
+            ce_full|ce_lite)
+              curl -fsSL https://code-explorer.app/install.sh | sh
+              ce --version
+              echo "CE_BIN=$(which ce)" >> "$GITHUB_ENV"
+              ;;
+
+            ripwire)
+              mkdir -p /tmp/dl_ripwire
+              gh release download v0.7.3 --repo redhat-et/ripwire --pattern 'ripwire-0.7.3-linux-x64.tar.gz' -D /tmp/dl_ripwire
+              tar -xzf /tmp/dl_ripwire/ripwire-0.7.3-linux-x64.tar.gz -C /tmp/dl_ripwire
+              BIN=$(find /tmp/dl_ripwire -type f -name 'ripwire' | head -n 1)
+              chmod +x "$BIN"
+              cp "$BIN" "$HOME/.local/bin/ripwire"
+              ripwire --version || true
+              echo "RIPWIRE_BIN=$HOME/.local/bin/ripwire" >> "$GITHUB_ENV"
+              ;;
+
+            cbm)
+              mkdir -p /tmp/dl_cbm
+              gh release download v0.13.0 --repo DeusData/codebase-memory-mcp --pattern 'codebase-memory-mcp-linux-amd64.tar.gz' -D /tmp/dl_cbm
+              tar -xzf /tmp/dl_cbm/codebase-memory-mcp-linux-amd64.tar.gz -C /tmp/dl_cbm
+              BIN=$(find /tmp/dl_cbm -type f -name 'codebase-memory-mcp' | head -n 1)
+              chmod +x "$BIN"
+              cp "$BIN" "$HOME/.local/bin/codebase-memory-mcp"
+              codebase-memory-mcp --version || true
+              echo "CBM_BIN=$HOME/.local/bin/codebase-memory-mcp" >> "$GITHUB_ENV"
+              ;;
+
+            spannercg)
+              npm install -g @google-cloud/spannercg
+              SCG_JS=$(find "$(npm root -g)/@google-cloud/spannercg" -name 'codegraph.js' | head -n 1)
+              echo "Found SpannerCG JS: $SCG_JS"
+              echo "SPANNERCG_JS=$SCG_JS" >> "$GITHUB_ENV"
+              ;;
+
+            crg)
+              pip install --quiet code-review-graph
+              code-review-graph --help >/dev/null || true
+              echo "CRG_BIN=$(which code-review-graph)" >> "$GITHUB_ENV"
+              ;;
+
+            repowise)
+              pip install --quiet repowise
+              repowise --version || true
+              echo "REPOWISE_BIN=$(which repowise)" >> "$GITHUB_ENV"
+              ;;
+
+            graphify)
+              pip install --quiet graphifyy
+              python3 -m graphify --help >/dev/null || true
+              echo "GRAPHIFY_PY=$(which python3)" >> "$GITHUB_ENV"
+              ;;
+
+            gortex)
+              mkdir -p /tmp/dl_gortex
+              gh release download v0.64.15 --repo zzet/gortex --pattern 'gortex_linux_amd64.tar.gz' -D /tmp/dl_gortex
+              tar -xzf /tmp/dl_gortex/gortex_linux_amd64.tar.gz -C /tmp/dl_gortex
+              BIN=$(find /tmp/dl_gortex -type f -name 'gortex' | head -n 1)
+              chmod +x "$BIN"
+              cp "$BIN" "$HOME/.local/bin/gortex"
+              gortex --version || true
+              echo "GORTEX_BIN=$HOME/.local/bin/gortex" >> "$GITHUB_ENV"
+              ;;
+          esac
+
+      - name: Run Single CI Benchmark (Cold Index + 20 Gates)
+        if: steps.filter.outputs.run == 'true'
+        shell: bash
+        run: |
+          mkdir -p results
+          python3 benchmarks/15-ci-gates-benchmark/run_ci_gates_bench.py \
+            --engine "${{ matrix.engine }}" \
+            --repo twenty-repo \
+            --out "results/ci_${{ matrix.engine }}.json"
+
+      - name: Upload engine result artifact
+        if: steps.filter.outputs.run == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-result-${{ matrix.engine }}
+          path: results/ci_${{ matrix.engine }}.json
+          if-no-files-found: ignore
+
+  aggregate:
+    name: "Aggregate CI Benchmark Results"
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all engine results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-result-*
+          path: all-results
+          merge-multiple: true
+
+      - name: Summarize into GitHub Step Summary
+        shell: bash
+        run: |
+          python3 - << 'PY'
+          import json, os, pathlib
+
+          order = ["ce_lite", "ce_full", "ripwire", "cbm", "spannercg", "graphify", "crg", "repowise", "gortex"]
+          rows = []
+          for eng in order:
+              p = pathlib.Path("all-results") / f"ci_{eng}.json"
+              if p.exists():
+                  rows.append(json.loads(p.read_text(encoding="utf-8")))
+
+          summary_out = pathlib.Path("ci-gates-summary.json")
+          summary_out.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+
+          lines = [
+              "## Single CI Run Benchmark on `twentyhq/twenty` (`12e8fae4`, `ubuntu-latest`)",
+              "",
+              "| Engine | Status | Cold Index | 20 Gates | Total CI | Peak RAM | Disk | Expressible (L1-L3 / L4) | PR Caught | Ratchet / SARIF | DIY Glue |",
+              "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+          ]
+          for r in rows:
+              cold = f"{r['cold_index_s']:.2f}s" if r.get("cold_index_s") is not None else "-"
+              gates = f"{r['gates_s']:.2f}s" if r.get("gates_s") is not None else "-"
+              tot = f"{r['total_ci_s']:.2f}s" if r.get("total_ci_s") is not None else "-"
+              ram = f"{r['peak_ram_mb']:.0f} MB" if r.get("peak_ram_mb") is not None else "-"
+              disk = f"{r['disk_mb']:.1f} MB" if r.get("disk_mb") is not None else "-"
+              expr = f"{r.get('l1l3_expressible', 0)}/10 · {r.get('l4_expressible', 0)}/10"
+              caught = "Yes" if r.get("pr_patch_caught") else "No"
+              nat = "Yes / Yes" if r.get("native_ratchet") else "No / No"
+              glue = f"{r.get('diy_glue_loc', 0)} LOC"
+              lines.append(f"| `{r['engine']}` | {r['status']} | {cold} | {gates} | {tot} | {ram} | {disk} | {expr} | {caught} | {nat} | {glue} |")
+
+          md = "\n".join(lines) + "\n"
+          print(md)
+          with open(pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"]), "a", encoding="utf-8") as f:
+              f.write(md)
+          PY
+
+      - name: Upload aggregated summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-gates-summary
+          path: ci-gates-summary.json

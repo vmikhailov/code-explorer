@@ -1,0 +1,23 @@
+id: SIG-CI-L4-15
+category: Architectural
+platform: agnostic
+scope: Class
+dimension: Boundaries
+name: "Resolvers Must Not Publish Directly to Message Queues"
+severity: Error
+description: "GraphQL resolvers should delegate background job publishing to domain services."
+remediation: "Move queue publishing into a domain service method invoked by the resolver."
+target: "{q.name}"
+message: "Resolver function '{fn.name}' publishes directly to queue topic '{q.name}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-15.json
+query: |
+  MATCH (fn:Function)-[r:PUBLISHES_TO]->(q:Topic)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/'
+    AND fn.path ENDS WITH '.resolver.ts'
+    AND NOT coalesce(fn.is_test, false)
+  RETURN fn, r, q

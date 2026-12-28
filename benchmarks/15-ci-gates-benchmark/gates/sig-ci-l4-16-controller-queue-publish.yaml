@@ -1,0 +1,23 @@
+id: SIG-CI-L4-16
+category: Architectural
+platform: agnostic
+scope: Class
+dimension: Boundaries
+name: "Controllers Must Not Publish Directly to Message Queues"
+severity: Error
+description: "HTTP controllers should delegate background job publishing to domain services."
+remediation: "Move queue publishing into a domain service method invoked by the controller."
+target: "{q.name}"
+message: "Controller function '{fn.name}' publishes directly to queue topic '{q.name}' at {location}"
+thresholds:
+  warning: 1
+  error: 1
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-CI-L4-16.json
+query: |
+  MATCH (fn:Function)-[r:PUBLISHES_TO]->(q:Topic)
+  WHERE fn.path STARTS WITH 'packages/twenty-server/src/'
+    AND fn.path ENDS WITH '.controller.ts'
+    AND NOT coalesce(fn.is_test, false)
+  RETURN fn, r, q

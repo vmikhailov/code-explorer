@@ -1,0 +1,26 @@
+{
+  "gateId": "SIG-CI-L4-20",
+  "allowedViolations": 2,
+  "entries": [
+    {
+      "fingerprint": "9d28c6ed722c1f1e3dabdf0f192b931e701fe3061ec84099ce8e58a8cb040577",
+      "file": "packages/twenty-server/src/engine/metadata-modules/ai/ai-chat/services/agent-chat-waiting-run.service.ts",
+      "line": 92,
+      "column": 3,
+      "symbol": "shouldRunLegacyParkedCopy",
+      "target": "pendingWakeUp",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "d937f3d13d45030c351725e42c4f7da79ba694c7c57e0dd872916344fc093a27",
+      "file": "packages/twenty-server/src/engine/metadata-modules/workspace-metadata-version/services/workspace-metadata-version.service.ts",
+      "line": 26,
+      "column": 3,
+      "symbol": "incrementMetadataVersion",
+      "target": "workspace",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}

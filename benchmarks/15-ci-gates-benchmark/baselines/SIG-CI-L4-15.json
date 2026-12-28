@@ -1,0 +1,46 @@
+{
+  "gateId": "SIG-CI-L4-15",
+  "allowedViolations": 4,
+  "entries": [
+    {
+      "fingerprint": "6af954232fe57cdfcd84431fa9972d2cc9ff5bb4381b89f482ffd4da029f9822",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/admin-panel.resolver.ts",
+      "line": 172,
+      "column": 0,
+      "symbol": "constructor",
+      "target": "cron-queue",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "510e453176d2415918dd9424164b2fd89cfb0d3805c5e27bc8e1ca63564a1a0b",
+      "file": "packages/twenty-server/src/engine/core-modules/admin-panel/admin-panel.resolver.ts",
+      "line": 582,
+      "column": 0,
+      "symbol": "syncMarketplaceCatalog",
+      "target": "MarketplaceCatalogSyncCronJob",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "829b2aeefdaa07bb1f3093778eb0b20bdaf8ebd8fa2ba9dd64342088a828d556",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-marketplace/marketplace.resolver.ts",
+      "line": 43,
+      "column": 0,
+      "symbol": "constructor",
+      "target": "cron-queue",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    },
+    {
+      "fingerprint": "6ec23c69be51e795c45cc345d1a18b78abb714ef380fa477e091f09d24dc2bff",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-marketplace/marketplace.resolver.ts",
+      "line": 90,
+      "column": 0,
+      "symbol": "syncMarketplaceCatalog",
+      "target": "MarketplaceCatalogSyncCronJob",
+      "acknowledgedAt": "2026-12-28T00:48:41+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 00:48:41"
+    }
+  ]
+}
