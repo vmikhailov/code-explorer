@@ -1,0 +1,74 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/custom-domain-manager.module.ts b/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/custom-domain-manager.module.ts
+index ae1310f1..d5aae9c4 100644
+--- a/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/custom-domain-manager.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/custom-domain-manager.module.ts
+@@ -1,6 +1,7 @@
+ import { Module } from '@nestjs/common';
+ import { TypeOrmModule } from '@nestjs/typeorm';
+ 
++import { CoreEntityCacheModule } from 'src/engine/core-entity-cache/core-entity-cache.module';
+ import { EventLogEmitterModule } from 'src/engine/core-modules/event-logs/emit/event-log-emitter.module';
+ import { BillingModule } from 'src/engine/core-modules/billing/billing.module';
+ import { DnsManagerModule } from 'src/engine/core-modules/dns-manager/dns-manager.module';
+@@ -11,6 +12,7 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
+ @Module({
+   imports: [
+     TypeOrmModule.forFeature([WorkspaceEntity, PublicDomainEntity]),
++    CoreEntityCacheModule,
+     DnsManagerModule,
+     BillingModule,
+     EventLogEmitterModule,
+diff --git a/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts b/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts
+index bfa319df..5eb323f0 100644
+--- a/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts
+@@ -5,6 +5,7 @@ import { msg } from '@lingui/core/macro';
+ import { assertIsDefinedOrThrow, isDefined } from 'twenty-shared/utils';
+ import { Repository } from 'typeorm';
+ 
++import { CoreEntityCacheService } from 'src/engine/core-entity-cache/services/core-entity-cache.service';
+ import { EventLogEmitterService } from 'src/engine/core-modules/event-logs/emit/event-log-emitter.service';
+ import { CUSTOM_DOMAIN_ACTIVATED_EVENT } from 'src/engine/core-modules/event-logs/emit/events/workspace-event/custom-domain/custom-domain-activated';
+ import { CUSTOM_DOMAIN_DEACTIVATED_EVENT } from 'src/engine/core-modules/event-logs/emit/events/workspace-event/custom-domain/custom-domain-deactivated';
+@@ -31,6 +32,7 @@ export class CustomDomainManagerService {
+     private readonly billingService: BillingService,
+     private readonly dnsManagerService: DnsManagerService,
+     private readonly eventLogEmitterService: EventLogEmitterService,
++    private readonly coreEntityCacheService: CoreEntityCacheService,
+   ) {}
+ 
+   async isCustomDomainEnabled(workspaceId: string) {
+@@ -108,18 +110,21 @@ export class CustomDomainManagerService {
+       await this.dnsManagerService.isHostnameWorking(workspace.customDomain);
+ 
+     if (workspace.isCustomDomainEnabled !== isCustomDomainWorking) {
+-      workspace.isCustomDomainEnabled = isCustomDomainWorking;
+-
+       await this.workspaceRepository.update(workspace.id, {
+         isCustomDomainEnabled: isCustomDomainWorking,
+       });
+ 
++      await this.coreEntityCacheService.invalidate(
++        'workspaceEntity',
++        workspace.id,
++      );
++
+       const eventLogContext = this.eventLogEmitterService.createContext({
+         workspaceId: workspace.id,
+       });
+ 
+       void eventLogContext.insertWorkspaceEvent(
+-        workspace.isCustomDomainEnabled
++        isCustomDomainWorking
+           ? CUSTOM_DOMAIN_ACTIVATED_EVENT
+           : CUSTOM_DOMAIN_DEACTIVATED_EVENT,
+         {},
+@@ -128,7 +133,7 @@ export class CustomDomainManagerService {
+ 
+     return {
+       ...customDomainWithRecords,
+-      isCustomDomainEnabled: workspace.isCustomDomainEnabled,
++      isCustomDomainEnabled: isCustomDomainWorking,
+     };
+   }
+ }

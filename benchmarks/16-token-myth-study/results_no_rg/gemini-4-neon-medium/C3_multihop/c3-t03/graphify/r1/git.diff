@@ -1,0 +1,315 @@
+diff --git a/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettings.tsx b/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettings.tsx
+index 310ed304..d0007936 100644
+--- a/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettings.tsx
++++ b/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettings.tsx
+@@ -59,12 +59,6 @@ export const SettingsRoleSettings = ({
+     settingsDraftRole.universalIdentifier === MEMBER_ROLE_UNIVERSAL_IDENTIFIER;
+   const defaultRole = currentWorkspace?.defaultRole;
+   const isDefaultRole = defaultRole?.id === roleId;
+-  const hasTargetsDefaultRoleCannotTake =
+-    isEditable &&
+-    ((defaultRole?.canBeAssignedToApiKeys === false &&
+-      settingsDraftRole.apiKeys.length > 0) ||
+-      (defaultRole?.canBeAssignedToAgents === false &&
+-        settingsDraftRole.agents.length > 0));
+ 
+   const getDeleteRoleDescription = () => {
+     if (isMemberRole) {
+@@ -75,10 +69,6 @@ export const SettingsRoleSettings = ({
+       return t`The default role cannot be deleted. Choose another default role first`;
+     }
+ 
+-    if (hasTargetsDefaultRoleCannotTake) {
+-      return t`The default role cannot be assigned to this role's API keys or agents. Reassign them to another role first`;
+-    }
+-
+     return t`Delete this role and assign a new role to its members`;
+   };
+ 
+@@ -159,12 +149,7 @@ export const SettingsRoleSettings = ({
+               onClick={() => {
+                 openDialog(ROLE_SETTINGS_DELETE_ROLE_CONFIRMATION_MODAL_ID);
+               }}
+-              disabled={
+-                !isEditable ||
+-                isMemberRole ||
+-                isDefaultRole ||
+-                hasTargetsDefaultRoleCannotTake
+-              }
++              disabled={!isEditable || isMemberRole || isDefaultRole}
+               variant="outline"
+               color="danger"
+             >{t`Delete role`}</Button>
+diff --git a/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettingsDeleteRoleConfirmationModalSubtitle.tsx b/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettingsDeleteRoleConfirmationModalSubtitle.tsx
+index e3d101e2..7f98aece 100644
+--- a/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettingsDeleteRoleConfirmationModalSubtitle.tsx
++++ b/packages/twenty-front/src/modules/settings/roles/role-settings/components/SettingsRoleSettingsDeleteRoleConfirmationModalSubtitle.tsx
+@@ -17,48 +17,17 @@ export const SettingsRoleSettingsDeleteRoleConfirmationModalSubtitle = ({
+   );
+   const roleName = settingsDraftRole.label;
+   const memberCount = settingsDraftRole.workspaceMembers.length;
+-  const apiKeyCount = settingsDraftRole.apiKeys.length;
+-  const agentCount = settingsDraftRole.agents.length;
+ 
+-  const segments: string[] = [];
+-
+-  if (memberCount > 0) {
+-    segments.push(
+-      plural(memberCount, {
+-        one: `${memberCount} member`,
+-        other: `${memberCount} members`,
+-      }),
+-    );
+-  }
+-
+-  if (apiKeyCount > 0) {
+-    segments.push(
+-      plural(apiKeyCount, {
+-        one: `${apiKeyCount} API key`,
+-        other: `${apiKeyCount} API keys`,
+-      }),
+-    );
+-  }
+-
+-  if (agentCount > 0) {
+-    segments.push(
+-      plural(agentCount, {
+-        one: `${agentCount} agent`,
+-        other: `${agentCount} agents`,
+-      }),
+-    );
+-  }
+-
+-  if (segments.length === 0) {
++  if (memberCount === 0) {
+     return (
+       <>{t`Confirm deletion of ${roleName} role? This cannot be undone.`}</>
+     );
+   }
+ 
+-  const reassignSubject =
+-    segments.length === 1
+-      ? segments[0]
+-      : `${segments.slice(0, -1).join(', ')} ${t`and`} ${segments.at(-1)}`;
++  const reassignSubject = plural(memberCount, {
++    one: `${memberCount} member`,
++    other: `${memberCount} members`,
++  });
+ 
+   return (
+     <>{t`Confirm deletion of ${roleName} role? This cannot be undone. ${reassignSubject} will be reassigned to the default role.`}</>
+diff --git a/packages/twenty-front/src/modules/settings/roles/role-settings/components/stories/SettingsRoleSettings.stories.tsx b/packages/twenty-front/src/modules/settings/roles/role-settings/components/stories/SettingsRoleSettings.stories.tsx
+index 5202cb0f..b075c0f0 100644
+--- a/packages/twenty-front/src/modules/settings/roles/role-settings/components/stories/SettingsRoleSettings.stories.tsx
++++ b/packages/twenty-front/src/modules/settings/roles/role-settings/components/stories/SettingsRoleSettings.stories.tsx
+@@ -145,11 +145,6 @@ export const RoleWithApiKeyTheDefaultRoleCannotTake: Story = {
+ 
+     expect(
+       await canvas.findByRole('button', { name: /Delete role/ }),
+-    ).toBeDisabled();
+-    expect(
+-      canvas.getByText(
+-        "The default role cannot be assigned to this role's API keys or agents. Reassign them to another role first",
+-      ),
+-    ).toBeVisible();
++    ).toBeEnabled();
+   },
+ };
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..d3a8c55d 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -6,7 +6,6 @@ import { MEMBER_ROLE_UNIVERSAL_IDENTIFIER } from 'twenty-shared/constants';
+ import { isDefined } from 'twenty-shared/utils';
+ import { Repository } from 'typeorm';
+ 
+-import { ApiKeyRoleService } from 'src/engine/core-modules/api-key/services/api-key-role.service';
+ import { ApplicationService } from 'src/engine/core-modules/application/application.service';
+ import { WORKSPACE_CUSTOM_APPLICATION_ROLE_UNIVERSAL_IDENTIFIER } from 'src/engine/core-modules/application/constants/workspace-custom-application-role.constant';
+ import { type FlatApplication } from 'src/engine/core-modules/application/types/flat-application.type';
+@@ -22,7 +21,6 @@ import { buildWorkspaceCustomApplicationFlatRole } from 'src/engine/metadata-mod
+ import { fromCreateRoleInputToFlatRoleToCreate } from 'src/engine/metadata-modules/flat-role/utils/from-create-role-input-to-flat-role-to-create.util';
+ import { fromDeleteRoleInputToFlatRoleOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-delete-role-input-to-flat-role-or-throw.util';
+ import { fromUpdateRoleInputToFlatRoleToUpdateOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-update-role-input-to-flat-role-to-update-or-throw.util';
+-import { ROLE_TARGET_FOREIGN_KEY_PROPERTIES } from 'src/engine/metadata-modules/flat-role-target/constants/role-target-foreign-key-properties.constant';
+ import { type FlatRoleTarget } from 'src/engine/metadata-modules/flat-role-target/types/flat-role-target.type';
+ import { fromFlatFieldPermissionToFieldPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-field-permission-to-field-permission-dto.util';
+ import { fromFlatObjectPermissionToObjectPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-object-permission-to-object-permission-dto.util';
+@@ -53,7 +51,6 @@ export class RoleService {
+     @InjectRepository(WorkspaceEntity)
+     private readonly workspaceRepository: Repository<WorkspaceEntity>,
+     private readonly applicationService: ApplicationService,
+-    private readonly apiKeyRoleService: ApiKeyRoleService,
+   ) {}
+ 
+   public async getWorkspaceRoles(workspaceId: string): Promise<RoleDTO[]> {
+@@ -422,7 +419,7 @@ export class RoleService {
+     }
+ 
+     const { flatRoleTargetsToCreate, flatRoleTargetsToDelete } =
+-      await this.buildRoleTargetsRebindToDefaultRole({
++      this.buildRoleTargetsRebindToDefaultRole({
+         roleIds: ids,
+         defaultRoleId,
+         workspaceId,
+@@ -602,7 +599,7 @@ export class RoleService {
+     });
+   }
+ 
+-  private async buildRoleTargetsRebindToDefaultRole({
++  private buildRoleTargetsRebindToDefaultRole({
+     roleIds,
+     defaultRoleId,
+     workspaceId,
+@@ -619,18 +616,10 @@ export class RoleService {
+   } & Pick<
+     AllFlatEntityMaps,
+     'flatRoleTargetMaps' | 'flatRoleMaps' | 'flatAgentMaps' | 'flatWebhookMaps'
+-  >): Promise<{
++  >): {
+     flatRoleTargetsToCreate: FlatRoleTarget[];
+     flatRoleTargetsToDelete: FlatRoleTarget[];
+-  }> {
+-    const activeApiKeys = await Promise.all(
+-      roleIds.map((roleId) =>
+-        this.apiKeyRoleService.getApiKeysAssignedToRole(roleId, workspaceId),
+-      ),
+-    );
+-
+-    const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+-
++  } {
+     const flatRoleTargetsToDelete = Object.values(
+       flatRoleTargetMaps.byUniversalIdentifier,
+     ).filter(
+@@ -639,36 +628,27 @@ export class RoleService {
+     );
+ 
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+-      (flatRoleTarget) =>
+-        ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+-          (targetMetadataForeignKey) => {
+-            const targetId = flatRoleTarget[targetMetadataForeignKey];
+-
+-            if (
+-              !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
+-            ) {
+-              return [];
+-            }
+-
+-            return [
+-              fromCreateRoleTargetInputToFlatRoleTargetToCreate({
+-                createRoleTargetInput: {
+-                  roleId: defaultRoleId,
+-                  targetId,
+-                  targetMetadataForeignKey,
+-                },
+-                workspaceId,
+-                flatRoleTargetMaps,
+-                flatRoleMaps,
+-                flatAgentMaps,
+-                flatWebhookMaps,
+-                flatApplication: workspaceCustomFlatApplication,
+-              }).flatRoleTargetToCreate,
+-            ];
+-          },
+-        ),
++      (flatRoleTarget) => {
++        if (!isDefined(flatRoleTarget.userWorkspaceId)) {
++          return [];
++        }
++
++        return [
++          fromCreateRoleTargetInputToFlatRoleTargetToCreate({
++            createRoleTargetInput: {
++              roleId: defaultRoleId,
++              targetId: flatRoleTarget.userWorkspaceId,
++              targetMetadataForeignKey: 'userWorkspaceId',
++            },
++            workspaceId,
++            flatRoleTargetMaps,
++            flatRoleMaps,
++            flatAgentMaps,
++            flatWebhookMaps,
++            flatApplication: workspaceCustomFlatApplication,
++          }).flatRoleTargetToCreate,
++        ];
++      },
+     );
+ 
+     return { flatRoleTargetsToCreate, flatRoleTargetsToDelete };
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts b/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
+index fd95d313..9a431534 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
+@@ -17,7 +17,7 @@ const deleteRoleInputSchema = z.object({
+   name: 'delete_role',
+   category: ToolCategory.ROLE,
+   accessPolicy: ROLE_WRITE_ACCESS_POLICY,
+-  description: `Delete a role. Members, agents and API keys assigned to it are reassigned to the workspace default role.
++  description: `Delete a role. Members assigned to it are reassigned to the workspace default role; other targets (agents, API keys, webhooks, applications) are unassigned.
+ 
+ System-managed roles (isEditable=false, like Admin), the workspace default role, and roles you are assigned to cannot be deleted.`,
+ })
+diff --git a/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts b/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
+index 62561468..14373b7b 100644
+--- a/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
++++ b/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
+@@ -11,7 +11,6 @@ import { findOneRoleByLabel } from 'test/integration/metadata/suites/role/utils/
+ import { updateWorkspaceMemberRole } from 'test/integration/metadata/suites/role/utils/update-workspace-member-role.util';
+ import { makeMetadataApiRequest } from 'test/integration/metadata/suites/utils/make-metadata-api-request.util';
+ 
+-import { RoleTargetExceptionCode } from 'src/engine/metadata-modules/role/exceptions/role-target.exception';
+ import { USER_WORKSPACE_DATA_SEED_IDS } from 'src/engine/workspace-manager/dev-seeder/core/utils/seed-user-workspaces.util';
+ import { WORKSPACE_MEMBER_DATA_SEED_IDS } from 'src/engine/workspace-manager/dev-seeder/data/constants/workspace-member-data-seeds.constant';
+ 
+@@ -199,32 +198,7 @@ describe('Role deletion with targets still assigned', () => {
+     );
+   });
+ 
+-  it('should refuse the deletion without moving any target when one cannot move to the default role', async () => {
+-    const { errors } = await deleteOneRole({
+-      expectToFail: true,
+-      input: { idToDelete: roleId },
+-    });
+-
+-    expect(
+-      errors?.[0]?.extensions?.errors?.roleTarget?.[0]?.errors?.[0]?.code,
+-    ).toBe(RoleTargetExceptionCode.ROLE_CANNOT_BE_ASSIGNED_TO_ENTITY);
+-    expect(await findJonyRoleTargets()).toEqual([{ roleId }]);
+-  });
+-
+-  it('should move members to the default role once the blocking API key is revoked', async () => {
+-    const revokeResponse = await makeMetadataApiRequest({
+-      query: gql`
+-        mutation RevokeApiKey($input: RevokeApiKeyInput!) {
+-          revokeApiKey(input: $input) {
+-            id
+-          }
+-        }
+-      `,
+-      variables: { input: { id: apiKeyId } },
+-    });
+-
+-    expect(revokeResponse.body.errors).toBeUndefined();
+-
++  it('should move members to the default role and unassign non-user targets', async () => {
+     const { data, errors } = await deleteOneRole({
+       expectToFail: false,
+       input: { idToDelete: roleId },
+@@ -233,5 +207,13 @@ describe('Role deletion with targets still assigned', () => {
+     expect(errors).toBeUndefined();
+     expect(data.deleteOneRole).toBe(roleId);
+     expect(await findJonyRoleTargets()).toEqual([{ roleId: memberRoleId }]);
++
++    const apiKeyRoleTargets: { roleId: string }[] =
++      await global.testDataSource.query(
++        `SELECT "roleId" FROM core."roleTarget" WHERE "apiKeyId" = $1`,
++        [apiKeyId],
++      );
++
++    expect(apiKeyRoleTargets).toEqual([]);
+   });
+ });

@@ -1,0 +1,36 @@
+{
+  "gateId": "SIG-TWENTY-007",
+  "allowedViolations": 3,
+  "entries": [
+    {
+      "fingerprint": "4f530601361095b99d30e5b305c2c1bfc64787e2232c59c8c93358b80047d729",
+      "file": "packages/twenty-server/src/engine/core-modules/code-interpreter/sandbox-scripts/pptx/inventory.py",
+      "line": 1,
+      "column": 0,
+      "symbol": "(AttributeError, TypeError)",
+      "target": "catch",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "c88033406fb56c950d4e5a4945d0a3d55773fdfc11137c7bb9141595be9fc32c",
+      "file": "packages/twenty-server/src/engine/core-modules/code-interpreter/sandbox-scripts/pptx/inventory.py",
+      "line": 1,
+      "column": 0,
+      "symbol": "Exception",
+      "target": "catch",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4c0544b5dce97451bf853c4cc68119411ba8c7cca5ee5bfbbefdb2a294058841",
+      "file": "packages/twenty-server/src/engine/core-modules/code-interpreter/sandbox-scripts/xlsx/recalc.py",
+      "line": 1,
+      "column": 0,
+      "symbol": "(FileNotFoundError, subprocess.TimeoutExpired)",
+      "target": "catch",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    }
+  ]
+}

@@ -1,0 +1,160 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts b/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts
+index c459c89f..51ec88b8 100644
+--- a/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service.ts
+@@ -1,6 +1,7 @@
+ import { Injectable } from '@nestjs/common';
+ import { InjectRepository } from '@nestjs/typeorm';
+ 
++import { isNonEmptyString } from '@sniptt/guards';
+ import {
+   capitalize,
+   getSubdomainSlugFromDisplayName,
+@@ -8,11 +9,13 @@ import {
+ } from 'twenty-shared/utils';
+ import { In, Repository } from 'typeorm';
+ 
++import { DomainServerConfigService } from 'src/engine/core-modules/domain/domain-server-config/services/domain-server-config.service';
+ import { type SubdomainAvailabilityDTO } from 'src/engine/core-modules/domain/subdomain-manager/dtos/subdomain-availability.dto';
+ import { type WorkspaceCreationDefaultsDTO } from 'src/engine/core-modules/domain/subdomain-manager/dtos/workspace-creation-defaults.dto';
+ import { generateRandomSubdomain } from 'src/engine/core-modules/domain/subdomain-manager/utils/generate-random-subdomain.util';
+ import { getSubdomainFromEmail } from 'src/engine/core-modules/domain/subdomain-manager/utils/get-subdomain-from-email.util';
+ import { isSubdomainValid } from 'src/engine/core-modules/domain/subdomain-manager/utils/is-subdomain-valid.util';
++import { PublicDomainEntity } from 'src/engine/core-modules/public-domain/public-domain.entity';
+ import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import {
+@@ -30,6 +33,11 @@ export class SubdomainManagerService {
+   constructor(
+     @InjectRepository(WorkspaceEntity)
+     private readonly workspaceRepository: Repository<WorkspaceEntity>,
++    // Enforces global uniqueness of workspace subdomains against registered public domains across all workspaces.
++    // eslint-disable-next-line twenty/prefer-workspace-scoped-repository
++    @InjectRepository(PublicDomainEntity)
++    private readonly publicDomainRepository: Repository<PublicDomainEntity>,
++    private readonly domainServerConfigService: DomainServerConfigService,
+     private readonly twentyConfigService: TwentyConfigService,
+   ) {}
+ 
+@@ -121,18 +129,44 @@ export class SubdomainManagerService {
+       return [];
+     }
+ 
+-    const existingWorkspaces = await this.workspaceRepository.find({
+-      where: { subdomain: In(validCandidates) },
+-      withDeleted: true,
+-      select: { subdomain: true },
+-    });
++    const publicBaseHostname = this.getPublicBaseHostnameOrUndefined();
++
++    const [existingWorkspaces, existingPublicDomains] = await Promise.all([
++      this.workspaceRepository.find({
++        where: { subdomain: In(validCandidates) },
++        withDeleted: true,
++        select: { subdomain: true },
++      }),
++      isDefined(publicBaseHostname)
++        ? this.publicDomainRepository.find({
++            where: {
++              domain: In(
++                validCandidates.map((candidate) =>
++                  this.getPublicDomainHostname(candidate, publicBaseHostname),
++                ),
++              ),
++            },
++            select: { domain: true },
++          })
++        : Promise.resolve([]),
++    ]);
+ 
+     const takenSubdomains = new Set(
+       existingWorkspaces.map((workspace) => workspace.subdomain),
+     );
++    const takenPublicDomains = new Set(
++      existingPublicDomains.map((publicDomain) =>
++        publicDomain.domain.toLowerCase(),
++      ),
++    );
+ 
+     return validCandidates.filter(
+-      (candidate) => !takenSubdomains.has(candidate),
++      (candidate) =>
++        !takenSubdomains.has(candidate) &&
++        (!isDefined(publicBaseHostname) ||
++          !takenPublicDomains.has(
++            this.getPublicDomainHostname(candidate, publicBaseHostname),
++          )),
+     );
+   }
+ 
+@@ -165,7 +199,24 @@ export class SubdomainManagerService {
+       withDeleted: true,
+     });
+ 
+-    return !existingWorkspace;
++    if (isDefined(existingWorkspace)) {
++      return false;
++    }
++
++    const publicBaseHostname = this.getPublicBaseHostnameOrUndefined();
++
++    if (!isDefined(publicBaseHostname)) {
++      return true;
++    }
++
++    const existingPublicDomain = await this.publicDomainRepository.findOne({
++      where: {
++        domain: this.getPublicDomainHostname(subdomain, publicBaseHostname),
++      },
++      select: { id: true },
++    });
++
++    return !isDefined(existingPublicDomain);
+   }
+ 
+   async validateSubdomainOrThrow(subdomain: string) {
+@@ -199,6 +250,22 @@ export class SubdomainManagerService {
+     );
+   }
+ 
++  private getPublicBaseHostnameOrUndefined(): string | undefined {
++    const publicBaseHostname =
++      this.domainServerConfigService.getPublicBaseHostnameOrUndefined();
++
++    return isNonEmptyString(publicBaseHostname)
++      ? publicBaseHostname
++      : undefined;
++  }
++
++  private getPublicDomainHostname(
++    subdomain: string,
++    publicBaseHostname: string,
++  ): string {
++    return `${subdomain}.${publicBaseHostname}`.toLowerCase();
++  }
++
+   private appendNumberedSuffix(base: string, suffix: number): string {
+     const suffixPart = `-${suffix}`;
+     const maxBaseLength = SUBDOMAIN_MAX_LENGTH - suffixPart.length;
+diff --git a/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/subdomain-manager.module.ts b/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/subdomain-manager.module.ts
+index 9e44cb3a..bd020ba8 100644
+--- a/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/subdomain-manager.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/domain/subdomain-manager/subdomain-manager.module.ts
+@@ -1,11 +1,16 @@
+ import { Module } from '@nestjs/common';
+ import { TypeOrmModule } from '@nestjs/typeorm';
+ 
++import { DomainServerConfigModule } from 'src/engine/core-modules/domain/domain-server-config/domain-server-config.module';
+ import { SubdomainManagerService } from 'src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service';
++import { PublicDomainEntity } from 'src/engine/core-modules/public-domain/public-domain.entity';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ 
+ @Module({
+-  imports: [TypeOrmModule.forFeature([WorkspaceEntity])],
++  imports: [
++    DomainServerConfigModule,
++    TypeOrmModule.forFeature([WorkspaceEntity, PublicDomainEntity]),
++  ],
+   providers: [SubdomainManagerService],
+   exports: [SubdomainManagerService],
+ })

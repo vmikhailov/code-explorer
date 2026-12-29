@@ -1,0 +1,148 @@
+diff --git a/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts b/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
+index f43b4ad7..1b23a922 100644
+--- a/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
++++ b/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
+@@ -56,8 +56,9 @@ describe('truncateStringToUtf8ByteBudget', () => {
+       result.value.replace(TRUNCATION_SENTINEL, ''),
+     );
+ 
+-    expect(truncatedPayloadBytes).toBeLessThanOrEqual(cap + 3);
++    expect(truncatedPayloadBytes).toBeLessThanOrEqual(cap);
+     expect(truncatedPayloadBytes).toBeGreaterThan(cap - 3);
++    expect(result.value).not.toContain('\uFFFD');
+   });
+ 
+   it('handles emoji (surrogate pair, 4 UTF-8 bytes) without exceeding the budget', () => {
+@@ -72,13 +73,90 @@ describe('truncateStringToUtf8ByteBudget', () => {
+ 
+     expect(result.originalBytes).toBe(40_000);
+     expect(result.truncated).toBe(true);
+-    expect(truncatedPayloadBytes).toBeLessThanOrEqual(cap + 3);
++    expect(truncatedPayloadBytes).toBeLessThanOrEqual(cap);
++    expect(result.value).not.toContain('\uFFFD');
+   });
+ 
+-  it('returns an empty value when the budget is zero', () => {
+-    const result = truncateStringToUtf8ByteBudget('hello', 0);
++  it('does not split 2-byte UTF-8 characters (Cyrillic) on odd byte budgets', () => {
++    const cyrillic = 'Привет'; // 6 chars * 2 bytes = 12 bytes
++
++    const result = truncateStringToUtf8ByteBudget(cyrillic, 5);
++    const prefix = result.value.slice(
++      0,
++      result.value.length - TRUNCATION_SENTINEL.length,
++    );
+ 
+     expect(result.truncated).toBe(true);
+-    expect(result.value).toBe(TRUNCATION_SENTINEL);
++    expect(result.originalBytes).toBe(12);
++    expect(prefix).toBe('Пр');
++    expect(utf8ByteLengthOf(prefix)).toBe(4);
++    expect(result.value).not.toContain('\uFFFD');
++  });
++
++  it('does not split 3-byte UTF-8 characters (CJK) at non-multiple byte budgets', () => {
++    const cjk = '日本語'; // 3 chars * 3 bytes = 9 bytes
++
++    for (const [budget, expectedPrefix] of [
++      [1, ''],
++      [2, ''],
++      [3, '日'],
++      [4, '日'],
++      [5, '日'],
++      [6, '日本'],
++      [7, '日本'],
++      [8, '日本'],
++    ] as const) {
++      const result = truncateStringToUtf8ByteBudget(cjk, budget);
++
++      expect(result.truncated).toBe(true);
++      expect(result.originalBytes).toBe(9);
++      expect(result.value).toBe(`${expectedPrefix}${TRUNCATION_SENTINEL}`);
++      expect(utf8ByteLengthOf(expectedPrefix)).toBeLessThanOrEqual(budget);
++      expect(result.value).not.toContain('\uFFFD');
++    }
++  });
++
++  it('does not split 4-byte UTF-8 characters (emoji) at mid-character byte budgets', () => {
++    const mixed = 'a😀b'; // 1 + 4 + 1 = 6 bytes
++
++    for (const [budget, expectedPrefix] of [
++      [1, 'a'],
++      [2, 'a'],
++      [3, 'a'],
++      [4, 'a'],
++      [5, 'a😀'],
++    ] as const) {
++      const result = truncateStringToUtf8ByteBudget(mixed, budget);
++
++      expect(result.truncated).toBe(true);
++      expect(result.originalBytes).toBe(6);
++      expect(result.value).toBe(`${expectedPrefix}${TRUNCATION_SENTINEL}`);
++      expect(utf8ByteLengthOf(expectedPrefix)).toBeLessThanOrEqual(budget);
++      expect(result.value).not.toContain('\uFFFD');
++    }
++  });
++
++  it('returns only the sentinel when budget is zero or negative for non-empty input', () => {
++    for (const budget of [0, -1, -100]) {
++      const result = truncateStringToUtf8ByteBudget('hello', budget);
++
++      expect(result).toEqual({
++        value: TRUNCATION_SENTINEL,
++        originalBytes: 5,
++        truncated: true,
++      });
++    }
++  });
++
++  it('returns an empty non-truncated result when input is empty, even for zero or negative budgets', () => {
++    for (const budget of [10, 0, -1, -100]) {
++      const result = truncateStringToUtf8ByteBudget('', budget);
++
++      expect(result).toEqual({
++        value: '',
++        originalBytes: 0,
++        truncated: false,
++      });
++    }
+   });
+ });
+diff --git a/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts b/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
+index fa200a3b..e88ea9ef 100644
+--- a/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
++++ b/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
+@@ -15,13 +15,30 @@ export const truncateStringToUtf8ByteBudget = (
+ ): Utf8TruncationResult => {
+   const originalBytes = utf8ByteLengthOf(value);
+ 
++  if (originalBytes === 0) {
++    return { value: '', originalBytes: 0, truncated: false };
++  }
++
++  if (maxBytes <= 0) {
++    return {
++      value: TRUNCATION_SENTINEL,
++      originalBytes,
++      truncated: true,
++    };
++  }
++
+   if (originalBytes <= maxBytes) {
+     return { value, originalBytes, truncated: false };
+   }
+ 
+-  const truncated = Buffer.from(value, 'utf8')
+-    .subarray(0, maxBytes)
+-    .toString('utf8');
++  const buffer = Buffer.from(value, 'utf8');
++  let end = Math.floor(maxBytes);
++
++  while (end > 0 && (buffer[end] & 0xc0) === 0x80) {
++    end -= 1;
++  }
++
++  const truncated = buffer.subarray(0, end).toString('utf8');
+ 
+   return {
+     value: `${truncated}${TRUNCATION_SENTINEL}`,

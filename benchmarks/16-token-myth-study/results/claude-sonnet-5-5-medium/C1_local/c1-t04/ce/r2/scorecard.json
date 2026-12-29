@@ -1,0 +1,85 @@
+{
+  "timestamp_utc": "2026-12-28T01:08:10.420178+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t04",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "ce",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 34.01,
+  "num_turns": 5,
+  "conversation_id": "0c5b425b-2cfb-4ae8-9ffa-9ce59863273e",
+  "tokens": {
+    "uncached_input_tokens": 27352,
+    "cache_read_tokens": 139581,
+    "total_prompt_tokens": 166933,
+    "cache_hit_ratio": 0.8361,
+    "output_tokens": 2199,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.15692,
+    "cost_usd_naive_uncached": 0.53378,
+    "mcp_schema_tokens_per_turn": 87,
+    "mcp_schema_tax_total": 435,
+    "mcp_schema_tax_pct": 0.0026,
+    "peak_context_tokens": 35537,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 5,
+      "read": 0,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 166933,
+      "read": 0,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 4,
+    "tool_breakdown": {
+      "run_command": 4
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 0,
+    "unique_files_read": 0,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 2520,
+      "mcp": 0,
+      "file_read": 0,
+      "grep": 268
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 50,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_ce"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "timestamp_utc": "2026-12-28T01:20:35.845073+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t01",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 66.18,
+  "num_turns": 12,
+  "conversation_id": "ff78ee87-5023-482b-a467-65fb1dfb0e62",
+  "tokens": {
+    "uncached_input_tokens": 76443,
+    "cache_read_tokens": 533389,
+    "total_prompt_tokens": 609832,
+    "cache_hit_ratio": 0.8746,
+    "output_tokens": 5515,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.47207,
+    "cost_usd_naive_uncached": 1.91222,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 1476,
+    "mcp_schema_tax_pct": 0.0024,
+    "peak_context_tokens": 61586,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 12,
+      "read": 0,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 609832,
+      "read": 0,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 11,
+    "tool_breakdown": {
+      "run_command": 11
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 0,
+    "unique_files_read": 0,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 52076,
+      "mcp": 0,
+      "file_read": 0,
+      "grep": 52076
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 11,
+    "gt_matched": 10,
+    "false_positives": 0,
+    "recall": 0.9091,
+    "precision": 1.0,
+    "f1": 0.9524,
+    "missed": [
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/services/dev-seeder-permissions.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

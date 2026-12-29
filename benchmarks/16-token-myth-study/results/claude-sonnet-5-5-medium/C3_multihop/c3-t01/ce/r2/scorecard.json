@@ -1,0 +1,103 @@
+{
+  "timestamp_utc": "2026-12-28T01:59:08.771586+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t01",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "ce",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 348.89,
+  "num_turns": 18,
+  "conversation_id": "0fbdfbd6-94b4-4ebc-81f7-e2dfa083fbb9",
+  "tokens": {
+    "uncached_input_tokens": 46720,
+    "cache_read_tokens": 749854,
+    "total_prompt_tokens": 796574,
+    "cache_hit_ratio": 0.9413,
+    "output_tokens": 4923,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.43896,
+    "cost_usd_naive_uncached": 2.46357,
+    "mcp_schema_tokens_per_turn": 87,
+    "mcp_schema_tax_total": 1566,
+    "mcp_schema_tax_pct": 0.002,
+    "peak_context_tokens": 50919,
+    "context_at_first_edit_tokens": 43164
+  },
+  "phases": {
+    "turns_to_first_edit": 5,
+    "seconds_to_first_edit": 26.73,
+    "turns": {
+      "discovery": 1,
+      "read": 4,
+      "edit_test": 13
+    },
+    "prompt_tokens": {
+      "discovery": 32129,
+      "read": 152869,
+      "edit_test": 611576
+    }
+  },
+  "tools": {
+    "total_tool_calls": 20,
+    "tool_breakdown": {
+      "read_file": 6,
+      "run_command": 6,
+      "edit_file": 2,
+      "manage_task": 4,
+      "schedule": 2
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 6,
+    "unique_files_read": 5,
+    "wasted_files_read": 4,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 18977,
+      "mcp": 0,
+      "file_read": 126,
+      "grep": 14504
+    }
+  },
+  "diff": {
+    "files_changed": 1,
+    "lines_added": 8,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "hops_fixed": 1,
+    "hops_total": 3,
+    "hop_details": [
+      {
+        "hop": "hop1_invalidate_core_entity_cache_on_delete_user_workspace",
+        "passed": true
+      },
+      {
+        "hop": "hop2_check_deletedAt_in_validateAccessToken",
+        "passed": false
+      },
+      {
+        "hop": "hop3_revoke_sessions_on_member_delete",
+        "passed": false
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_ce"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

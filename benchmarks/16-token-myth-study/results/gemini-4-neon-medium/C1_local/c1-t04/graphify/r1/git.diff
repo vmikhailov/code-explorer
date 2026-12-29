@@ -1,0 +1,206 @@
+diff --git a/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts b/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
+index 415e9dce..6f22cb06 100644
+--- a/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
++++ b/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
+@@ -3,6 +3,7 @@ import { type EachTestingContext } from 'twenty-shared/testing';
+ import {
+   type CompareVersionMajorAndMinorReturnType,
+   compareVersionMajorAndMinor,
++  isVersionWithinMinorRange,
+ } from 'src/utils/version/compare-version-minor-and-major';
+ 
+ type IsSameVersionTestCase = EachTestingContext<{
+@@ -193,3 +194,174 @@ describe('It should compare two versions with', () => {
+     },
+   );
+ });
++
++type IsVersionWithinMinorRangeTestCase = EachTestingContext<{
++  rawVersion: string;
++  minVersion: string;
++  maxVersion: string;
++  expected?: boolean;
++  expectToThrow?: boolean;
++}>;
++
++describe('isVersionWithinMinorRange', () => {
++  const testCases: IsVersionWithinMinorRangeTestCase[] = [
++    {
++      title: 'returns true when version is strictly within range',
++      context: {
++        rawVersion: '1.5.0',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'returns true when version equals minVersion boundary',
++      context: {
++        rawVersion: '1.2.0',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'returns true when version equals maxVersion boundary',
++      context: {
++        rawVersion: '2.0.0',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'returns true when minVersion and maxVersion have the same major and minor',
++      context: {
++        rawVersion: '1.2.5',
++        minVersion: '1.2.9',
++        maxVersion: '1.2.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'ignores patch versions at lower boundary',
++      context: {
++        rawVersion: '1.2.0',
++        minVersion: '1.2.99',
++        maxVersion: '2.0.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'ignores patch versions at upper boundary',
++      context: {
++        rawVersion: '2.0.99',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.0',
++        expected: true,
++      },
++    },
++    {
++      title: 'supports v-prefixed and prerelease versions',
++      context: {
++        rawVersion: 'v1.5.3-alpha.1',
++        minVersion: 'v1.2.0',
++        maxVersion: '2.0.0-beta',
++        expected: true,
++      },
++    },
++    {
++      title: 'returns false when version is below minVersion',
++      context: {
++        rawVersion: '1.1.99',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.0',
++        expected: false,
++      },
++    },
++    {
++      title: 'returns false when version is above maxVersion',
++      context: {
++        rawVersion: '2.1.0',
++        minVersion: '1.2.0',
++        maxVersion: '2.0.99',
++        expected: false,
++      },
++    },
++    {
++      title: 'returns false for inverted range when version is between max and min',
++      context: {
++        rawVersion: '1.5.0',
++        minVersion: '2.0.0',
++        maxVersion: '1.0.0',
++        expected: false,
++      },
++    },
++    {
++      title: 'returns false for inverted range when version equals minVersion',
++      context: {
++        rawVersion: '2.0.0',
++        minVersion: '2.0.0',
++        maxVersion: '1.0.0',
++        expected: false,
++      },
++    },
++    {
++      title: 'returns false for inverted range when version equals maxVersion',
++      context: {
++        rawVersion: '1.0.0',
++        minVersion: '2.0.0',
++        maxVersion: '1.0.0',
++        expected: false,
++      },
++    },
++    {
++      title: 'throws when rawVersion is invalid',
++      context: {
++        rawVersion: 'invalid',
++        minVersion: '1.0.0',
++        maxVersion: '2.0.0',
++        expectToThrow: true,
++      },
++    },
++    {
++      title: 'throws when minVersion is invalid',
++      context: {
++        rawVersion: '1.5.0',
++        minVersion: '1.0',
++        maxVersion: '2.0.0',
++        expectToThrow: true,
++      },
++    },
++    {
++      title: 'throws when maxVersion is invalid even if rawVersion is below minVersion',
++      context: {
++        rawVersion: '0.5.0',
++        minVersion: '1.0.0',
++        maxVersion: 'invalid',
++        expectToThrow: true,
++      },
++    },
++  ];
++
++  test.each(testCases)(
++    '$title',
++    ({
++      context: {
++        rawVersion,
++        minVersion,
++        maxVersion,
++        expected,
++        expectToThrow = false,
++      },
++    }) => {
++      if (expectToThrow) {
++        expect(() =>
++          isVersionWithinMinorRange(rawVersion, minVersion, maxVersion),
++        ).toThrow(Error);
++      } else {
++        expect(
++          isVersionWithinMinorRange(rawVersion, minVersion, maxVersion),
++        ).toBe(expected);
++      }
++    },
++  );
++});
+diff --git a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+index 11064144..1240d6f6 100644
+--- a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
++++ b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+@@ -38,3 +38,14 @@ export function compareVersionMajorAndMinor(
+     }
+   }
+ }
++
++export function isVersionWithinMinorRange(
++  rawVersion: string,
++  minVersion: string,
++  maxVersion: string,
++): boolean {
++  const minComparison = compareVersionMajorAndMinor(rawVersion, minVersion);
++  const maxComparison = compareVersionMajorAndMinor(rawVersion, maxVersion);
++
++  return minComparison !== 'lower' && maxComparison !== 'higher';
++}

@@ -1,0 +1,101 @@
+{
+  "timestamp_utc": "2026-12-28T12:35:03.032881+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t03",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "ce",
+  "model": "gemini-4-neon-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.03,
+  "num_turns": 50,
+  "conversation_id": "a3fb27f3-94b0-45bf-8fea-1061c9daf627",
+  "tokens": {
+    "uncached_input_tokens": 215730,
+    "cache_read_tokens": 5144283,
+    "total_prompt_tokens": 5360013,
+    "cache_hit_ratio": 0.9598,
+    "output_tokens": 47632,
+    "thinking_tokens": 32518,
+    "cost_usd_actual": 2.53988,
+    "cost_usd_naive_uncached": 14.11451,
+    "mcp_schema_tokens_per_turn": 68,
+    "mcp_schema_tax_total": 3400,
+    "mcp_schema_tax_pct": 0.0006,
+    "peak_context_tokens": 167022,
+    "context_at_first_edit_tokens": 151599
+  },
+  "phases": {
+    "turns_to_first_edit": 36,
+    "seconds_to_first_edit": 533.28,
+    "turns": {
+      "discovery": 10,
+      "read": 26,
+      "edit_test": 14
+    },
+    "prompt_tokens": {
+      "discovery": 660170,
+      "read": 2460538,
+      "edit_test": 2239305
+    }
+  },
+  "tools": {
+    "total_tool_calls": 131,
+    "tool_breakdown": {
+      "read_file": 53,
+      "call_mcp_tool": 25,
+      "run_command": 44,
+      "edit_file": 8,
+      "write_file": 1
+    },
+    "mcp_calls_total": 25,
+    "mcp_tool_breakdown": {
+      "bench_ce:find_symbol": 21,
+      "bench_ce:get_task_context": 1,
+      "bench_ce:get_callers": 1,
+      "bench_ce:get_affected_tests": 1,
+      "bench_ce:check_semantic_gates": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 53,
+    "unique_files_read": 46,
+    "wasted_files_read": 39,
+    "grep_calls_after_mcp": 32,
+    "re_grep_count": 30,
+    "re_grep_rate": 1.2,
+    "output_bytes": {
+      "total": 159331,
+      "mcp": 25249,
+      "file_read": 1061,
+      "grep": 106164
+    }
+  },
+  "diff": {
+    "files_changed": 7,
+    "lines_added": 42,
+    "lines_deleted": 150
+  },
+  "grade": {
+    "compile_passed": true,
+    "hops_fixed": 1,
+    "hops_total": 1,
+    "hop_details": [
+      {
+        "hop": "hop1_guard_non_user_targets_on_default_role_rebind",
+        "passed": true
+      }
+    ],
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_ce"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

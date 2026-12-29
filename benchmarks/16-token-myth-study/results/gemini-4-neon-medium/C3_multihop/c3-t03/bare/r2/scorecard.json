@@ -1,0 +1,92 @@
+{
+  "timestamp_utc": "2026-12-28T11:33:12.542533+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t03",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "bare",
+  "model": "gemini-4-neon-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.04,
+  "num_turns": 53,
+  "conversation_id": "0c22a4aa-fcc1-4c5d-9efc-37a7aed3e6e2",
+  "tokens": {
+    "uncached_input_tokens": 179710,
+    "cache_read_tokens": 5077219,
+    "total_prompt_tokens": 5256929,
+    "cache_hit_ratio": 0.9658,
+    "output_tokens": 47770,
+    "thinking_tokens": 34628,
+    "cost_usd_actual": 2.43513,
+    "cost_usd_naive_uncached": 13.85887,
+    "mcp_schema_tokens_per_turn": 0,
+    "mcp_schema_tax_total": 0,
+    "mcp_schema_tax_pct": 0.0,
+    "peak_context_tokens": 152799,
+    "context_at_first_edit_tokens": 146977
+  },
+  "phases": {
+    "turns_to_first_edit": 46,
+    "seconds_to_first_edit": 568.04,
+    "turns": {
+      "discovery": 3,
+      "read": 40,
+      "edit_test": 10
+    },
+    "prompt_tokens": {
+      "discovery": 75919,
+      "read": 3723611,
+      "edit_test": 1457399
+    }
+  },
+  "tools": {
+    "total_tool_calls": 95,
+    "tool_breakdown": {
+      "run_command": 49,
+      "read_file": 39,
+      "write_file": 2,
+      "edit_file": 5
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 39,
+    "unique_files_read": 36,
+    "wasted_files_read": 31,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 145605,
+      "mcp": 0,
+      "file_read": 808,
+      "grep": 127443
+    }
+  },
+  "diff": {
+    "files_changed": 5,
+    "lines_added": 48,
+    "lines_deleted": 119
+  },
+  "grade": {
+    "compile_passed": false,
+    "hops_fixed": 0,
+    "hops_total": 1,
+    "hop_details": [
+      {
+        "hop": "hop1_guard_non_user_targets_on_default_role_rebind",
+        "passed": false
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": "src/engine/metadata-modules/role/utils/__tests__/build-role-targets-for-role-deletion.util.spec.ts(117,31): error TS2558: Expected 0 type arguments, but got 1.\nsrc/engine/metadata-modules/role/utils/__tests__/build-role-targets-for-role-deletion.util.spec.ts(185,33): error TS2558: Expected 0 type arguments, but got 1.\nsrc/engine/metadata-modules/role/utils/__tests__/build-role-targets-for-role-deletion.util.spec.ts(266,33): error TS2558: Expected 0 type arguments, but got 1.\n\n"
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [],
+    "unexpected_mcp_calls": 0
+  }
+}

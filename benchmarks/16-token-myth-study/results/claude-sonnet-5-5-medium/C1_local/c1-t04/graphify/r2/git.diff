@@ -1,0 +1,29 @@
+diff --git a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+index 11064144..377ba8c2 100644
+--- a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
++++ b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+@@ -38,3 +38,24 @@ export function compareVersionMajorAndMinor(
+     }
+   }
+ }
++
++export function isVersionWithinMinorRange(
++  rawVersion: string,
++  minVersion: string,
++  maxVersion: string,
++): boolean {
++  const [version, min, max] = [rawVersion, minVersion, maxVersion].map((v) =>
++    semver.parse(v),
++  );
++
++  if (version === null || min === null || max === null) {
++    throw new Error(
++      `Received invalid version: ${rawVersion} ${minVersion} ${maxVersion}`,
++    );
++  }
++
++  return (
++    compareVersionMajorAndMinor(rawVersion, minVersion) !== 'lower' &&
++    compareVersionMajorAndMinor(rawVersion, maxVersion) !== 'higher'
++  );
++}

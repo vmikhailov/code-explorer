@@ -1,0 +1,93 @@
+{
+  "timestamp_utc": "2026-12-28T11:22:31.356339+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t03",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "bare",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.06,
+  "num_turns": 41,
+  "conversation_id": "f8046219-0622-4841-a2d8-3267d69b70b8",
+  "tokens": {
+    "uncached_input_tokens": 162364,
+    "cache_read_tokens": 3951677,
+    "total_prompt_tokens": 4114041,
+    "cache_hit_ratio": 0.9605,
+    "output_tokens": 46826,
+    "thinking_tokens": 37339,
+    "cost_usd_actual": 2.09622,
+    "cost_usd_naive_uncached": 10.98749,
+    "mcp_schema_tokens_per_turn": 0,
+    "mcp_schema_tax_total": 0,
+    "mcp_schema_tax_pct": 0.0,
+    "peak_context_tokens": 151664,
+    "context_at_first_edit_tokens": 145162
+  },
+  "phases": {
+    "turns_to_first_edit": 33,
+    "seconds_to_first_edit": 464.37,
+    "turns": {
+      "discovery": 2,
+      "read": 30,
+      "edit_test": 9
+    },
+    "prompt_tokens": {
+      "discovery": 53164,
+      "read": 2727016,
+      "edit_test": 1333861
+    }
+  },
+  "tools": {
+    "total_tool_calls": 90,
+    "tool_breakdown": {
+      "run_command": 40,
+      "read_file": 47,
+      "edit_file": 1,
+      "write_file": 1,
+      "manage_task": 1
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 47,
+    "unique_files_read": 42,
+    "wasted_files_read": 41,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 139727,
+      "mcp": 0,
+      "file_read": 963,
+      "grep": 115237
+    }
+  },
+  "diff": {
+    "files_changed": 1,
+    "lines_added": 7,
+    "lines_deleted": 2
+  },
+  "grade": {
+    "compile_passed": false,
+    "hops_fixed": 1,
+    "hops_total": 1,
+    "hop_details": [
+      {
+        "hop": "hop1_guard_non_user_targets_on_default_role_rebind",
+        "passed": true
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": "le to type 'string[]'.\n        Type 'undefined' is not assignable to type 'string[]'.\nsrc/engine/metadata-modules/role/__tests__/role.service.spec.ts(80,19): error TS2344: Type 'T' does not satisfy the constraint 'SyncableFlatEntity'.\n  Type '{ id: string; universalIdentifier: string; }' is not assignable to type 'SyncableFlatEntity'.\n    Type '{ id: string; universalIdentifier: string; }' is missing the following properties from type 'Omit<SyncableEntity, \"application\" | \"workspace\">': applicationId, workspaceId\n      Type 'T' is not assignable to type 'Omit<SyncableEntity, \"application\" | \"workspace\">'.\n        Type '{ id: string; universalIdentifier: string; }' is missing the following properties from type 'Omit<SyncableEntity, \"application\" | \"workspace\">': applicationId, workspaceId\n\n"
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [],
+    "unexpected_mcp_calls": 0
+  }
+}

@@ -1,0 +1,109 @@
+diff --git a/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts b/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
+index 2999247e..b42c0859 100644
+--- a/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
++++ b/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
+@@ -1,9 +1,29 @@
+ import {
+   evictLeastRecentlyUsed,
++  peekLruEntry,
+   readLruEntry,
+   writeLruEntry,
+ } from 'src/utils/lru-map.util';
+ 
++describe('peekLruEntry', () => {
++  it('returns undefined for a missing key', () => {
++    expect(
++      peekLruEntry({ map: new Map<string, number>(), key: 'a' }),
++    ).toBeUndefined();
++  });
++
++  it('returns the value without changing insertion order', () => {
++    const map = new Map([
++      ['a', 1],
++      ['b', 2],
++      ['c', 3],
++    ]);
++
++    expect(peekLruEntry({ map, key: 'a' })).toBe(1);
++    expect([...map.keys()]).toEqual(['a', 'b', 'c']);
++  });
++});
++
+ describe('readLruEntry', () => {
+   it('returns undefined for a missing key', () => {
+     expect(
+@@ -121,6 +141,28 @@ describe('evictLeastRecentlyUsed', () => {
+     expect([...map.keys()]).toEqual(['e', 'f']);
+   });
+ 
++  it('treats maxEntries <= 0 as an effective cap of 0', () => {
++    const zeroCapMap = mapOf('a', 'b', 'c');
++
++    expect(evictLeastRecentlyUsed({ map: zeroCapMap, maxEntries: 0 })).toBe(3);
++    expect(zeroCapMap.size).toBe(0);
++
++    const negativeCapMap = mapOf('x:1', 'x:2', 'y:1');
++
++    expect(
++      evictLeastRecentlyUsed({
++        map: negativeCapMap,
++        maxEntries: -5,
++        matches: (key) => key.startsWith('x:'),
++      }),
++    ).toBe(2);
++    expect([...negativeCapMap.keys()]).toEqual(['y:1']);
++
++    expect(
++      evictLeastRecentlyUsed({ map: new Map<string, number>(), maxEntries: -2 }),
++    ).toBe(0);
++  });
++
+   it('never deletes more entries than exist, and reports the true count', () => {
+     const map = mapOf('a', 'b', 'c');
+ 
+diff --git a/packages/twenty-server/src/utils/lru-map.util.ts b/packages/twenty-server/src/utils/lru-map.util.ts
+index 5ab9e87d..19a0b161 100644
+--- a/packages/twenty-server/src/utils/lru-map.util.ts
++++ b/packages/twenty-server/src/utils/lru-map.util.ts
+@@ -1,5 +1,15 @@
+ import { isDefined } from 'twenty-shared/utils';
+ 
++export const peekLruEntry = <Key, Value>({
++  map,
++  key,
++}: {
++  map: Map<Key, Value>;
++  key: Key;
++}): Value | undefined => {
++  return map.get(key);
++};
++
+ export const readLruEntry = <Key, Value>({
+   map,
+   key,
+@@ -41,6 +51,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+   // maxEntries nor get evicted. Omit to apply to the whole map.
+   matches?: (key: Key) => boolean;
+ }): number => {
++  const effectiveMaxEntries = Math.max(0, maxEntries);
+   const candidates: [Key, Value][] = [];
+ 
+   for (const keyEntry of map) {
+@@ -49,7 +60,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+     }
+   }
+ 
+-  if (candidates.length <= maxEntries) {
++  if (candidates.length <= effectiveMaxEntries) {
+     return 0;
+   }
+ 
+@@ -59,7 +70,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+ 
+   const evictCount = Math.min(
+     candidates.length,
+-    Math.max(minEvict, candidates.length - maxEntries),
++    Math.max(minEvict, candidates.length - effectiveMaxEntries),
+   );
+ 
+   for (let index = 0; index < evictCount; index += 1) {

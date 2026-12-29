@@ -1,0 +1,108 @@
+{
+  "timestamp_utc": "2026-12-29T02:57:50.735865+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t01",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 299.38,
+  "num_turns": 18,
+  "conversation_id": "9e35b21a-b230-4275-a5f1-f21e9c14fa36",
+  "tokens": {
+    "uncached_input_tokens": 125264,
+    "cache_read_tokens": 1205375,
+    "total_prompt_tokens": 1330639,
+    "cache_hit_ratio": 0.9059,
+    "output_tokens": 18783,
+    "thinking_tokens": 11088,
+    "cost_usd_actual": 0.89625,
+    "cost_usd_naive_uncached": 3.60834,
+    "mcp_schema_tokens_per_turn": 99,
+    "mcp_schema_tax_total": 1782,
+    "mcp_schema_tax_pct": 0.0013,
+    "peak_context_tokens": 115142,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 10,
+      "read": 8,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 685607,
+      "read": 645032,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 78,
+    "tool_breakdown": {
+      "read_file": 42,
+      "call_mcp_tool": 36
+    },
+    "mcp_calls_total": 36,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_code": 34,
+      "bench_cbm:search_graph": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 42,
+    "unique_files_read": 38,
+    "wasted_files_read": 38,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 52263,
+      "mcp": 51390,
+      "file_read": 873,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": false,
+    "gt_total": 11,
+    "gt_matched": 0,
+    "false_positives": 0,
+    "recall": 0.0,
+    "precision": 0.0,
+    "f1": 0.0,
+    "missed": [
+      "packages/twenty-server/src/engine/core-modules/auth/services/sign-in-up.service.ts",
+      "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-invoice.service.ts",
+      "packages/twenty-server/src/engine/core-modules/billing/services/billing-subscription.service.ts",
+      "packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts",
+      "packages/twenty-server/src/engine/core-modules/file/file-core-picture/services/file-core-picture.service.ts",
+      "packages/twenty-server/src/engine/core-modules/workspace/services/workspace-assistant-profile.service.ts",
+      "packages/twenty-server/src/engine/core-modules/workspace/services/workspace.service.ts",
+      "packages/twenty-server/src/engine/metadata-modules/workspace-metadata-version/services/workspace-metadata-version.service.ts",
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/services/dev-seeder-permissions.service.ts",
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/services/dev-seeder.workspace-service.ts",
+      "packages/twenty-server/src/engine/workspace-manager/workspace-manager.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

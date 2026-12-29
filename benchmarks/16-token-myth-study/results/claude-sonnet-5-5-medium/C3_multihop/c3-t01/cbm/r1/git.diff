@@ -1,0 +1,17 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..8b3f7a68 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -366,6 +366,12 @@ export class UserWorkspaceService {
+         'userApplicationVariableValueMaps',
+       ]);
+     }
++
++    // Auth reads this cache, so a stale entry keeps the removed member authorized.
++    await this.coreEntityCacheService.invalidate(
++      'userWorkspaceEntity',
++      userWorkspaceId,
++    );
+   }
+ 
+   async findAvailableWorkspacesByEmail(email: string) {

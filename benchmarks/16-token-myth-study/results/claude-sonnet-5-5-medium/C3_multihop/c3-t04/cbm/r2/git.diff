@@ -1,0 +1,306 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application.module.ts b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
+index 1b18cb75..46d0491b 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
+@@ -11,6 +11,7 @@ import { ApplicationService } from 'src/engine/core-modules/application/applicat
+ import { WorkspaceFlatApplicationMapCacheService } from 'src/engine/core-modules/application/workspace-flat-application-map-cache.service';
+ import { ApplicationVariableEntity } from 'src/engine/core-modules/application/application-variable/application-variable.entity';
+ import { MetricsModule } from 'src/engine/core-modules/metrics/metrics.module';
++import { UsageLimitModule } from 'src/engine/core-modules/usage-limit/usage-limit.module';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
+ import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
+@@ -43,6 +44,7 @@ import { ApplicationRegistrationLookupModule } from 'src/engine/core-modules/app
+     WorkspaceManyOrAllFlatEntityMapsCacheModule,
+     WorkspaceCacheModule,
+     MetricsModule,
++    UsageLimitModule,
+   ],
+   exports: [ApplicationService, ApplicationStopModule],
+   providers: [
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application.service.ts b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+index 7c171720..6e017727 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+@@ -34,6 +34,7 @@ import { canCallerReachApplication } from 'src/engine/core-modules/application/u
+ import { buildApplicationIframeMediaPermissionGrantQuery } from 'src/engine/core-modules/application/utils/build-application-iframe-media-permission-grant-query.util';
+ import { findActiveFlatApplicationById } from 'src/engine/core-modules/application/utils/find-active-flat-application-by-id.util';
+ import { FileStorageService } from 'src/engine/core-modules/file-storage/services/file-storage.service';
++import { UsageLimitService } from 'src/engine/core-modules/usage-limit/services/usage-limit.service';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
+ import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
+@@ -81,6 +82,7 @@ export class ApplicationService {
+     private readonly applicationVariableRepository: WorkspaceScopedRepository<ApplicationVariableEntity>,
+     private readonly workspaceEventBroadcaster: WorkspaceEventBroadcaster,
+     private readonly applicationLookupService: ApplicationLookupService,
++    private readonly usageLimitService: UsageLimitService,
+   ) {}
+ 
+   async findApplicationRoleId(
+@@ -940,6 +942,19 @@ export class ApplicationService {
+       );
+     }
+ 
++    // Agents and logic functions are removed by the application FK cascade,
++    // so their ids must be read before the application row is deleted.
++    const [agents, logicFunctions] = await Promise.all([
++      this.agentRepository.find(workspaceId, {
++        where: { applicationId: application.id },
++        select: { id: true },
++      }),
++      this.logicFunctionRepository.find(workspaceId, {
++        where: { applicationId: application.id },
++        select: { id: true },
++      }),
++    ]);
++
+     const queryRunner = this.coreDataSource.createQueryRunner();
+ 
+     await queryRunner.connect();
+@@ -978,6 +993,27 @@ export class ApplicationService {
+       await queryRunner.release();
+     }
+ 
++    try {
++      await this.usageLimitService.deleteBySpenders({
++        workspaceId,
++        spenders: [
++          { spenderType: 'application', spenderId: application.id },
++          ...agents.map(({ id }) => ({
++            spenderType: 'agent' as const,
++            spenderId: id,
++          })),
++          ...logicFunctions.map(({ id }) => ({
++            spenderType: 'logicFunction' as const,
++            spenderId: id,
++          })),
++        ],
++      });
++    } catch (error) {
++      this.logger.warn(
++        `Failed to delete usage limits for application ${universalIdentifier} in workspace ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`,
++      );
++    }
++
+     try {
+       await this.fileStorageService.deleteApplicationFilesFromStorage({
+         workspaceId,
+diff --git a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+index ca922a30..f615daf6 100644
+--- a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+@@ -297,6 +297,56 @@ export class UsageLimitService {
+     return true;
+   }
+ 
++  // Removes every limit (rows, workspace cache, counters) attached to a
++  // spender that no longer exists. Bypasses operator/override authorization:
++  // this is a system cleanup, not a user-initiated delete.
++  async deleteBySpender({
++    workspaceId,
++    spenderType,
++    spenderId,
++  }: {
++    workspaceId: string;
++    spenderType: SpenderType;
++    spenderId: string;
++  }): Promise<void> {
++    if (spenderType === 'workspace') {
++      return;
++    }
++
++    const usageLimits = await this.usageLimitRepository.find(workspaceId, {
++      where: { spenderType, spenderId },
++    });
++
++    if (usageLimits.length === 0) {
++      return;
++    }
++
++    await this.usageLimitRepository.delete(workspaceId, {
++      spenderType,
++      spenderId,
++    });
++
++    await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
++      'usageLimits',
++    ]);
++
++    await Promise.all(
++      usageLimits.map((usageLimit) => this.dropCounter(usageLimit)),
++    );
++  }
++
++  async deleteBySpenders({
++    workspaceId,
++    spenders,
++  }: {
++    workspaceId: string;
++    spenders: { spenderType: SpenderType; spenderId: string }[];
++  }): Promise<void> {
++    for (const spender of spenders) {
++      await this.deleteBySpender({ workspaceId, ...spender });
++    }
++  }
++
+   private async dropCounter(usageLimit: UsageLimitEntity): Promise<void> {
+     if (isStockLimit(usageLimit)) {
+       return this.usageLimitStockService.dropLimitCounter({
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+index 4c68817a..3e93388e 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+@@ -9,6 +9,7 @@ import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
+ import { WorkspaceDomainsModule } from 'src/engine/core-modules/domain/workspace-domains/workspace-domains.module';
+ import { FileModule } from 'src/engine/core-modules/file/file.module';
+ import { OnboardingModule } from 'src/engine/core-modules/onboarding/onboarding.module';
++import { UsageLimitModule } from 'src/engine/core-modules/usage-limit/usage-limit.module';
+ import { UserWorkspaceEntityCacheProviderService } from 'src/engine/core-modules/user-workspace/services/user-workspace-entity-cache-provider.service';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
+@@ -34,6 +35,7 @@ import { RoleAssignmentModule } from 'src/engine/permissions/role-assignment/rol
+     TokenModule,
+     OnboardingModule,
+     CoreEntityCacheModule,
++    UsageLimitModule,
+   ],
+   exports: [UserWorkspaceService, UserWorkspaceAuthContextService],
+   providers: [
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..b9fa87ac 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -24,6 +24,7 @@ import { FileCorePictureService } from 'src/engine/core-modules/file/file-core-p
+ import { FileUrlService } from 'src/engine/core-modules/file/file-url/file-url.service';
+ import { extractFileIdFromUrl } from 'src/engine/core-modules/file/files-field/utils/extract-file-id-from-url.util';
+ import { OnboardingService } from 'src/engine/core-modules/onboarding/onboarding.service';
++import { UsageLimitService } from 'src/engine/core-modules/usage-limit/services/usage-limit.service';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+ import { WorkspaceInvitationService } from 'src/engine/core-modules/workspace-invitation/services/workspace-invitation.service';
+@@ -69,6 +70,7 @@ export class UserWorkspaceService {
+     private readonly coreEntityCacheService: CoreEntityCacheService,
+     private readonly twentyConfigService: TwentyConfigService,
+     private readonly workspaceCacheService: WorkspaceCacheService,
++    private readonly usageLimitService: UsageLimitService,
+   ) {}
+ 
+   async findById(id: string): Promise<UserWorkspaceEntity | null> {
+@@ -358,6 +360,11 @@ export class UserWorkspaceService {
+     if (softDelete) {
+       // roleTarget has no deletedAt column, so its rows stay and access is gated by the soft-deleted userWorkspace.
+       await this.userWorkspaceRepository.softDelete({ id: userWorkspaceId });
++      await this.usageLimitService.deleteBySpender({
++        workspaceId,
++        spenderType: 'userWorkspace',
++        spenderId: userWorkspaceId,
++      });
+     } else {
+       await this.roleTargetRepository.delete(workspaceId, { userWorkspaceId }); // TODO remove once userWorkspace foreign key is added on roleTarget
+       await this.userWorkspaceRepository.delete({ id: userWorkspaceId });
+@@ -365,6 +372,11 @@ export class UserWorkspaceService {
+         'flatRoleTargetMaps',
+         'userApplicationVariableValueMaps',
+       ]);
++      await this.usageLimitService.deleteBySpender({
++        workspaceId,
++        spenderType: 'userWorkspace',
++        spenderId: userWorkspaceId,
++      });
+     }
+   }
+ 
+diff --git a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/agent/services/delete-agent-action-handler.service.ts b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/agent/services/delete-agent-action-handler.service.ts
+index 3926c50d..5f08a518 100644
+--- a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/agent/services/delete-agent-action-handler.service.ts
++++ b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/agent/services/delete-agent-action-handler.service.ts
+@@ -38,6 +38,15 @@ export class DeleteAgentActionHandlerService extends WorkspaceMigrationRunnerAct
+     await agentRepository.delete({ id: flatAction.entityId, workspaceId });
+   }
+ 
++  protected override getDeferredAction({
++    flatAction,
++  }: WorkspaceMigrationActionRunnerContext<FlatDeleteAgentAction>) {
++    return {
++      name: 'delete_agentUsageLimits' as const,
++      payload: { agentId: flatAction.entityId },
++    };
++  }
++
+   async executeForWorkspaceSchema(
+     _context: WorkspaceMigrationActionRunnerContext<FlatDeleteAgentAction>,
+   ): Promise<void> {
+diff --git a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/workspace-schema-migration-runner-action-handlers.module.ts b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/workspace-schema-migration-runner-action-handlers.module.ts
+index d2a1c6d0..d336f75b 100644
+--- a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/workspace-schema-migration-runner-action-handlers.module.ts
++++ b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/action-handlers/workspace-schema-migration-runner-action-handlers.module.ts
+@@ -136,6 +136,8 @@ import { ValidateForeignKeyDeferredActionHandlerService } from 'src/engine/works
+ import { SecretEncryptionModule } from 'src/engine/core-modules/secret-encryption/secret-encryption.module';
+ import { WorkflowDeletionModule } from 'src/modules/workflow/workflow-deletion/workflow-deletion.module';
+ import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache.module';
++import { UsageLimitModule } from 'src/engine/core-modules/usage-limit/usage-limit.module';
++import { DeleteAgentUsageLimitsDeferredActionHandlerService } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/services/delete-agent-usage-limits-deferred-action-handler.service';
+ 
+ @Module({
+   imports: [
+@@ -144,6 +146,7 @@ import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache
+     SecretEncryptionModule,
+     WorkflowDeletionModule,
+     WorkspaceCacheModule,
++    UsageLimitModule,
+   ],
+   providers: [
+     CreateWorkflowActionHandlerService,
+@@ -308,6 +311,7 @@ import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache
+     BuildIndexDeferredActionHandlerService,
+     ValidateForeignKeyDeferredActionHandlerService,
+     DeleteLogicFunctionResourcesDeferredActionHandlerService,
++    DeleteAgentUsageLimitsDeferredActionHandlerService,
+     DeleteWorkflowRunsDeferredActionHandlerWorkspaceService,
+   ],
+   exports: [UpdateLogicFunctionActionHandlerService],
+diff --git a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/services/delete-logic-function-resources-deferred-action-handler.service.ts b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/services/delete-logic-function-resources-deferred-action-handler.service.ts
+index 4587bfb7..a8dc1f7f 100644
+--- a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/services/delete-logic-function-resources-deferred-action-handler.service.ts
++++ b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/services/delete-logic-function-resources-deferred-action-handler.service.ts
+@@ -9,6 +9,7 @@ import {
+ } from 'src/engine/core-modules/file-storage/interfaces/file-storage-exception';
+ import { FileStorageService } from 'src/engine/core-modules/file-storage/services/file-storage.service';
+ import { LOGIC_FUNCTION_DRIVER_FACTORY_TOKEN } from 'src/engine/core-modules/logic-function/logic-function-drivers/constants/logic-function-driver-factory.token';
++import { UsageLimitService } from 'src/engine/core-modules/usage-limit/services/usage-limit.service';
+ import { getLogicFunctionSubfolderForFromSource } from 'src/engine/metadata-modules/logic-function/utils/get-logic-function-subfolder-for-from-source';
+ import { DeferredWorkspaceMigrationActionHandlerDecorator } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/decorators/deferred-workspace-migration-action-handler.decorator';
+ import { type DeferredWorkspaceMigrationActionHandler } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-runner/deferred-action-handlers/interfaces/deferred-workspace-migration-action-handler.interface';
+@@ -28,6 +29,7 @@ export class DeleteLogicFunctionResourcesDeferredActionHandlerService implements
+     private readonly fileStorageService: FileStorageService,
+     @Inject(LOGIC_FUNCTION_DRIVER_FACTORY_TOKEN)
+     private readonly logicFunctionDriverFactory: LogicFunctionDriverFactory,
++    private readonly usageLimitService: UsageLimitService,
+   ) {}
+ 
+   async execute({
+@@ -38,6 +40,11 @@ export class DeleteLogicFunctionResourcesDeferredActionHandlerService implements
+     DeferredWorkspaceMigrationActionPayload<'delete_logicFunctionResources'>
+   >): Promise<void> {
+     const results = await Promise.allSettled([
++      this.usageLimitService.deleteBySpender({
++        workspaceId,
++        spenderType: 'logicFunction',
++        spenderId: flatLogicFunction.id,
++      }),
+       this.fileStorageService.deleteFolder({
+         workspaceId,
+         applicationUniversalIdentifier,
+diff --git a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/types/deferred-workspace-migration-action.type.ts b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/types/deferred-workspace-migration-action.type.ts
+index 1f2f7683..837ba95d 100644
+--- a/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/types/deferred-workspace-migration-action.type.ts
++++ b/packages/twenty-server/src/engine/workspace-manager/workspace-migration/workspace-migration-runner/types/deferred-workspace-migration-action.type.ts
+@@ -4,6 +4,7 @@ type DeferredWorkspaceMigrationActionPayloadByName = {
+   build_index: { indexMetadataId: string };
+   validate_foreignKey: { fieldMetadataId: string };
+   delete_logicFunctionResources: { flatLogicFunction: FlatLogicFunction };
++  delete_agentUsageLimits: { agentId: string };
+   delete_workflowRuns: {
+     coreWorkflowId: string;
+     coreWorkflowVersionId?: string;

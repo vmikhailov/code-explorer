@@ -1,0 +1,17 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..cf81edde 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -366,6 +366,12 @@ export class UserWorkspaceService {
+         'userApplicationVariableValueMaps',
+       ]);
+     }
++
++    // JwtAuthStrategy authorizes from this cache, so it must be dropped as soon as the membership is gone
++    await this.coreEntityCacheService.invalidate(
++      'userWorkspaceEntity',
++      userWorkspaceId,
++    );
+   }
+ 
+   async findAvailableWorkspacesByEmail(email: string) {

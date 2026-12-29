@@ -1,0 +1,125 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..d3a8c55d 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -6,7 +6,6 @@ import { MEMBER_ROLE_UNIVERSAL_IDENTIFIER } from 'twenty-shared/constants';
+ import { isDefined } from 'twenty-shared/utils';
+ import { Repository } from 'typeorm';
+ 
+-import { ApiKeyRoleService } from 'src/engine/core-modules/api-key/services/api-key-role.service';
+ import { ApplicationService } from 'src/engine/core-modules/application/application.service';
+ import { WORKSPACE_CUSTOM_APPLICATION_ROLE_UNIVERSAL_IDENTIFIER } from 'src/engine/core-modules/application/constants/workspace-custom-application-role.constant';
+ import { type FlatApplication } from 'src/engine/core-modules/application/types/flat-application.type';
+@@ -22,7 +21,6 @@ import { buildWorkspaceCustomApplicationFlatRole } from 'src/engine/metadata-mod
+ import { fromCreateRoleInputToFlatRoleToCreate } from 'src/engine/metadata-modules/flat-role/utils/from-create-role-input-to-flat-role-to-create.util';
+ import { fromDeleteRoleInputToFlatRoleOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-delete-role-input-to-flat-role-or-throw.util';
+ import { fromUpdateRoleInputToFlatRoleToUpdateOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-update-role-input-to-flat-role-to-update-or-throw.util';
+-import { ROLE_TARGET_FOREIGN_KEY_PROPERTIES } from 'src/engine/metadata-modules/flat-role-target/constants/role-target-foreign-key-properties.constant';
+ import { type FlatRoleTarget } from 'src/engine/metadata-modules/flat-role-target/types/flat-role-target.type';
+ import { fromFlatFieldPermissionToFieldPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-field-permission-to-field-permission-dto.util';
+ import { fromFlatObjectPermissionToObjectPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-object-permission-to-object-permission-dto.util';
+@@ -53,7 +51,6 @@ export class RoleService {
+     @InjectRepository(WorkspaceEntity)
+     private readonly workspaceRepository: Repository<WorkspaceEntity>,
+     private readonly applicationService: ApplicationService,
+-    private readonly apiKeyRoleService: ApiKeyRoleService,
+   ) {}
+ 
+   public async getWorkspaceRoles(workspaceId: string): Promise<RoleDTO[]> {
+@@ -422,7 +419,7 @@ export class RoleService {
+     }
+ 
+     const { flatRoleTargetsToCreate, flatRoleTargetsToDelete } =
+-      await this.buildRoleTargetsRebindToDefaultRole({
++      this.buildRoleTargetsRebindToDefaultRole({
+         roleIds: ids,
+         defaultRoleId,
+         workspaceId,
+@@ -602,7 +599,7 @@ export class RoleService {
+     });
+   }
+ 
+-  private async buildRoleTargetsRebindToDefaultRole({
++  private buildRoleTargetsRebindToDefaultRole({
+     roleIds,
+     defaultRoleId,
+     workspaceId,
+@@ -619,18 +616,10 @@ export class RoleService {
+   } & Pick<
+     AllFlatEntityMaps,
+     'flatRoleTargetMaps' | 'flatRoleMaps' | 'flatAgentMaps' | 'flatWebhookMaps'
+-  >): Promise<{
++  >): {
+     flatRoleTargetsToCreate: FlatRoleTarget[];
+     flatRoleTargetsToDelete: FlatRoleTarget[];
+-  }> {
+-    const activeApiKeys = await Promise.all(
+-      roleIds.map((roleId) =>
+-        this.apiKeyRoleService.getApiKeysAssignedToRole(roleId, workspaceId),
+-      ),
+-    );
+-
+-    const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+-
++  } {
+     const flatRoleTargetsToDelete = Object.values(
+       flatRoleTargetMaps.byUniversalIdentifier,
+     ).filter(
+@@ -639,36 +628,27 @@ export class RoleService {
+     );
+ 
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+-      (flatRoleTarget) =>
+-        ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+-          (targetMetadataForeignKey) => {
+-            const targetId = flatRoleTarget[targetMetadataForeignKey];
+-
+-            if (
+-              !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
+-            ) {
+-              return [];
+-            }
+-
+-            return [
+-              fromCreateRoleTargetInputToFlatRoleTargetToCreate({
+-                createRoleTargetInput: {
+-                  roleId: defaultRoleId,
+-                  targetId,
+-                  targetMetadataForeignKey,
+-                },
+-                workspaceId,
+-                flatRoleTargetMaps,
+-                flatRoleMaps,
+-                flatAgentMaps,
+-                flatWebhookMaps,
+-                flatApplication: workspaceCustomFlatApplication,
+-              }).flatRoleTargetToCreate,
+-            ];
+-          },
+-        ),
++      (flatRoleTarget) => {
++        if (!isDefined(flatRoleTarget.userWorkspaceId)) {
++          return [];
++        }
++
++        return [
++          fromCreateRoleTargetInputToFlatRoleTargetToCreate({
++            createRoleTargetInput: {
++              roleId: defaultRoleId,
++              targetId: flatRoleTarget.userWorkspaceId,
++              targetMetadataForeignKey: 'userWorkspaceId',
++            },
++            workspaceId,
++            flatRoleTargetMaps,
++            flatRoleMaps,
++            flatAgentMaps,
++            flatWebhookMaps,
++            flatApplication: workspaceCustomFlatApplication,
++          }).flatRoleTargetToCreate,
++        ];
++      },
+     );
+ 
+     return { flatRoleTargetsToCreate, flatRoleTargetsToDelete };

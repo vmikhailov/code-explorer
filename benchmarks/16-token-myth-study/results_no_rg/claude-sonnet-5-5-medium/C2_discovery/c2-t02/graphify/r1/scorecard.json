@@ -1,0 +1,108 @@
+{
+  "timestamp_utc": "2026-12-28T23:29:42.694176+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t02",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "graphify",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 72.53,
+  "num_turns": 12,
+  "conversation_id": "ead8767e-b6ae-4ed6-9e13-2fb872051185",
+  "tokens": {
+    "uncached_input_tokens": 98712,
+    "cache_read_tokens": 589918,
+    "total_prompt_tokens": 688630,
+    "cache_hit_ratio": 0.8567,
+    "output_tokens": 3925,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.53199,
+    "cost_usd_naive_uncached": 2.12477,
+    "mcp_schema_tokens_per_turn": 79,
+    "mcp_schema_tax_total": 948,
+    "mcp_schema_tax_pct": 0.0014,
+    "peak_context_tokens": 76757,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 5,
+      "read": 7,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 200802,
+      "read": 487828,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 13,
+    "tool_breakdown": {
+      "call_mcp_tool": 6,
+      "read_file": 5,
+      "run_command": 2
+    },
+    "mcp_calls_total": 6,
+    "mcp_tool_breakdown": {
+      "bench_graphify:query_graph": 2,
+      "bench_graphify:get_neighbors": 4
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 5,
+    "unique_files_read": 2,
+    "wasted_files_read": 2,
+    "grep_calls_total": 1,
+    "grep_calls_after_mcp": 1,
+    "re_grep_count": 1,
+    "re_grep_rate": 0.1667,
+    "output_bytes": {
+      "total": 13852,
+      "mcp": 12997,
+      "file_read": 110,
+      "grep": 203
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 16,
+    "gt_matched": 5,
+    "false_positives": 0,
+    "recall": 0.3125,
+    "precision": 1.0,
+    "f1": 0.4762,
+    "missed": [
+      "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "packages/twenty-server/src/modules/connected-account/channel-sync/services/channel-sync.service.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/commands/create-webhook-subscription-for-connected-account.command.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/crons/jobs/webhook-subscription-renewal.cron.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/create-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/renew-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/revoke-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/sync-workspace-webhook-subscriptions.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/listeners/webhook-subscription-workspace-activation.listener.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/services/webhook-subscription-workspace-sync.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_graphify"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

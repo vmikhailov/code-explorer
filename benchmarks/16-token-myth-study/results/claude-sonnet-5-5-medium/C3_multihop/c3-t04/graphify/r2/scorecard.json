@@ -1,0 +1,109 @@
+{
+  "timestamp_utc": "2026-12-28T22:49:13.439538+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t04",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "graphify",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 396.13,
+  "num_turns": 40,
+  "conversation_id": "a867ba17-dc5d-4d81-9826-97225d80536e",
+  "tokens": {
+    "uncached_input_tokens": 170966,
+    "cache_read_tokens": 3768037,
+    "total_prompt_tokens": 3939003,
+    "cache_hit_ratio": 0.9566,
+    "output_tokens": 24993,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 2.0182,
+    "cost_usd_naive_uncached": 12.1919,
+    "mcp_schema_tokens_per_turn": 79,
+    "mcp_schema_tax_total": 3160,
+    "mcp_schema_tax_pct": 0.0008,
+    "peak_context_tokens": 135543,
+    "context_at_first_edit_tokens": 107334
+  },
+  "phases": {
+    "turns_to_first_edit": 21,
+    "seconds_to_first_edit": 153.39,
+    "turns": {
+      "discovery": 5,
+      "read": 16,
+      "edit_test": 19
+    },
+    "prompt_tokens": {
+      "discovery": 215606,
+      "read": 1316092,
+      "edit_test": 2407305
+    }
+  },
+  "tools": {
+    "total_tool_calls": 55,
+    "tool_breakdown": {
+      "call_mcp_tool": 1,
+      "run_command": 28,
+      "read_file": 7,
+      "write_file": 3,
+      "edit_file": 11,
+      "manage_task": 3,
+      "schedule": 1,
+      "update_steps": 1
+    },
+    "mcp_calls_total": 1,
+    "mcp_tool_breakdown": {
+      "bench_graphify:query_graph": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 7,
+    "unique_files_read": 6,
+    "wasted_files_read": 4,
+    "grep_calls_total": 21,
+    "grep_calls_after_mcp": 21,
+    "re_grep_count": 15,
+    "re_grep_rate": 15.0,
+    "output_bytes": {
+      "total": 138256,
+      "mcp": 9015,
+      "file_read": 156,
+      "grep": 103466
+    }
+  },
+  "diff": {
+    "files_changed": 8,
+    "lines_added": 76,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "hops_fixed": 2,
+    "hops_total": 3,
+    "hop_details": [
+      {
+        "hop": "hop1_cleanup_method_in_usage_limit",
+        "passed": false
+      },
+      {
+        "hop": "hop2_wired_user_workspace_delete",
+        "passed": true
+      },
+      {
+        "hop": "hop3_wired_api_key_or_agent_or_app_or_fn",
+        "passed": true
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_graphify"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

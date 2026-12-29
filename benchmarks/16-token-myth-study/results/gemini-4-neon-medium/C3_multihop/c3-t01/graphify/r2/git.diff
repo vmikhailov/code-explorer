@@ -1,0 +1,306 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.spec.ts b/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.spec.ts
+index 8798fe50..275998b1 100644
+--- a/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.spec.ts
++++ b/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.spec.ts
+@@ -466,6 +466,79 @@ describe('JwtAuthStrategy', () => {
+         ),
+       );
+     });
++
++    it('should throw FORBIDDEN_EXCEPTION when workspaceMember is soft-deleted', async () => {
++      const validUserId = randomUUID();
++      const validUserWorkspaceId = randomUUID();
++      const workspaceId = randomUUID();
++      const workspaceMemberId = randomUUID();
++
++      const payload = {
++        sub: validUserId,
++        type: JwtTokenTypeEnum.ACCESS,
++        userWorkspaceId: validUserWorkspaceId,
++        workspaceId,
++      };
++
++      const mockWorkspace = new WorkspaceEntity();
++
++      mockWorkspace.id = workspaceId;
++      workspaceStore[workspaceId] = mockWorkspace;
++      userStore[validUserId] = { id: validUserId, lastName: 'lastNameDefault' };
++
++      coreEntityCacheService.get.mockImplementation(
++        async (keyName: string, entityId: string) => {
++          if (keyName === 'workspaceEntity') {
++            return workspaceStore[entityId] ?? null;
++          }
++
++          if (keyName === 'user') {
++            return userStore[entityId] ?? null;
++          }
++
++          if (keyName === 'userWorkspaceEntity') {
++            return {
++              id: validUserWorkspaceId,
++              workspaceId,
++              userId: validUserId,
++            };
++          }
++
++          return null;
++        },
++      );
++
++      workspaceCacheService.getOrRecompute.mockResolvedValue({
++        flatWorkspaceMemberMaps: {
++          byId: {
++            [workspaceMemberId]: {
++              id: workspaceMemberId,
++              userId: validUserId,
++              deletedAt: '2026-08-18T10:00:00.000Z',
++            },
++          },
++          idByUserId: {
++            [validUserId]: workspaceMemberId,
++          },
++          idByUserWorkspaceId: {},
++          userWorkspaceIdByUserId: {
++            [validUserId]: validUserWorkspaceId,
++          },
++        },
++      });
++
++      strategy = await createStrategy();
++
++      await expect(strategy.validate(payload as JwtPayload)).rejects.toThrow(
++        new AuthException(
++          'User is not a member of the workspace',
++          AuthExceptionCode.FORBIDDEN_EXCEPTION,
++          {
++            userFriendlyMessage: msg`User is not a member of the workspace.`,
++          },
++        ),
++      );
++    });
+   });
+ 
+   describe('APPLICATION_ACCESS token validation', () => {
+diff --git a/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts b/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts
+index 55d0c0f4..8dc11e9d 100644
+--- a/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts
++++ b/packages/twenty-server/src/engine/core-modules/auth/strategies/jwt.auth.strategy.ts
+@@ -191,10 +191,14 @@ export class JwtAuthStrategy extends PassportStrategy(Strategy, 'jwt') {
+ 
+     const workspaceMemberId = flatWorkspaceMemberMaps.idByUserId[user.id];
+ 
+-    const workspaceMember = isDefined(workspaceMemberId)
++    const cachedWorkspaceMember = isDefined(workspaceMemberId)
+       ? flatWorkspaceMemberMaps.byId[workspaceMemberId]
+       : undefined;
+ 
++    const workspaceMember = isDefined(cachedWorkspaceMember?.deletedAt)
++      ? undefined
++      : cachedWorkspaceMember;
++
+     assertIsDefinedOrThrow(
+       workspaceMember,
+       new AuthException(
+diff --git a/packages/twenty-server/src/engine/core-modules/user-session/services/user-session.service.ts b/packages/twenty-server/src/engine/core-modules/user-session/services/user-session.service.ts
+index 34e68e51..8203496c 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-session/services/user-session.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-session/services/user-session.service.ts
+@@ -553,6 +553,48 @@ export class UserSessionService {
+     return revokedSessions.length;
+   }
+ 
++  async revokeAllSessionsForUserWorkspace({
++    userWorkspaceId,
++    reason,
++  }: {
++    userWorkspaceId: string;
++    reason: UserSessionRevokedReason;
++  }): Promise<number> {
++    const { raw } = await this.userSessionRepository
++      .createQueryBuilder()
++      .update(UserSessionEntity)
++      .set({ revokedAt: new Date(), revokedReason: reason })
++      .where('"revokedAt" IS NULL')
++      .andWhere(
++        '("userWorkspaceId" = :userWorkspaceId OR "impersonatorUserWorkspaceId" = :userWorkspaceId OR "impersonatedUserWorkspaceId" = :userWorkspaceId)',
++        { userWorkspaceId },
++      )
++      .returning(['id', 'tokenHash', 'userId', 'workspaceId', 'authProvider'])
++      .execute();
++
++    const revokedSessions = raw as Pick<
++      UserSessionEntity,
++      'id' | 'tokenHash' | 'userId' | 'workspaceId' | 'authProvider'
++    >[];
++
++    if (revokedSessions.length === 0) {
++      return 0;
++    }
++
++    for (const revokedSession of revokedSessions) {
++      this.emitAuthSessionEvent(
++        revokedSession as UserSessionEntity,
++        'session_revoked',
++      );
++    }
++
++    await this.cacheStorageService.mdel(
++      revokedSessions.map((revokedSession) => revokedSession.tokenHash),
++    );
++
++    return revokedSessions.length;
++  }
++
+   async signOut({
+     sessionToken,
+     refreshToken,
+diff --git a/packages/twenty-server/src/engine/core-modules/user-session/types/user-session-revoked-reason.type.ts b/packages/twenty-server/src/engine/core-modules/user-session/types/user-session-revoked-reason.type.ts
+index b0ac54b3..697f61cb 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-session/types/user-session-revoked-reason.type.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-session/types/user-session-revoked-reason.type.ts
+@@ -5,4 +5,5 @@ export enum UserSessionRevokedReason {
+   PasswordChanged = 'PASSWORD_CHANGED',
+   ImpersonationEnded = 'IMPERSONATION_ENDED',
+   TwoFactorAuthenticationReset = 'TWO_FACTOR_AUTHENTICATION_RESET',
++  UserRemovedFromWorkspace = 'USER_REMOVED_FROM_WORKSPACE',
+ }
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+index 4c68817a..94885f14 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+@@ -4,11 +4,13 @@ import { Module } from '@nestjs/common';
+ import { TypeOrmModule } from '@nestjs/typeorm';
+ 
+ import { CoreEntityCacheModule } from 'src/engine/core-entity-cache/core-entity-cache.module';
++import { AppTokenEntity } from 'src/engine/core-modules/app-token/app-token.entity';
+ import { ApprovedAccessDomainModule } from 'src/engine/core-modules/approved-access-domain/approved-access-domain.module';
+ import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
+ import { WorkspaceDomainsModule } from 'src/engine/core-modules/domain/workspace-domains/workspace-domains.module';
+ import { FileModule } from 'src/engine/core-modules/file/file.module';
+ import { OnboardingModule } from 'src/engine/core-modules/onboarding/onboarding.module';
++import { UserSessionModule } from 'src/engine/core-modules/user-session/user-session.module';
+ import { UserWorkspaceEntityCacheProviderService } from 'src/engine/core-modules/user-workspace/services/user-workspace-entity-cache-provider.service';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
+@@ -25,6 +27,7 @@ import { RoleAssignmentModule } from 'src/engine/permissions/role-assignment/rol
+       UserWorkspaceEntity,
+       UserEntity,
+       RoleTargetEntity,
++      AppTokenEntity,
+     ]),
+     ApprovedAccessDomainModule,
+     WorkspaceInvitationModule,
+@@ -34,6 +37,7 @@ import { RoleAssignmentModule } from 'src/engine/permissions/role-assignment/rol
+     TokenModule,
+     OnboardingModule,
+     CoreEntityCacheModule,
++    UserSessionModule,
+   ],
+   exports: [UserWorkspaceService, UserWorkspaceAuthContextService],
+   providers: [
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..0229de9d 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -4,12 +4,21 @@ import { InjectRepository } from '@nestjs/typeorm';
+ import { type APP_LOCALES, SOURCE_LOCALE } from 'twenty-shared/translations';
+ import { FileFolder, OpenRecordIn } from 'twenty-shared/types';
+ import { assertIsDefinedOrThrow, isDefined } from 'twenty-shared/utils';
+-import { IsNull, Not, type QueryRunner, type Repository } from 'typeorm';
++import {
++  IsNull,
++  MoreThan,
++  Not,
++  type QueryRunner,
++  type Repository,
++} from 'typeorm';
+ 
+ import { CoreEntityCacheService } from 'src/engine/core-entity-cache/services/core-entity-cache.service';
+ import { FileStorageExceptionCode } from 'src/engine/core-modules/file-storage/interfaces/file-storage-exception';
+ 
+-import { type AppTokenEntity } from 'src/engine/core-modules/app-token/app-token.entity';
++import {
++  AppTokenEntity,
++  AppTokenType,
++} from 'src/engine/core-modules/app-token/app-token.entity';
+ import { ApprovedAccessDomainService } from 'src/engine/core-modules/approved-access-domain/services/approved-access-domain.service';
+ import { getJoinableWorkspacesFromApprovedAccessDomains } from 'src/engine/core-modules/approved-access-domain/utils/get-joinable-workspaces-from-approved-access-domains.util';
+ import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
+@@ -24,6 +33,8 @@ import { FileCorePictureService } from 'src/engine/core-modules/file/file-core-p
+ import { FileUrlService } from 'src/engine/core-modules/file/file-url/file-url.service';
+ import { extractFileIdFromUrl } from 'src/engine/core-modules/file/files-field/utils/extract-file-id-from-url.util';
+ import { OnboardingService } from 'src/engine/core-modules/onboarding/onboarding.service';
++import { UserSessionService } from 'src/engine/core-modules/user-session/services/user-session.service';
++import { UserSessionRevokedReason } from 'src/engine/core-modules/user-session/types/user-session-revoked-reason.type';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+ import { WorkspaceInvitationService } from 'src/engine/core-modules/workspace-invitation/services/workspace-invitation.service';
+@@ -55,6 +66,8 @@ export class UserWorkspaceService {
+     private readonly userWorkspaceRepository: Repository<UserWorkspaceEntity>,
+     @InjectRepository(UserEntity)
+     private readonly userRepository: Repository<UserEntity>,
++    @InjectRepository(AppTokenEntity)
++    private readonly appTokenRepository: Repository<AppTokenEntity>,
+     @InjectWorkspaceScopedRepository(RoleTargetEntity)
+     private readonly roleTargetRepository: WorkspaceScopedRepository<RoleTargetEntity>,
+     private readonly workspaceInvitationService: WorkspaceInvitationService,
+@@ -69,6 +82,7 @@ export class UserWorkspaceService {
+     private readonly coreEntityCacheService: CoreEntityCacheService,
+     private readonly twentyConfigService: TwentyConfigService,
+     private readonly workspaceCacheService: WorkspaceCacheService,
++    private readonly userSessionService: UserSessionService,
+   ) {}
+ 
+   async findById(id: string): Promise<UserWorkspaceEntity | null> {
+@@ -355,6 +369,38 @@ export class UserWorkspaceService {
+     workspaceId: string;
+     softDelete?: boolean;
+   }): Promise<void> {
++    const userWorkspace = await this.userWorkspaceRepository.findOne({
++      where: { id: userWorkspaceId },
++      select: { id: true, userId: true },
++    });
++
++    // Revoke sessions before deleting userWorkspace so ON DELETE CASCADE does not hide cached token hashes.
++    await this.userSessionService.revokeAllSessionsForUserWorkspace({
++      userWorkspaceId,
++      reason: UserSessionRevokedReason.UserRemovedFromWorkspace,
++    });
++
++    if (isDefined(userWorkspace)) {
++      await this.appTokenRepository
++        .createQueryBuilder()
++        .update()
++        .set({
++          revokedAt: () => `COALESCE("revokedAt", now())`,
++          context: () =>
++            `COALESCE("context", '{}'::jsonb) || jsonb_build_object('revokedReason', :revokedReason::text)`,
++        })
++        .where({
++          userId: userWorkspace.userId,
++          workspaceId,
++          type: AppTokenType.RefreshToken,
++          expiresAt: MoreThan(new Date()),
++        })
++        .setParameters({
++          revokedReason: UserSessionRevokedReason.UserRemovedFromWorkspace,
++        })
++        .execute();
++    }
++
+     if (softDelete) {
+       // roleTarget has no deletedAt column, so its rows stay and access is gated by the soft-deleted userWorkspace.
+       await this.userWorkspaceRepository.softDelete({ id: userWorkspaceId });
+@@ -366,6 +412,11 @@ export class UserWorkspaceService {
+         'userApplicationVariableValueMaps',
+       ]);
+     }
++
++    await this.coreEntityCacheService.invalidate(
++      'userWorkspaceEntity',
++      userWorkspaceId,
++    );
+   }
+ 
+   async findAvailableWorkspacesByEmail(email: string) {

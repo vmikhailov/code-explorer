@@ -1,0 +1,215 @@
+diff --git a/packages/twenty-server/src/utils/__tests__/with-deadline.spec.ts b/packages/twenty-server/src/utils/__tests__/with-deadline.spec.ts
+index 6908789e..34448ad1 100644
+--- a/packages/twenty-server/src/utils/__tests__/with-deadline.spec.ts
++++ b/packages/twenty-server/src/utils/__tests__/with-deadline.spec.ts
+@@ -115,4 +115,159 @@ describe('withDeadline', () => {
+ 
+     expect(jest.getTimerCount()).toBe(0);
+   });
++
++  it('should reject immediately with signal.reason when signal is already aborted', async () => {
++    const onSettleAfterDeadline = jest.fn();
++    const abortController = new AbortController();
++    const abortReason = new Error('already cancelled');
++    let resolveLate: (value: string) => void = () => {};
++    const latePromise = new Promise<string>((resolve) => {
++      resolveLate = resolve;
++    });
++
++    abortController.abort(abortReason);
++
++    const addEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'addEventListener',
++    );
++
++    const result = withDeadline({
++      promise: latePromise,
++      timeoutMs: 1000,
++      createTimeoutError: () => new Error('too slow'),
++      onSettleAfterDeadline,
++      signal: abortController.signal,
++    });
++
++    await expect(result).rejects.toBe(abortReason);
++    expect(jest.getTimerCount()).toBe(0);
++    expect(addEventListenerSpy).not.toHaveBeenCalled();
++
++    resolveLate('late');
++    await latePromise;
++
++    expect(onSettleAfterDeadline).not.toHaveBeenCalled();
++  });
++
++  it('should fall back to an Aborted error when a pre-aborted signal has no reason', async () => {
++    const preAbortedSignal = {
++      aborted: true,
++      reason: undefined,
++    } as unknown as AbortSignal;
++
++    const result = withDeadline({
++      promise: new Promise<never>(() => {}),
++      timeoutMs: 1000,
++      createTimeoutError: () => new Error('too slow'),
++      signal: preAbortedSignal,
++    });
++
++    await expect(result).rejects.toThrow('Aborted');
++    expect(jest.getTimerCount()).toBe(0);
++  });
++
++  it('should reject immediately on mid-flight abort, clean up timer and listener, and not call onSettleAfterDeadline', async () => {
++    const onSettleAfterDeadline = jest.fn();
++    const abortController = new AbortController();
++    const abortReason = new Error('aborted mid-flight');
++    const addEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'addEventListener',
++    );
++    const removeEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'removeEventListener',
++    );
++    let resolveLate: (value: string) => void = () => {};
++    const latePromise = new Promise<string>((resolve) => {
++      resolveLate = resolve;
++    });
++
++    const result = withDeadline({
++      promise: latePromise,
++      timeoutMs: 1000,
++      createTimeoutError: () => new Error('too slow'),
++      onSettleAfterDeadline,
++      signal: abortController.signal,
++    });
++
++    abortController.abort(abortReason);
++
++    await expect(result).rejects.toBe(abortReason);
++    expect(jest.getTimerCount()).toBe(0);
++
++    const registeredListener = addEventListenerSpy.mock.calls[0]?.[1];
++
++    expect(registeredListener).toBeDefined();
++    expect(removeEventListenerSpy).toHaveBeenCalledWith(
++      'abort',
++      registeredListener,
++    );
++
++    resolveLate('late');
++    await latePromise;
++
++    expect(onSettleAfterDeadline).not.toHaveBeenCalled();
++  });
++
++  it('should remove the abort listener when the promise settles first', async () => {
++    const abortController = new AbortController();
++    const addEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'addEventListener',
++    );
++    const removeEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'removeEventListener',
++    );
++
++    await expect(
++      withDeadline({
++        promise: Promise.resolve('done'),
++        timeoutMs: 1000,
++        createTimeoutError: () => new Error('too slow'),
++        signal: abortController.signal,
++      }),
++    ).resolves.toBe('done');
++
++    const registeredListener = addEventListenerSpy.mock.calls[0]?.[1];
++
++    expect(registeredListener).toBeDefined();
++    expect(removeEventListenerSpy).toHaveBeenCalledWith(
++      'abort',
++      registeredListener,
++    );
++  });
++
++  it('should remove the abort listener when the deadline elapses first', async () => {
++    const abortController = new AbortController();
++    const addEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'addEventListener',
++    );
++    const removeEventListenerSpy = jest.spyOn(
++      abortController.signal,
++      'removeEventListener',
++    );
++
++    const result = withDeadline({
++      promise: new Promise<never>(() => {}),
++      timeoutMs: 1000,
++      createTimeoutError: () => new Error('too slow'),
++      signal: abortController.signal,
++    });
++
++    jest.advanceTimersByTime(1000);
++
++    await expect(result).rejects.toThrow('too slow');
++
++    const registeredListener = addEventListenerSpy.mock.calls[0]?.[1];
++
++    expect(registeredListener).toBeDefined();
++    expect(removeEventListenerSpy).toHaveBeenCalledWith(
++      'abort',
++      registeredListener,
++    );
++  });
+ });
+diff --git a/packages/twenty-server/src/utils/with-deadline.ts b/packages/twenty-server/src/utils/with-deadline.ts
+index f0fccc51..02ae64d4 100644
+--- a/packages/twenty-server/src/utils/with-deadline.ts
++++ b/packages/twenty-server/src/utils/with-deadline.ts
+@@ -9,20 +9,35 @@ export const withDeadline = async <TResult>({
+   timeoutMs,
+   createTimeoutError,
+   onSettleAfterDeadline,
++  signal,
+ }: {
+   promise: Promise<TResult>;
+   timeoutMs: number;
+   createTimeoutError: () => Error;
+   onSettleAfterDeadline?: (settlement: DeadlineLateSettlement) => void;
++  signal?: AbortSignal;
+ }): Promise<TResult> => {
++  if (signal?.aborted) {
++    throw signal.reason ?? new Error('Aborted');
++  }
++
+   let timeoutId: NodeJS.Timeout | undefined;
+   let hasTimedOut = false;
++  let onAbort: (() => void) | undefined;
+ 
+   const deadline = new Promise<never>((_, reject) => {
+     timeoutId = setTimeout(() => {
+       hasTimedOut = true;
+       reject(createTimeoutError());
+     }, timeoutMs);
++
++    if (isDefined(signal)) {
++      onAbort = () => {
++        reject(signal.reason ?? new Error('Aborted'));
++      };
++
++      signal.addEventListener('abort', onAbort, { once: true });
++    }
+   });
+ 
+   try {
+@@ -30,6 +45,10 @@ export const withDeadline = async <TResult>({
+   } finally {
+     clearTimeout(timeoutId);
+ 
++    if (isDefined(signal) && isDefined(onAbort)) {
++      signal.removeEventListener('abort', onAbort);
++    }
++
+     if (hasTimedOut && isDefined(onSettleAfterDeadline)) {
+       promise.then(
+         () => onSettleAfterDeadline({ status: 'fulfilled' }),

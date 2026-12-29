@@ -1,0 +1,110 @@
+diff --git a/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts b/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
+index 2999247e..bd757c54 100644
+--- a/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
++++ b/packages/twenty-server/src/utils/__tests__/lru-map.util.spec.ts
+@@ -1,5 +1,6 @@
+ import {
+   evictLeastRecentlyUsed,
++  peekLruEntry,
+   readLruEntry,
+   writeLruEntry,
+ } from 'src/utils/lru-map.util';
+@@ -181,3 +182,53 @@ describe('evictLeastRecentlyUsed', () => {
+     ]);
+   });
+ });
++
++describe('peekLruEntry', () => {
++  it('returns the value without changing order', () => {
++    const map = new Map([
++      ['a', 1],
++      ['b', 2],
++    ]);
++
++    expect(peekLruEntry({ map, key: 'a' })).toBe(1);
++    expect([...map.keys()]).toEqual(['a', 'b']);
++  });
++
++  it('returns undefined for a missing key', () => {
++    expect(
++      peekLruEntry({ map: new Map<string, number>(), key: 'a' }),
++    ).toBeUndefined();
++  });
++});
++
++describe('evictLeastRecentlyUsed with non-positive maxEntries', () => {
++  it.each([0, -1, -100])(
++    'evicts all matching entries for maxEntries %s',
++    (maxEntries) => {
++      const map = new Map([
++        ['x:1', 1],
++        ['x:2', 2],
++        ['y:1', 3],
++      ]);
++
++      expect(
++        evictLeastRecentlyUsed({
++          map,
++          maxEntries,
++          matches: (key) => key.startsWith('x:'),
++        }),
++      ).toBe(2);
++      expect([...map.keys()]).toEqual(['y:1']);
++    },
++  );
++
++  it('evicts everything with a negative cap', () => {
++    const map = new Map([
++      ['a', 1],
++      ['b', 2],
++    ]);
++
++    expect(evictLeastRecentlyUsed({ map, maxEntries: -5 })).toBe(2);
++    expect(map.size).toBe(0);
++  });
++});
+diff --git a/packages/twenty-server/src/utils/lru-map.util.ts b/packages/twenty-server/src/utils/lru-map.util.ts
+index 5ab9e87d..c07142df 100644
+--- a/packages/twenty-server/src/utils/lru-map.util.ts
++++ b/packages/twenty-server/src/utils/lru-map.util.ts
+@@ -19,6 +19,14 @@ export const readLruEntry = <Key, Value>({
+   return value;
+ };
+ 
++export const peekLruEntry = <Key, Value>({
++  map,
++  key,
++}: {
++  map: Map<Key, Value>;
++  key: Key;
++}): Value | undefined => map.get(key);
++
+ // Insertion-order LRU and timestamp LRU differ only in where the rank comes
+ // from, so both go through here rather than each keeping its own eviction loop.
+ export const evictLeastRecentlyUsed = <Key, Value>({
+@@ -41,6 +49,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+   // maxEntries nor get evicted. Omit to apply to the whole map.
+   matches?: (key: Key) => boolean;
+ }): number => {
++  const effectiveMax = Math.max(0, maxEntries);
+   const candidates: [Key, Value][] = [];
+ 
+   for (const keyEntry of map) {
+@@ -49,7 +58,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+     }
+   }
+ 
+-  if (candidates.length <= maxEntries) {
++  if (candidates.length <= effectiveMax) {
+     return 0;
+   }
+ 
+@@ -59,7 +68,7 @@ export const evictLeastRecentlyUsed = <Key, Value>({
+ 
+   const evictCount = Math.min(
+     candidates.length,
+-    Math.max(minEvict, candidates.length - maxEntries),
++    Math.max(minEvict, candidates.length - effectiveMax),
+   );
+ 
+   for (let index = 0; index < evictCount; index += 1) {

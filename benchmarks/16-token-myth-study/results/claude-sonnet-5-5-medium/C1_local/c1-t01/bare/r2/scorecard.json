@@ -1,0 +1,85 @@
+{
+  "timestamp_utc": "2026-12-27T23:57:41.605757+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t01",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "bare",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 41.04,
+  "num_turns": 5,
+  "conversation_id": "2067c0c9-ceb7-4aa0-a2ef-cd409dd06963",
+  "tokens": {
+    "uncached_input_tokens": 29066,
+    "cache_read_tokens": 148280,
+    "total_prompt_tokens": 177346,
+    "cache_hit_ratio": 0.8361,
+    "output_tokens": 2207,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.16479,
+    "cost_usd_naive_uncached": 0.56514,
+    "mcp_schema_tokens_per_turn": 0,
+    "mcp_schema_tax_total": 0,
+    "mcp_schema_tax_pct": 0.0,
+    "peak_context_tokens": 38365,
+    "context_at_first_edit_tokens": 38033
+  },
+  "phases": {
+    "turns_to_first_edit": 3,
+    "seconds_to_first_edit": 17.48,
+    "turns": {
+      "discovery": 2,
+      "read": 1,
+      "edit_test": 2
+    },
+    "prompt_tokens": {
+      "discovery": 64452,
+      "read": 36496,
+      "edit_test": 76398
+    }
+  },
+  "tools": {
+    "total_tool_calls": 6,
+    "tool_breakdown": {
+      "run_command": 2,
+      "read_file": 2,
+      "edit_file": 2
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 2,
+    "unique_files_read": 2,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 499,
+      "mcp": 0,
+      "file_read": 41,
+      "grep": 240
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 55,
+    "lines_deleted": 2
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [],
+    "unexpected_mcp_calls": 0
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "timestamp_utc": "2026-12-28T23:34:07.483986+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t04",
+  "task_class": "C2_discovery",
+  "repo": "immich",
+  "commit": "2153d22",
+  "arm": "graphify",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 41.52,
+  "num_turns": 11,
+  "conversation_id": "80ef58d9-c29b-4492-a2da-dcf83e96eae3",
+  "tokens": {
+    "uncached_input_tokens": 68306,
+    "cache_read_tokens": 460196,
+    "total_prompt_tokens": 528502,
+    "cache_hit_ratio": 0.8708,
+    "output_tokens": 3749,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.39921,
+    "cost_usd_naive_uncached": 1.64174,
+    "mcp_schema_tokens_per_turn": 79,
+    "mcp_schema_tax_total": 869,
+    "mcp_schema_tax_pct": 0.0016,
+    "peak_context_tokens": 62108,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 11,
+      "read": 0,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 528502,
+      "read": 0,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 12,
+    "tool_breakdown": {
+      "call_mcp_tool": 10,
+      "run_command": 2
+    },
+    "mcp_calls_total": 10,
+    "mcp_tool_breakdown": {
+      "bench_graphify:query_graph": 4,
+      "bench_graphify:get_neighbors": 4,
+      "bench_graphify:affected": 2
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 0,
+    "unique_files_read": 0,
+    "wasted_files_read": 0,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 49462,
+      "mcp": 38193,
+      "file_read": 0,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 7,
+    "gt_matched": 6,
+    "false_positives": 0,
+    "recall": 0.8571,
+    "precision": 1.0,
+    "f1": 0.9231,
+    "missed": [
+      "server/src/services/auth.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_graphify"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

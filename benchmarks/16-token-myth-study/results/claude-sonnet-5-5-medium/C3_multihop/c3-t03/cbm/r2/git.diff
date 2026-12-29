@@ -1,0 +1,45 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..5e5795f2 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -631,6 +631,32 @@ export class RoleService {
+ 
+     const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+ 
++    const flatDefaultRole = findFlatEntityByIdInFlatEntityMaps({
++      flatEntityId: defaultRoleId,
++      flatEntityMaps: flatRoleMaps,
++    });
++
++    // The default role is usually only assignable to users. Targets it cannot
++    // accept (agents, api keys, webhooks) are removed instead of rebound,
++    // otherwise the migration validation would fail.
++    const canDefaultRoleAcceptTarget = (
++      targetMetadataForeignKey: (typeof ROLE_TARGET_FOREIGN_KEY_PROPERTIES)[number],
++    ): boolean => {
++      if (!isDefined(flatDefaultRole)) {
++        return false;
++      }
++
++      switch (targetMetadataForeignKey) {
++        case 'userWorkspaceId':
++          return flatDefaultRole.canBeAssignedToUsers;
++        case 'agentId':
++          return flatDefaultRole.canBeAssignedToAgents;
++        case 'apiKeyId':
++        case 'webhookId':
++          return flatDefaultRole.canBeAssignedToApiKeys;
++      }
++    };
++
+     const flatRoleTargetsToDelete = Object.values(
+       flatRoleTargetMaps.byUniversalIdentifier,
+     ).filter(
+@@ -646,6 +672,7 @@ export class RoleService {
+ 
+             if (
+               !isDefined(targetId) ||
++              !canDefaultRoleAcceptTarget(targetMetadataForeignKey) ||
+               (targetMetadataForeignKey === 'apiKeyId' &&
+                 !activeApiKeyIds.has(targetId))
+             ) {

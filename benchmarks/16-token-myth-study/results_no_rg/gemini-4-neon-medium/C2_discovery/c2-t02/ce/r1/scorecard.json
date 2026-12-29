@@ -1,0 +1,113 @@
+{
+  "timestamp_utc": "2026-12-29T03:14:10.246030+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t02",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "ce",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 291.98,
+  "num_turns": 9,
+  "conversation_id": "250c8228-87f6-44f1-ab33-0c52bf856c17",
+  "tokens": {
+    "uncached_input_tokens": 50466,
+    "cache_read_tokens": 273675,
+    "total_prompt_tokens": 324141,
+    "cache_hit_ratio": 0.8443,
+    "output_tokens": 6515,
+    "thinking_tokens": 2774,
+    "cost_usd_actual": 0.29231,
+    "cost_usd_naive_uncached": 0.90808,
+    "mcp_schema_tokens_per_turn": 68,
+    "mcp_schema_tax_total": 612,
+    "mcp_schema_tax_pct": 0.0019,
+    "peak_context_tokens": 48108,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 8,
+      "read": 1,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 300507,
+      "read": 23634,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 35,
+    "tool_breakdown": {
+      "read_file": 7,
+      "call_mcp_tool": 28
+    },
+    "mcp_calls_total": 28,
+    "mcp_tool_breakdown": {
+      "bench_ce:find_symbol": 2,
+      "bench_ce:get_callers": 1,
+      "bench_ce:execute_custom_read_cypher": 25
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 7,
+    "unique_files_read": 7,
+    "wasted_files_read": 7,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 54134,
+      "mcp": 54004,
+      "file_read": 130,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": false,
+    "gt_total": 16,
+    "gt_matched": 0,
+    "false_positives": 0,
+    "recall": 0.0,
+    "precision": 0.0,
+    "f1": 0.0,
+    "missed": [
+      "packages/twenty-server/src/engine/api/graphql/workspace-query-runner/listeners/entity-events-to-db.listener.ts",
+      "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook-jobs-for-metadata.job.ts",
+      "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook-jobs.job.ts",
+      "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook.job.ts",
+      "packages/twenty-server/src/engine/subscriptions/metadata-event/metadata-events-to-db.listener.ts",
+      "packages/twenty-server/src/modules/connected-account/channel-sync/services/channel-sync.service.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/commands/create-webhook-subscription-for-connected-account.command.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/crons/jobs/webhook-subscription-renewal.cron.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/create-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/renew-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/revoke-webhook-subscription.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/sync-workspace-webhook-subscriptions.job.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/listeners/webhook-subscription-workspace-activation.listener.ts",
+      "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/services/webhook-subscription-workspace-sync.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_ce"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

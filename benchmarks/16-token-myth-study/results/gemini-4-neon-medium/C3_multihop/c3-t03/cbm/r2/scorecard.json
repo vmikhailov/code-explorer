@@ -1,0 +1,101 @@
+{
+  "timestamp_utc": "2026-12-28T12:13:46.260900+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t03",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "gemini-4-neon-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.03,
+  "num_turns": 38,
+  "conversation_id": "c717d363-40a5-43c9-b2a2-7cfac5262903",
+  "tokens": {
+    "uncached_input_tokens": 171778,
+    "cache_read_tokens": 3802289,
+    "total_prompt_tokens": 3974067,
+    "cache_hit_ratio": 0.9568,
+    "output_tokens": 57322,
+    "thinking_tokens": 41740,
+    "cost_usd_actual": 2.23985,
+    "cost_usd_naive_uncached": 10.795,
+    "mcp_schema_tokens_per_turn": 99,
+    "mcp_schema_tax_total": 3762,
+    "mcp_schema_tax_pct": 0.0009,
+    "peak_context_tokens": 182087,
+    "context_at_first_edit_tokens": 173952
+  },
+  "phases": {
+    "turns_to_first_edit": 33,
+    "seconds_to_first_edit": 823.51,
+    "turns": {
+      "discovery": 17,
+      "read": 15,
+      "edit_test": 6
+    },
+    "prompt_tokens": {
+      "discovery": 1360709,
+      "read": 1550850,
+      "edit_test": 1062508
+    }
+  },
+  "tools": {
+    "total_tool_calls": 129,
+    "tool_breakdown": {
+      "read_file": 59,
+      "call_mcp_tool": 56,
+      "run_command": 5,
+      "update_steps": 3,
+      "edit_file": 5,
+      "write_file": 1
+    },
+    "mcp_calls_total": 56,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_graph": 11,
+      "bench_cbm:search_code": 42,
+      "bench_cbm:trace_path": 2
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 59,
+    "unique_files_read": 56,
+    "wasted_files_read": 52,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 126121,
+      "mcp": 118495,
+      "file_read": 1203,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 4,
+    "lines_added": 60,
+    "lines_deleted": 51
+  },
+  "grade": {
+    "compile_passed": false,
+    "hops_fixed": 1,
+    "hops_total": 1,
+    "hop_details": [
+      {
+        "hop": "hop1_guard_non_user_targets_on_default_role_rebind",
+        "passed": true
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": "n; canUpdateAllSettings: boolean; canAccessAllTools: boolean; ... 27 more ...; rowLevelPermissionPredicateUniversalIdentifiers?: string[] | undefined; }' is not assignable to type 'FlatRole'.\n  Type '{ id: string; universalIdentifier: string; label: string; description: string | null; icon: string | null; isEditable: boolean; canUpdateAllSettings: boolean; canAccessAllTools: boolean; ... 27 more ...; rowLevelPermissionPredicateUniversalIdentifiers?: string[] | undefined; }' is not assignable to type 'AddSuffixToEntityOneToManyProperties<RoleEntity, \"universalIdentifiers\">'.\n    Types of property 'agentChatChannelRoleUniversalIdentifiers' are incompatible.\n      Type 'string[] | undefined' is not assignable to type 'string[]'.\n        Type 'undefined' is not assignable to type 'string[]'.\n\n"
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

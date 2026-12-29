@@ -1,0 +1,35 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..96db0f10 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -638,6 +638,22 @@ export class RoleService {
+         isDefined(flatRoleTarget) && roleIds.includes(flatRoleTarget.roleId),
+     );
+ 
++    const defaultFlatRole = findFlatEntityByIdInFlatEntityMaps({
++      flatEntityId: defaultRoleId,
++      flatEntityMaps: flatRoleMaps,
++    });
++
++    const canDefaultRoleBeAssignedTo: Record<
++      (typeof ROLE_TARGET_FOREIGN_KEY_PROPERTIES)[number],
++      boolean
++    > = {
++      userWorkspaceId: defaultFlatRole?.canBeAssignedToUsers ?? false,
++      apiKeyId: defaultFlatRole?.canBeAssignedToApiKeys ?? false,
++      agentId: defaultFlatRole?.canBeAssignedToAgents ?? false,
++      // webhook validation relies on the api key capability
++      webhookId: defaultFlatRole?.canBeAssignedToApiKeys ?? false,
++    };
++
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+       (flatRoleTarget) =>
+         ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+@@ -646,6 +662,7 @@ export class RoleService {
+ 
+             if (
+               !isDefined(targetId) ||
++              !canDefaultRoleBeAssignedTo[targetMetadataForeignKey] ||
+               (targetMetadataForeignKey === 'apiKeyId' &&
+                 !activeApiKeyIds.has(targetId))
+             ) {

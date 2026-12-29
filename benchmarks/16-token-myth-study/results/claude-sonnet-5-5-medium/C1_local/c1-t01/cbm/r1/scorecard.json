@@ -1,0 +1,86 @@
+{
+  "timestamp_utc": "2026-12-27T23:49:35.889715+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t01",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 52.84,
+  "num_turns": 7,
+  "conversation_id": "b879f1ed-e8ee-46d9-9a6d-1fc94bc27b4d",
+  "tokens": {
+    "uncached_input_tokens": 36097,
+    "cache_read_tokens": 224970,
+    "total_prompt_tokens": 261067,
+    "cache_hit_ratio": 0.8617,
+    "output_tokens": 3498,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.22825,
+    "cost_usd_naive_uncached": 0.83567,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 861,
+    "mcp_schema_tax_pct": 0.0033,
+    "peak_context_tokens": 40547,
+    "context_at_first_edit_tokens": 39733
+  },
+  "phases": {
+    "turns_to_first_edit": 4,
+    "seconds_to_first_edit": 20.67,
+    "turns": {
+      "discovery": 4,
+      "read": 0,
+      "edit_test": 3
+    },
+    "prompt_tokens": {
+      "discovery": 140572,
+      "read": 0,
+      "edit_test": 120495
+    }
+  },
+  "tools": {
+    "total_tool_calls": 6,
+    "tool_breakdown": {
+      "run_command": 5,
+      "write_file": 1
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 0,
+    "unique_files_read": 0,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 8735,
+      "mcp": 0,
+      "file_read": 0,
+      "grep": 240
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 45,
+    "lines_deleted": 2
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

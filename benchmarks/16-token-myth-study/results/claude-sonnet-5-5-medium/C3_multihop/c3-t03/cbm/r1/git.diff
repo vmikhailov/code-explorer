@@ -1,0 +1,49 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..cddc6417 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -6,7 +6,6 @@ import { MEMBER_ROLE_UNIVERSAL_IDENTIFIER } from 'twenty-shared/constants';
+ import { isDefined } from 'twenty-shared/utils';
+ import { Repository } from 'typeorm';
+ 
+-import { ApiKeyRoleService } from 'src/engine/core-modules/api-key/services/api-key-role.service';
+ import { ApplicationService } from 'src/engine/core-modules/application/application.service';
+ import { WORKSPACE_CUSTOM_APPLICATION_ROLE_UNIVERSAL_IDENTIFIER } from 'src/engine/core-modules/application/constants/workspace-custom-application-role.constant';
+ import { type FlatApplication } from 'src/engine/core-modules/application/types/flat-application.type';
+@@ -53,7 +52,6 @@ export class RoleService {
+     @InjectRepository(WorkspaceEntity)
+     private readonly workspaceRepository: Repository<WorkspaceEntity>,
+     private readonly applicationService: ApplicationService,
+-    private readonly apiKeyRoleService: ApiKeyRoleService,
+   ) {}
+ 
+   public async getWorkspaceRoles(workspaceId: string): Promise<RoleDTO[]> {
+@@ -623,14 +621,6 @@ export class RoleService {
+     flatRoleTargetsToCreate: FlatRoleTarget[];
+     flatRoleTargetsToDelete: FlatRoleTarget[];
+   }> {
+-    const activeApiKeys = await Promise.all(
+-      roleIds.map((roleId) =>
+-        this.apiKeyRoleService.getApiKeysAssignedToRole(roleId, workspaceId),
+-      ),
+-    );
+-
+-    const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+-
+     const flatRoleTargetsToDelete = Object.values(
+       flatRoleTargetMaps.byUniversalIdentifier,
+     ).filter(
+@@ -644,10 +634,11 @@ export class RoleService {
+           (targetMetadataForeignKey) => {
+             const targetId = flatRoleTarget[targetMetadataForeignKey];
+ 
++            // The default role is only assignable to users; agents, API keys,
++            // webhooks and applications just lose their target on deletion.
+             if (
+               !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
++              targetMetadataForeignKey !== 'userWorkspaceId'
+             ) {
+               return [];
+             }

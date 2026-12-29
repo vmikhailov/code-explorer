@@ -1,0 +1,896 @@
+{
+  "gateId": "SIG-TWENTY-004",
+  "allowedViolations": 89,
+  "entries": [
+    {
+      "fingerprint": "593c3d9783f7f950ee268c60ef4f0310654161308d2944b2fb8ea974c84a354e",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/converters/from-workflow-trigger-manifest-to-trigger-or-throw.util.ts",
+      "line": 127,
+      "column": 5,
+      "symbol": "fromCronTriggerManifestOrThrow",
+      "target": "computeCronPatternFromSchedule",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a0a88f40c5fe4441447f23d00702a1a188ad8aee622dbd0c0301143b4e68e39b",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/utils/build-application-workflow-cron-trigger-cache-entries.util.ts",
+      "line": 37,
+      "column": 18,
+      "symbol": "buildApplicationWorkflowCronTriggerCacheEntries",
+      "target": "computeCronPatternFromSchedule",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "581bfd372b80c0d72d5687d06bca86deb56d37cd756605a27e859e8e80cc0475",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/utils/build-workflow-manifest-export-references.util.ts",
+      "line": 144,
+      "column": 7,
+      "symbol": "buildWorkflowManifestExportReferences",
+      "target": "computeAiAgentOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "7f5c2de4a73b31a0675f1d479b701fee3d65093e0a84b2211269efe8cbb80c8b",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/utils/compute-workflow-manifest-output-schema.util.ts",
+      "line": 39,
+      "column": 14,
+      "symbol": "computeWorkflowManifestOutputSchema",
+      "target": "computeAiAgentOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "683d799fa31cf12c595e6a0f459e1baec4048e5615226809c7a101bb3396006d",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/utils/find-workflow-step-connected-account.util.ts",
+      "line": 30,
+      "column": 14,
+      "symbol": "canConnectedAccountRunStep",
+      "target": "canConnectedAccountCreateCalendarEvents",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f4da2c4e76d7e5e1ccd6b4615ca160158dee3b2aacac085dc0087156c9be9d23",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application-manifest/utils/prepare-workflow-manifest-references.util.ts",
+      "line": 113,
+      "column": 7,
+      "symbol": "prepareWorkflowManifestReferences",
+      "target": "computeAiAgentOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4ddef80eb529fd910c946e0fe93503c63ff7746e49f4d929c89bf956c377667d",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connections/services/application-connections-list.service.ts",
+      "line": 298,
+      "column": 35,
+      "symbol": "decryptAccessToken",
+      "target": "resolveTokens",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "360527de54d751f82b22ba620a45de5709ad8677b43f05894f228a70e4068713",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 396,
+      "column": 21,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "resetAndMarkAsCalendarEventListFetchPending",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "578265e08f4dba38e27a3acf20bacab2c2130c8953cde7b4f093cba357e33b72",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 384,
+      "column": 17,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "markAsFailedInsufficientPermissionsAndFlushCalendarEventsToImport",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3028a2ca59a06f4d1fdc3c8f3472f0b316eb7a9fa2db31489ef9bca60f1949e6",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 295,
+      "column": 17,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "refreshHandleAliases",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a28bf4a46161f52d01698a65bd2a4e550c153f364be4c08c81b5370390802535",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 217,
+      "column": 19,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "removeAccountToReconnect",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "46641fa76ad10f078db18c6aa5b9ad6ad472d7374efd0151cec180e93f45cf16",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 346,
+      "column": 21,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "resetAndMarkAsMessagesListFetchPending",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "0d8e57053af96971552d585e8a037ba57cfda4e76d6764d64f6b6e30d9dedd25",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 332,
+      "column": 17,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "markAsFailed",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a67fec60b38f8c1873e5955ded68eef91b03f9d606eebac34afc42467704892b",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 316,
+      "column": 17,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "syncMessageFolders",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "6d6a81b401419985babfc7a9d4b49c6eb6b852c83b0c39aa1337236009bbd235",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 364,
+      "column": 15,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "importRecentMessages",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "31ebb8f93c0afac223ab04ecb78d34ae00ff91a830151848e7784acc450be4c1",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 194,
+      "column": 19,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "resetAndMarkAsCalendarEventListFetchPending",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "289f963148a1b463742e6e327d4a11eac45af051ca4f684b0426d1c785acfc1a",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 265,
+      "column": 17,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "refreshHandleAliases",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "42d8a5fa8c9ab02798a224ec3f1e08814db03fccf841d778cb9721e96c0e107f",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 183,
+      "column": 19,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "removeAccountToReconnect",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "45a827ccbb563130a6f4805058e82f3db276d5d77c209fbf8c5924894e36a65a",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 189,
+      "column": 19,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "resetAndMarkAsMessagesListFetchPending",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4beb3789a4a1056ca675f21dcc1d14e627f2fba8600177b1ddf82c8d7fd2e9c9",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 285,
+      "column": 17,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "syncMessageFolders",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "865dfa53c1d73faac675c53325ca5d34f7eb627cfe0cbe5b78a84d3c8daf66fd",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 324,
+      "column": 13,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "importRecentMessages",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "8c4b6191218bdb791b3bf64d99348149c7fe51008be431b4ccb72034fc793cb0",
+      "file": "packages/twenty-server/src/engine/core-modules/imap-smtp-caldav-connection/imap-smtp-caldav-connection.resolver.ts",
+      "line": 127,
+      "column": 13,
+      "symbol": "saveImapSmtpCaldavAccount",
+      "target": "upsertConnectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "e71887bc1e157e8afd3ed4076683f0a265dabd9779e34b683f875ac2c3891888",
+      "file": "packages/twenty-server/src/engine/core-modules/imap-smtp-caldav-connection/services/imap-smtp-caldav-connection.service.ts",
+      "line": 177,
+      "column": 28,
+      "symbol": "testCaldavConnection",
+      "target": "getClient",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3e708ce3d9b7068860c927cb833851b21a1de46847fa75d305f3b0cb3ecdd63a",
+      "file": "packages/twenty-server/src/engine/core-modules/imap-smtp-caldav-connection/services/imap-smtp-caldav-connection.service.ts",
+      "line": 184,
+      "column": 15,
+      "symbol": "testCaldavConnection",
+      "target": "listEventCalendars",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "57525e50d5eb27a93558c5ad05d7c9c6ab3df408b2d47de719c6edfb20598aa1",
+      "file": "packages/twenty-server/src/engine/core-modules/messaging/timeline-messaging.resolver.ts",
+      "line": 282,
+      "column": 11,
+      "symbol": "dismissReconnectAccountBanner",
+      "target": "removeAccountToReconnect",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "9d4860dd538f70a52452bd59bbe7447dd6c5df897508da51448e2fffcf8c4389",
+      "file": "packages/twenty-server/src/engine/core-modules/onboarding/onboarding.resolver.ts",
+      "line": 52,
+      "column": 12,
+      "symbol": "getInviteSuggestions",
+      "target": "getOrComputeSuggestions",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "73e0163e4b1d5cefca7eeae694e228aa16ef5677dbf53d413bb6a718625f1ae7",
+      "file": "packages/twenty-server/src/engine/core-modules/onboarding/onboarding.service.ts",
+      "line": 644,
+      "column": 17,
+      "symbol": "setOnboardingInviteTeamPendingFromInviteSuggestions",
+      "target": "getOrComputeSuggestions",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "55fdba7ddd13e316980197f6fadbdf8fe7b214665328a52e63521cae08c782ca",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/calendar-tool/create-calendar-event-tool.ts",
+      "line": 37,
+      "column": 15,
+      "symbol": "execute",
+      "target": "composeCalendarEvent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "e6c98ed4007bffde754fee97cdc7078dc66f29ab0df95e32236c1c3ab5d5edae",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/calendar-tool/create-calendar-event-tool.ts",
+      "line": 55,
+      "column": 15,
+      "symbol": "execute",
+      "target": "createComposedCalendarEvent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "90d380a8e7af00ebd4fd8ac1935c806283af7dc240182b7e2274c41e6b7ad704",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/calendar-tool/create-calendar-event-tool.ts",
+      "line": 57,
+      "column": 13,
+      "symbol": "execute",
+      "target": "persistCalendarEvent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "5a59d48d099fbc564f4ecab4822b078cc66aa36faaef3a46146a594be37c4a77",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/draft-email-tool.ts",
+      "line": 117,
+      "column": 11,
+      "symbol": "createDraft",
+      "target": "createDraft",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a7f3edab6008edfed697a738d5d81635ea1e2c1baed16f0c90a17e6ad4151680",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/send-email-tool.ts",
+      "line": 52,
+      "column": 32,
+      "symbol": "execute",
+      "target": "sendComposedEmail",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "358cadc1aced59938ae84d26ef9907ec5a49aa2d165372e533a38f9ebe7f5a34",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/send-email-tool.ts",
+      "line": 55,
+      "column": 17,
+      "symbol": "execute",
+      "target": "persistSentMessage",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "fcf1a218d79764aa6606265e11157b9a261ac2c18bc69a65278fe98eba97b617",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/controllers/workflow-trigger.controller.ts",
+      "line": 144,
+      "column": 39,
+      "symbol": "runWorkflow",
+      "target": "run",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "591b76e6162f0d3ee862580dc184c09b9e4f6f54c6b9b45a5a75ed45504fc20a",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-builder.resolver.ts",
+      "line": 78,
+      "column": 12,
+      "symbol": "computeStepOutputSchema",
+      "target": "computeStepOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "8c2b1a7203ac795ed59f8995153fab043c333ff039b257da7775e887b91ac92d",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-trigger.resolver.ts",
+      "line": 58,
+      "column": 12,
+      "symbol": "stopWorkflowRun",
+      "target": "stopWorkflowRun",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "c7380bd36fe2aa71ffb389978364e895c9542cf30fea4b44b1b936b4612c8ec1",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-trigger.resolver.ts",
+      "line": 70,
+      "column": 12,
+      "symbol": "retryWorkflowRun",
+      "target": "retryWorkflowRun",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "962aa20c22f2cfbafd613806df7743923488f13a960eba53ff1841049266bc64",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 153,
+      "column": 10,
+      "symbol": "updateWorkflowRunStep",
+      "target": "canUpdateWorkflowRunStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "c399fe3a0988063b40892b3d9f74c7ca347e41848e0bcda1a3aa4580ca106731",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 163,
+      "column": 11,
+      "symbol": "updateWorkflowRunStep",
+      "target": "updateWorkflowRunStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "1c8e99ba6d78a2df3126eff1b2ff6ebe81a2884517e9021fdfd3e3c490f882ea",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 148,
+      "column": 13,
+      "symbol": "updateWorkflowRunStep",
+      "target": "getWorkflowRunOrFail",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ac3792206e6a119509ebae54ab76e75d4ff2b905428ddfbb540d2020b45af03e",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 187,
+      "column": 11,
+      "symbol": "submitFormStep",
+      "target": "submitFormStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "072967f13622f024e506849f676a4c5755571bf825f0f278e810967f07fb127b",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 248,
+      "column": 26,
+      "symbol": "testWorkflowCodeStep",
+      "target": "run",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "66207d8009796728675f02ed57cc1823dc6d3892453ab8c40611e10b707da836",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/resolvers/workflow-version-step.resolver.ts",
+      "line": 320,
+      "column": 15,
+      "symbol": "assertWorkflowRunIsReadableByRequesterOrThrow",
+      "target": "isWorkflowRunReadableByRequester",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "0c0cee5769da53becd9a585fbeda216be17100b29ab92b9aa1a78e769321bf8c",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 122,
+      "column": 11,
+      "symbol": "validateCoreWorkflowVersion",
+      "target": "assertWorkflowVersionIsActivableOrThrow",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "7678f478cdd9e4ba34c3221c99d25d86d75d9f65fa1402ddedd97961e52b6dd4",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 180,
+      "column": 13,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "getFlatEntityMaps",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "6a59159da3153317f32fa712432b12c2d233157fd2caa938d0bf4f3c847164bf",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 150,
+      "column": 11,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "assertWorkflowVersionIsActivableOrThrow",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "34f0f13be31e2148bd73411328fd7f690971b55834c5ebdbef20af8145dacf1f",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 188,
+      "column": 11,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "buildCodeStepsFromSourceForSteps",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ad8f3ec2f7114d4104a9a8b0b882eaa568f4d0beac37c6d02651a929a50276cb",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 193,
+      "column": 11,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "switchCodeStepLogicFunctionsToPrebuilt",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "031c143ae408fd01fd34ad85eb5e3448c19d2cb14eea9eb6dc7c446a82ffd567",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 182,
+      "column": 5,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "assertPickRecordLoadBalanceConfigIsValid",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "e17770dd7ee54fa9ff964010677bcfdf40b6a1ddb507c5cdea35ff5a40bb072f",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 165,
+      "column": 5,
+      "symbol": "activateCoreWorkflowVersion",
+      "target": "assertVersionCanBeActivated",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "0ee9616577598e852bb6546770667d137378eb175ceb38a49297acbc09f04be6",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 589,
+      "column": 11,
+      "symbol": "writeCronTriggerCacheEntry",
+      "target": "publishCronTriggerCacheEntry",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4a7e12aa663abab51b6266c5a4370f41daf155db965aa2c12ac33e9bac3125be",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 581,
+      "column": 16,
+      "symbol": "writeCronTriggerCacheEntry",
+      "target": "computeCronPatternFromSchedule",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "19b02230034a0d117b4a9ca2f2965c59ae92387ef22fe6a5958a1e7d65f2e960",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 651,
+      "column": 19,
+      "symbol": "createOrUpdateCommandMenuItem",
+      "target": "getWorkflowCommandMenuItemLabel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3ba63af0327b089532a5c2c61f35e023c53447261e2aaa4aa6854534787d8cf8",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-lifecycle.workspace-service.ts",
+      "line": 755,
+      "column": 19,
+      "symbol": "resolveManualTriggerAvailability",
+      "target": "getFlatEntityMaps",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "98eed89c6dc8dd68cb66504599075c3be8e5b730450162ee4680ec1613b663ab",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-mutation.workspace-service.ts",
+      "line": 221,
+      "column": 15,
+      "symbol": "deleteClonedStepResources",
+      "target": "runWorkflowVersionStepDeletionSideEffects",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "52ba65cf19976daa06568b5d1c7bb106c6979e52c507fa37980ed57a5a5b4960",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-mutation.workspace-service.ts",
+      "line": 287,
+      "column": 21,
+      "symbol": "createWorkflowWithContent",
+      "target": "assembleWorkflowVersionContent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "80f2d90be405528ce812f5153c228e6632304ef5659268f15604bb4ce887e1a0",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-mutation.workspace-service.ts",
+      "line": 389,
+      "column": 12,
+      "symbol": "cloneVersionContent",
+      "target": "remapDuplicatedStepDestinations",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "fcdac8439fbb8a582e4403d86623c666379a0880a9fbe5f25912ce966e47d1d4",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-mutation.workspace-service.ts",
+      "line": 372,
+      "column": 17,
+      "symbol": "cloneVersionContent",
+      "target": "cloneStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "940c0364f71cae8d7537f293010462d6a806dd11739592d1a58ee7aa14ea3f34",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-mutation.workspace-service.ts",
+      "line": 477,
+      "column": 19,
+      "symbol": "syncCommandMenuItemLabelFromCore",
+      "target": "getWorkflowCommandMenuItemLabel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "77f5515f5b3600aa10a0c021d1f423509e489561e54d937e5c8d01cb7fdb0242",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 123,
+      "column": 12,
+      "symbol": "createStep",
+      "target": "computeWorkflowVersionStepChanges",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f47316b151bdbd58ef24cd0122a6a6e7021ea3af367f2a178d93477d1749c238",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 104,
+      "column": 46,
+      "symbol": "createStep",
+      "target": "insertStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "5ff70c574ea62821a61476651211603383fe6db20123afdd76cfb95e29bcf03e",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 94,
+      "column": 13,
+      "symbol": "createStep",
+      "target": "runStepCreationSideEffectsAndBuildStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "b4e518ee6e794a62f26b99a7af175e1432a1ffed2a16647271c4599533cd7951",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 182,
+      "column": 12,
+      "symbol": "duplicateStep",
+      "target": "computeWorkflowVersionStepChanges",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a5d6cc74f322b8b2fecf66c1612e03d7bb4874a834d1bdcdc994f4ed32ef2474",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 167,
+      "column": 46,
+      "symbol": "duplicateStep",
+      "target": "insertStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "7a1c843169096c1f8b3d94ee1fb3c1e87e47aa096901bfb7dc39dd369243bb45",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 157,
+      "column": 13,
+      "symbol": "duplicateStep",
+      "target": "cloneStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "9fa02263dd749a707c64f78d29264e90b2b262b3bc1842af8f423d88024d4fb9",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 163,
+      "column": 7,
+      "symbol": "duplicateStep",
+      "target": "markStepAsDuplicate",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "163640ef4560d0964f422f737c83a3862c8a291f340cfdcc2b7927c0595a07ae",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 226,
+      "column": 7,
+      "symbol": "updateStep",
+      "target": "isWorkflowAiAgentStepKindChanged",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a2298532bec4c696ba728f20feae96ca62f2e8e02368b9a6298e0a3df0166e74",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 261,
+      "column": 15,
+      "symbol": "updateStep",
+      "target": "runWorkflowVersionStepDeletionSideEffects",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f456220dfd002a979e0cd0d412ddf6bf30bfaccc5f516e8c0165be93c6894024",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 386,
+      "column": 12,
+      "symbol": "deleteStep",
+      "target": "computeWorkflowVersionStepChanges",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "488a7e2747658e52b37162a14ce2a68e81c7ef910508476549d7b54e5173ba34",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 356,
+      "column": 62,
+      "symbol": "deleteStep",
+      "target": "removeStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "cfda3d9545dd29bdd1de1c6974b4b9be79a3296123fa453449d2d00e2e0389ce",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 377,
+      "column": 9,
+      "symbol": "deleteStep",
+      "target": "runWorkflowVersionStepDeletionSideEffects",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "d2384cf3209a1e3fe013ae38776b7010b9ed50171f2ad93bfb0b1eb0831180b2",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 423,
+      "column": 14,
+      "symbol": "createEdge",
+      "target": "computeWorkflowVersionStepChanges",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3f732502aa6d0d255c700c1b356477db6488958dbc78c62b64bdd57c459a6b60",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 414,
+      "column": 30,
+      "symbol": "createEdge",
+      "target": "addEdgeToWorkflowVersionContent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "d8d1b36fbcd70e128652fa2081caf3e44aa45f49c917e56e10afe0a09e51249a",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 480,
+      "column": 16,
+      "symbol": "deleteEdge",
+      "target": "computeWorkflowVersionStepChanges",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a7381162af7628f84941006542e6507c45257ff599a25e115442d377f4852efa",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 526,
+      "column": 50,
+      "symbol": "deleteEdge",
+      "target": "buildSourceStepWithRemovedEdge",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "1d31ec28635f5b5cda61d5c26a6cb682c752e3a7e01321ecab59402701d33dba",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 461,
+      "column": 5,
+      "symbol": "deleteEdge",
+      "target": "assertEdgeConnectionOptionsAreSupported",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "07424d24d66cab6234bf626bb4ac0f4209f8e4b1b298818ab4289e1f7093223d",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 581,
+      "column": 10,
+      "symbol": "updatePositions",
+      "target": "applyWorkflowStepPositions",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "5a8aa39e56a896dd45e7a8c591609cbe229901df1b03695c7dd978d41409de7a",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 603,
+      "column": 18,
+      "symbol": "autoLayoutCoreWorkflowVersion",
+      "target": "computeWorkflowStepPositions",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "d878ff188fb9fff97c25fca782f46c1e8e1b5c4b6563e22bcfc656c5925789e0",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 657,
+      "column": 15,
+      "symbol": "createDraftFromCoreWorkflowVersion",
+      "target": "createDraftStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "c937e0c99c521d24db91bdb3093aa1cafdd5597451cbb6b6dbc64d9ce69917be",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 731,
+      "column": 22,
+      "symbol": "rebuildStepForTypeChange",
+      "target": "getNextStepIdsForStepTypeChange",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "de0bbfc965a94177aa89eb02d9e06099117b76b1c8f7c892b3641e0c360b90b9",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-mutation.workspace-service.ts",
+      "line": 718,
+      "column": 13,
+      "symbol": "rebuildStepForTypeChange",
+      "target": "runStepCreationSideEffectsAndBuildStep",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "1b2dde76be778c39af1d38cde94244634a69753c217428bfc7fcfc8bb5d6f249",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-run.service.ts",
+      "line": 52,
+      "column": 12,
+      "symbol": "run",
+      "target": "run",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "375d606f36933a467ffab267b865ffd6b4fac91e9a9caa8b33ed913ae67ee201",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-run.service.ts",
+      "line": 47,
+      "column": 7,
+      "symbol": "run",
+      "target": "buildWorkflowRunTriggerContext",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3c4bf8f866ab55cae26f27262c64e0b15e3ee9abe541faebdc880e213edbb255",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-write.service.ts",
+      "line": 191,
+      "column": 13,
+      "symbol": "writeContent",
+      "target": "enrichStepsOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "8b2092a3a8dcb8780ec15b6d71e2afd74ca87e9812d92d98b65bc005fa17fb8a",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-write.service.ts",
+      "line": 322,
+      "column": 13,
+      "symbol": "createDraftCoreWorkflowVersion",
+      "target": "enrichStepsOutputSchema",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "1192e051012521f9cbb835eb9980e152ae84466a63473a20fd26c3b2c7196483",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-write.service.ts",
+      "line": 390,
+      "column": 15,
+      "symbol": "assertContentIsNotMalformed",
+      "target": "getFlatEntityMaps",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ac8b8139602bf47d388335497188e5d56e77d9abb933b92374456551c7abadc3",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/core-workflow-version-write.service.ts",
+      "line": 393,
+      "column": 7,
+      "symbol": "assertContentIsNotMalformed",
+      "target": "assertWorkflowVersionIsNotMalformedOrThrow",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "83c012862b6902941d5e6da35c094cc5dca3e7f7ad4e5340d32cf5095da39ba2",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/services/workflow-version-core-sync.service.ts",
+      "line": 307,
+      "column": 13,
+      "symbol": "publishCronTriggerCacheEntries",
+      "target": "publishCronTriggerCacheEntry",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "aaa37a572ce8e1c0c17f8b121e2b250cb33eaaad07edeb2c101b2995d78a36af",
+      "file": "packages/twenty-server/src/engine/core-modules/workflow/utils/compute-automated-trigger-from-workflow-version.util.ts",
+      "line": 48,
+      "column": 30,
+      "symbol": "computeAutomatedTriggerFromWorkflowVersion",
+      "target": "computeCronPatternFromSchedule",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    }
+  ]
+}

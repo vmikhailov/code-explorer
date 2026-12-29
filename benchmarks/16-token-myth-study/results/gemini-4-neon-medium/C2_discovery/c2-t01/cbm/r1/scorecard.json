@@ -1,0 +1,98 @@
+{
+  "timestamp_utc": "2026-12-28T08:25:59.520815+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t01",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 192.19,
+  "num_turns": 16,
+  "conversation_id": "8d388344-f161-43c1-950a-0615b8dc4ce0",
+  "tokens": {
+    "uncached_input_tokens": 72451,
+    "cache_read_tokens": 879021,
+    "total_prompt_tokens": 951472,
+    "cache_hit_ratio": 0.9239,
+    "output_tokens": 15192,
+    "thinking_tokens": 6594,
+    "cost_usd_actual": 0.62876,
+    "cost_usd_naive_uncached": 2.60656,
+    "mcp_schema_tokens_per_turn": 99,
+    "mcp_schema_tax_total": 1584,
+    "mcp_schema_tax_pct": 0.0017,
+    "peak_context_tokens": 85745,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 8,
+      "read": 8,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 435401,
+      "read": 516071,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 57,
+    "tool_breakdown": {
+      "read_file": 16,
+      "run_command": 38,
+      "call_mcp_tool": 3
+    },
+    "mcp_calls_total": 3,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_code": 1,
+      "bench_cbm:search_graph": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 16,
+    "unique_files_read": 14,
+    "wasted_files_read": 14,
+    "grep_calls_after_mcp": 36,
+    "re_grep_count": 23,
+    "re_grep_rate": 7.6667,
+    "output_bytes": {
+      "total": 149426,
+      "mcp": 4992,
+      "file_read": 340,
+      "grep": 144094
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 11,
+    "gt_matched": 11,
+    "false_positives": 1,
+    "recall": 1.0,
+    "precision": 0.9167,
+    "f1": 0.9565,
+    "missed": [],
+    "extra": [
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/utils/seed-workspace.util.ts"
+    ],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

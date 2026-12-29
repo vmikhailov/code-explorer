@@ -1,0 +1,298 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/api-key/api-key.resolver.ts b/packages/twenty-server/src/engine/core-modules/api-key/api-key.resolver.ts
+index 30dd7016..49c52a8f 100644
+--- a/packages/twenty-server/src/engine/core-modules/api-key/api-key.resolver.ts
++++ b/packages/twenty-server/src/engine/core-modules/api-key/api-key.resolver.ts
+@@ -145,12 +145,12 @@ export class ApiKeyResolver {
+     }
+   }
+ 
+-  @ResolveField(() => RoleDTO)
++  @ResolveField(() => RoleDTO, { nullable: true })
+   async role(
+     @Parent() apiKey: ApiKeyEntity,
+     @AuthWorkspace() workspace: WorkspaceEntity,
+-  ): Promise<RoleDTO> {
+-    return this.apiKeyRoleService.getRoleDtoByApiKeyId({
++  ): Promise<RoleDTO | null> {
++    return this.apiKeyRoleService.findRoleDtoByApiKeyId({
+       apiKeyId: apiKey.id,
+       workspaceId: workspace.id,
+     });
+diff --git a/packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts b/packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts
+index ee285b72..e49f6b8f 100644
+--- a/packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts
+@@ -82,6 +82,37 @@ export class ApiKeyRoleService {
+     return roleId;
+   }
+ 
++  async findRoleDtoByApiKeyId({
++    apiKeyId,
++    workspaceId,
++  }: {
++    apiKeyId: string;
++    workspaceId: string;
++  }): Promise<RoleDTO | null> {
++    const { apiKeyRoleMap, flatRoleMaps } =
++      await this.workspaceCacheService.getOrRecompute(workspaceId, [
++        'apiKeyRoleMap',
++        'flatRoleMaps',
++      ]);
++
++    const roleId = apiKeyRoleMap[apiKeyId];
++
++    if (!isDefined(roleId)) {
++      return null;
++    }
++
++    const flatRole = findFlatEntityByIdInFlatEntityMaps({
++      flatEntityId: roleId,
++      flatEntityMaps: flatRoleMaps,
++    });
++
++    if (!isDefined(flatRole)) {
++      return null;
++    }
++
++    return fromFlatRoleToRoleDto(flatRole);
++  }
++
+   async getRoleDtoByApiKeyId({
+     apiKeyId,
+     workspaceId,
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..e7e0906b 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -6,13 +6,11 @@ import { MEMBER_ROLE_UNIVERSAL_IDENTIFIER } from 'twenty-shared/constants';
+ import { isDefined } from 'twenty-shared/utils';
+ import { Repository } from 'typeorm';
+ 
+-import { ApiKeyRoleService } from 'src/engine/core-modules/api-key/services/api-key-role.service';
+ import { ApplicationService } from 'src/engine/core-modules/application/application.service';
+ import { WORKSPACE_CUSTOM_APPLICATION_ROLE_UNIVERSAL_IDENTIFIER } from 'src/engine/core-modules/application/constants/workspace-custom-application-role.constant';
+ import { type FlatApplication } from 'src/engine/core-modules/application/types/flat-application.type';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import { WorkspaceManyOrAllFlatEntityMapsCacheService } from 'src/engine/metadata-modules/flat-entity/services/workspace-many-or-all-flat-entity-maps-cache.service';
+-import { type AllFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/types/all-flat-entity-maps.type';
+ import { findFlatEntityByIdInFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps.util';
+ import { findFlatEntityByIdInFlatEntityMapsOrThrow } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps-or-throw.util';
+ import { findFlatEntityByUniversalIdentifier } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-universal-identifier.util';
+@@ -22,8 +20,6 @@ import { buildWorkspaceCustomApplicationFlatRole } from 'src/engine/metadata-mod
+ import { fromCreateRoleInputToFlatRoleToCreate } from 'src/engine/metadata-modules/flat-role/utils/from-create-role-input-to-flat-role-to-create.util';
+ import { fromDeleteRoleInputToFlatRoleOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-delete-role-input-to-flat-role-or-throw.util';
+ import { fromUpdateRoleInputToFlatRoleToUpdateOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-update-role-input-to-flat-role-to-update-or-throw.util';
+-import { ROLE_TARGET_FOREIGN_KEY_PROPERTIES } from 'src/engine/metadata-modules/flat-role-target/constants/role-target-foreign-key-properties.constant';
+-import { type FlatRoleTarget } from 'src/engine/metadata-modules/flat-role-target/types/flat-role-target.type';
+ import { fromFlatFieldPermissionToFieldPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-field-permission-to-field-permission-dto.util';
+ import { fromFlatObjectPermissionToObjectPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-object-permission-to-object-permission-dto.util';
+ import { MEMBER_ROLE_LABEL } from 'src/engine/permissions/role/constants/member-role-label.constants';
+@@ -35,13 +31,13 @@ import {
+ import { type CreateRoleInput } from 'src/engine/metadata-modules/role/dtos/create-role.input';
+ import { RoleDTO } from 'src/engine/metadata-modules/role/dtos/role.dto';
+ import { type UpdateRoleInput } from 'src/engine/metadata-modules/role/dtos/update-role.input';
++import { buildRoleTargetsForRoleDeletion } from 'src/engine/metadata-modules/role/utils/build-role-targets-for-role-deletion.util';
+ import { fromFlatRoleToRoleDto } from 'src/engine/metadata-modules/role/utils/fromFlatRoleToRoleDto.util';
+ import {
+   validateRoleDeletionDoesNotLockOutActorOrThrow,
+   validateRoleUpdateDoesNotLockOutActorOrThrow,
+ } from 'src/engine/metadata-modules/role/utils/validate-role-mutation-does-not-lock-out-actor.util';
+ import { fromFlatRolePermissionFlagToRolePermissionFlagDto } from 'src/engine/metadata-modules/role-permission-flag/utils/from-flat-role-permission-flag-to-role-permission-flag-dto.util';
+-import { fromCreateRoleTargetInputToFlatRoleTargetToCreate } from 'src/engine/metadata-modules/role-target/utils/from-create-role-target-input-to-flat-role-target-to-create.util';
+ import { WorkspaceMigrationBuilderException } from 'src/engine/workspace-manager/workspace-migration/exceptions/workspace-migration-builder-exception';
+ import { WorkspaceMigrationValidateBuildAndRunService } from 'src/engine/workspace-manager/workspace-migration/services/workspace-migration-validate-build-and-run-service';
+ 
+@@ -53,7 +49,6 @@ export class RoleService {
+     @InjectRepository(WorkspaceEntity)
+     private readonly workspaceRepository: Repository<WorkspaceEntity>,
+     private readonly applicationService: ApplicationService,
+-    private readonly apiKeyRoleService: ApiKeyRoleService,
+   ) {}
+ 
+   public async getWorkspaceRoles(workspaceId: string): Promise<RoleDTO[]> {
+@@ -364,16 +359,11 @@ export class RoleService {
+     const resolvedOwnerFlatApplication =
+       ownerFlatApplication ?? workspaceCustomFlatApplication;
+ 
+-    const { flatRoleMaps, flatRoleTargetMaps, flatAgentMaps, flatWebhookMaps } =
++    const { flatRoleMaps, flatRoleTargetMaps } =
+       await this.flatEntityMapsCacheService.getOrRecomputeManyOrAllFlatEntityMaps(
+         {
+           workspaceId,
+-          flatMapsKeys: [
+-            'flatRoleMaps',
+-            'flatRoleTargetMaps',
+-            'flatAgentMaps',
+-            'flatWebhookMaps',
+-          ],
++          flatMapsKeys: ['flatRoleMaps', 'flatRoleTargetMaps'],
+         },
+       );
+ 
+@@ -422,15 +412,13 @@ export class RoleService {
+     }
+ 
+     const { flatRoleTargetsToCreate, flatRoleTargetsToDelete } =
+-      await this.buildRoleTargetsRebindToDefaultRole({
++      buildRoleTargetsForRoleDeletion({
+         roleIds: ids,
+         defaultRoleId,
+         workspaceId,
+         workspaceCustomFlatApplication,
+         flatRoleTargetMaps,
+         flatRoleMaps,
+-        flatAgentMaps,
+-        flatWebhookMaps,
+       });
+ 
+     const validateAndBuildResult =
+@@ -601,76 +589,4 @@ export class RoleService {
+       ownerFlatApplication,
+     });
+   }
+-
+-  private async buildRoleTargetsRebindToDefaultRole({
+-    roleIds,
+-    defaultRoleId,
+-    workspaceId,
+-    workspaceCustomFlatApplication,
+-    flatRoleTargetMaps,
+-    flatRoleMaps,
+-    flatAgentMaps,
+-    flatWebhookMaps,
+-  }: {
+-    roleIds: string[];
+-    defaultRoleId: string;
+-    workspaceId: string;
+-    workspaceCustomFlatApplication: FlatApplication;
+-  } & Pick<
+-    AllFlatEntityMaps,
+-    'flatRoleTargetMaps' | 'flatRoleMaps' | 'flatAgentMaps' | 'flatWebhookMaps'
+-  >): Promise<{
+-    flatRoleTargetsToCreate: FlatRoleTarget[];
+-    flatRoleTargetsToDelete: FlatRoleTarget[];
+-  }> {
+-    const activeApiKeys = await Promise.all(
+-      roleIds.map((roleId) =>
+-        this.apiKeyRoleService.getApiKeysAssignedToRole(roleId, workspaceId),
+-      ),
+-    );
+-
+-    const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+-
+-    const flatRoleTargetsToDelete = Object.values(
+-      flatRoleTargetMaps.byUniversalIdentifier,
+-    ).filter(
+-      (flatRoleTarget): flatRoleTarget is FlatRoleTarget =>
+-        isDefined(flatRoleTarget) && roleIds.includes(flatRoleTarget.roleId),
+-    );
+-
+-    const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+-      (flatRoleTarget) =>
+-        ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+-          (targetMetadataForeignKey) => {
+-            const targetId = flatRoleTarget[targetMetadataForeignKey];
+-
+-            if (
+-              !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
+-            ) {
+-              return [];
+-            }
+-
+-            return [
+-              fromCreateRoleTargetInputToFlatRoleTargetToCreate({
+-                createRoleTargetInput: {
+-                  roleId: defaultRoleId,
+-                  targetId,
+-                  targetMetadataForeignKey,
+-                },
+-                workspaceId,
+-                flatRoleTargetMaps,
+-                flatRoleMaps,
+-                flatAgentMaps,
+-                flatWebhookMaps,
+-                flatApplication: workspaceCustomFlatApplication,
+-              }).flatRoleTargetToCreate,
+-            ];
+-          },
+-        ),
+-    );
+-
+-    return { flatRoleTargetsToCreate, flatRoleTargetsToDelete };
+-  }
+ }
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts b/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
+index fd95d313..76c1d5ab 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/tools/delete-role.tool.ts
+@@ -17,7 +17,7 @@ const deleteRoleInputSchema = z.object({
+   name: 'delete_role',
+   category: ToolCategory.ROLE,
+   accessPolicy: ROLE_WRITE_ACCESS_POLICY,
+-  description: `Delete a role. Members, agents and API keys assigned to it are reassigned to the workspace default role.
++  description: `Delete a role. Members assigned to it are reassigned to the workspace default role, while non-user targets (agents, API keys, webhooks, applications) are unassigned.
+ 
+ System-managed roles (isEditable=false, like Admin), the workspace default role, and roles you are assigned to cannot be deleted.`,
+ })
+diff --git a/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts b/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
+index 62561468..60049d27 100644
+--- a/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
++++ b/packages/twenty-server/test/integration/metadata/suites/role/successful-delete-one-role.integration-spec.ts
+@@ -11,7 +11,6 @@ import { findOneRoleByLabel } from 'test/integration/metadata/suites/role/utils/
+ import { updateWorkspaceMemberRole } from 'test/integration/metadata/suites/role/utils/update-workspace-member-role.util';
+ import { makeMetadataApiRequest } from 'test/integration/metadata/suites/utils/make-metadata-api-request.util';
+ 
+-import { RoleTargetExceptionCode } from 'src/engine/metadata-modules/role/exceptions/role-target.exception';
+ import { USER_WORKSPACE_DATA_SEED_IDS } from 'src/engine/workspace-manager/dev-seeder/core/utils/seed-user-workspaces.util';
+ import { WORKSPACE_MEMBER_DATA_SEED_IDS } from 'src/engine/workspace-manager/dev-seeder/data/constants/workspace-member-data-seeds.constant';
+ 
+@@ -199,32 +198,7 @@ describe('Role deletion with targets still assigned', () => {
+     );
+   });
+ 
+-  it('should refuse the deletion without moving any target when one cannot move to the default role', async () => {
+-    const { errors } = await deleteOneRole({
+-      expectToFail: true,
+-      input: { idToDelete: roleId },
+-    });
+-
+-    expect(
+-      errors?.[0]?.extensions?.errors?.roleTarget?.[0]?.errors?.[0]?.code,
+-    ).toBe(RoleTargetExceptionCode.ROLE_CANNOT_BE_ASSIGNED_TO_ENTITY);
+-    expect(await findJonyRoleTargets()).toEqual([{ roleId }]);
+-  });
+-
+-  it('should move members to the default role once the blocking API key is revoked', async () => {
+-    const revokeResponse = await makeMetadataApiRequest({
+-      query: gql`
+-        mutation RevokeApiKey($input: RevokeApiKeyInput!) {
+-          revokeApiKey(input: $input) {
+-            id
+-          }
+-        }
+-      `,
+-      variables: { input: { id: apiKeyId } },
+-    });
+-
+-    expect(revokeResponse.body.errors).toBeUndefined();
+-
++  it('should move members to the default role and unassign non-user targets when deleting the role', async () => {
+     const { data, errors } = await deleteOneRole({
+       expectToFail: false,
+       input: { idToDelete: roleId },
+@@ -233,5 +207,13 @@ describe('Role deletion with targets still assigned', () => {
+     expect(errors).toBeUndefined();
+     expect(data.deleteOneRole).toBe(roleId);
+     expect(await findJonyRoleTargets()).toEqual([{ roleId: memberRoleId }]);
++
++    const apiKeyRoleTargets: { roleId: string }[] =
++      await global.testDataSource.query(
++        `SELECT "roleId" FROM core."roleTarget" WHERE "apiKeyId" = $1`,
++        [apiKeyId],
++      );
++
++    expect(apiKeyRoleTargets).toEqual([]);
+   });
+ });

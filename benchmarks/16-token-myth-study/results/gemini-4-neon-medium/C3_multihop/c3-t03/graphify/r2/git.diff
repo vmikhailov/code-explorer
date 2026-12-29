@@ -1,0 +1,83 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..d714a335 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -22,7 +22,6 @@ import { buildWorkspaceCustomApplicationFlatRole } from 'src/engine/metadata-mod
+ import { fromCreateRoleInputToFlatRoleToCreate } from 'src/engine/metadata-modules/flat-role/utils/from-create-role-input-to-flat-role-to-create.util';
+ import { fromDeleteRoleInputToFlatRoleOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-delete-role-input-to-flat-role-or-throw.util';
+ import { fromUpdateRoleInputToFlatRoleToUpdateOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-update-role-input-to-flat-role-to-update-or-throw.util';
+-import { ROLE_TARGET_FOREIGN_KEY_PROPERTIES } from 'src/engine/metadata-modules/flat-role-target/constants/role-target-foreign-key-properties.constant';
+ import { type FlatRoleTarget } from 'src/engine/metadata-modules/flat-role-target/types/flat-role-target.type';
+ import { fromFlatFieldPermissionToFieldPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-field-permission-to-field-permission-dto.util';
+ import { fromFlatObjectPermissionToObjectPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-object-permission-to-object-permission-dto.util';
+@@ -639,36 +638,41 @@ export class RoleService {
+     );
+ 
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+-      (flatRoleTarget) =>
+-        ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+-          (targetMetadataForeignKey) => {
+-            const targetId = flatRoleTarget[targetMetadataForeignKey];
+-
+-            if (
+-              !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
+-            ) {
+-              return [];
++      (flatRoleTarget) => {
++        // Only users and active API keys require a role; agents, webhooks, and
++        // applications can be unassigned rather than failing default-role validation.
++        const targetToRebind = isDefined(flatRoleTarget.userWorkspaceId)
++          ? {
++              targetId: flatRoleTarget.userWorkspaceId,
++              targetMetadataForeignKey: 'userWorkspaceId' as const,
+             }
+-
+-            return [
+-              fromCreateRoleTargetInputToFlatRoleTargetToCreate({
+-                createRoleTargetInput: {
+-                  roleId: defaultRoleId,
+-                  targetId,
+-                  targetMetadataForeignKey,
+-                },
+-                workspaceId,
+-                flatRoleTargetMaps,
+-                flatRoleMaps,
+-                flatAgentMaps,
+-                flatWebhookMaps,
+-                flatApplication: workspaceCustomFlatApplication,
+-              }).flatRoleTargetToCreate,
+-            ];
+-          },
+-        ),
++          : isDefined(flatRoleTarget.apiKeyId) &&
++              activeApiKeyIds.has(flatRoleTarget.apiKeyId)
++            ? {
++                targetId: flatRoleTarget.apiKeyId,
++                targetMetadataForeignKey: 'apiKeyId' as const,
++              }
++            : null;
++
++        if (!isDefined(targetToRebind)) {
++          return [];
++        }
++
++        return [
++          fromCreateRoleTargetInputToFlatRoleTargetToCreate({
++            createRoleTargetInput: {
++              roleId: defaultRoleId,
++              ...targetToRebind,
++            },
++            workspaceId,
++            flatRoleTargetMaps,
++            flatRoleMaps,
++            flatAgentMaps,
++            flatWebhookMaps,
++            flatApplication: workspaceCustomFlatApplication,
++          }).flatRoleTargetToCreate,
++        ];
++      },
+     );
+ 
+     return { flatRoleTargetsToCreate, flatRoleTargetsToDelete };

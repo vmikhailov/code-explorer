@@ -1,0 +1,87 @@
+{
+  "timestamp_utc": "2026-12-28T00:33:19.168244+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t03",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 68.3,
+  "num_turns": 5,
+  "conversation_id": "987b20e5-08b3-475b-95af-69f8cbc97686",
+  "tokens": {
+    "uncached_input_tokens": 28807,
+    "cache_read_tokens": 146875,
+    "total_prompt_tokens": 175682,
+    "cache_hit_ratio": 0.836,
+    "output_tokens": 3301,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.18,
+    "cost_usd_naive_uncached": 0.57656,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 615,
+    "mcp_schema_tax_pct": 0.0035,
+    "peak_context_tokens": 37939,
+    "context_at_first_edit_tokens": 37612
+  },
+  "phases": {
+    "turns_to_first_edit": 3,
+    "seconds_to_first_edit": 24.86,
+    "turns": {
+      "discovery": 2,
+      "read": 1,
+      "edit_test": 2
+    },
+    "prompt_tokens": {
+      "discovery": 65002,
+      "read": 35129,
+      "edit_test": 75551
+    }
+  },
+  "tools": {
+    "total_tool_calls": 6,
+    "tool_breakdown": {
+      "run_command": 2,
+      "read_file": 2,
+      "edit_file": 2
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 2,
+    "unique_files_read": 2,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 510,
+      "mcp": 0,
+      "file_read": 41,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 124,
+    "lines_deleted": 1
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

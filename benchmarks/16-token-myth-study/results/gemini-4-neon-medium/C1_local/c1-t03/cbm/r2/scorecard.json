@@ -1,0 +1,92 @@
+{
+  "timestamp_utc": "2026-12-28T07:33:21.899690+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t03",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "gemini-4-neon-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 157.41,
+  "num_turns": 14,
+  "conversation_id": "064ba534-9b87-45f0-88e6-e5931043017c",
+  "tokens": {
+    "uncached_input_tokens": 59353,
+    "cache_read_tokens": 393626,
+    "total_prompt_tokens": 452979,
+    "cache_hit_ratio": 0.869,
+    "output_tokens": 8669,
+    "thinking_tokens": 4778,
+    "cost_usd_actual": 0.37682,
+    "cost_usd_naive_uncached": 1.26248,
+    "mcp_schema_tokens_per_turn": 99,
+    "mcp_schema_tax_total": 1386,
+    "mcp_schema_tax_pct": 0.0031,
+    "peak_context_tokens": 40087,
+    "context_at_first_edit_tokens": 35430
+  },
+  "phases": {
+    "turns_to_first_edit": 6,
+    "seconds_to_first_edit": 82.81,
+    "turns": {
+      "discovery": 2,
+      "read": 4,
+      "edit_test": 8
+    },
+    "prompt_tokens": {
+      "discovery": 47481,
+      "read": 105451,
+      "edit_test": 300047
+    }
+  },
+  "tools": {
+    "total_tool_calls": 21,
+    "tool_breakdown": {
+      "read_file": 8,
+      "call_mcp_tool": 3,
+      "edit_file": 2,
+      "run_command": 8
+    },
+    "mcp_calls_total": 3,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_graph": 1,
+      "bench_cbm:trace_path": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 8,
+    "unique_files_read": 8,
+    "wasted_files_read": 6,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 14268,
+      "mcp": 4567,
+      "file_read": 155,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 186,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

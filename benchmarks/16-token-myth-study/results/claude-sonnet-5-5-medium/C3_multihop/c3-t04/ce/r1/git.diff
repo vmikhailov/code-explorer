@@ -1,0 +1,142 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application.service.ts b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+index 7c171720..b90aeda2 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+@@ -1,5 +1,8 @@
++import { USAGE_LIMIT_SPENDER_DELETED_EVENT } from 'src/engine/core-modules/usage-limit/constants/usage-limit-spender-deleted-event.constant';
++import { type UsageLimitSpenderDeletedEvent } from 'src/engine/core-modules/usage-limit/types/usage-limit-spender-deleted-event.type';
+ import { WORKSPACE_CUSTOM_APPLICATION_DEPENDENCIES_DIRECTORY_NAME } from 'src/engine/core-modules/application/application-package/constants/workspace-custom-application-dependencies-directory-name';
+ import { Injectable, Logger } from '@nestjs/common';
++import { EventEmitter2 } from '@nestjs/event-emitter';
+ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+ 
+ import { msg } from '@lingui/core/macro';
+@@ -81,6 +84,7 @@ export class ApplicationService {
+     private readonly applicationVariableRepository: WorkspaceScopedRepository<ApplicationVariableEntity>,
+     private readonly workspaceEventBroadcaster: WorkspaceEventBroadcaster,
+     private readonly applicationLookupService: ApplicationLookupService,
++    private readonly eventEmitter: EventEmitter2,
+   ) {}
+ 
+   async findApplicationRoleId(
+@@ -978,6 +982,12 @@ export class ApplicationService {
+       await queryRunner.release();
+     }
+ 
++    await this.eventEmitter.emitAsync(USAGE_LIMIT_SPENDER_DELETED_EVENT, {
++      workspaceId,
++      spenderType: 'application',
++      spenderId: application.id,
++    } satisfies UsageLimitSpenderDeletedEvent);
++
+     try {
+       await this.fileStorageService.deleteApplicationFilesFromStorage({
+         workspaceId,
+diff --git a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+index ca922a30..b68016d1 100644
+--- a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+@@ -297,6 +297,43 @@ export class UsageLimitService {
+     return true;
+   }
+ 
++  // Removes every limit scoped to a spender that no longer exists, along with
++  // its counters.
++  async deleteBySpender({
++    workspaceId,
++    spenderType,
++    spenderId,
++  }: {
++    workspaceId: string;
++    spenderType: SpenderType;
++    spenderId: string;
++  }): Promise<void> {
++    if (!isNonEmptyString(spenderId) || !isIntraWorkspaceScoped(spenderType)) {
++      return;
++    }
++
++    const usageLimits = await this.usageLimitRepository.find(workspaceId, {
++      where: { spenderType, spenderId },
++    });
++
++    if (usageLimits.length === 0) {
++      return;
++    }
++
++    await this.usageLimitRepository.delete(workspaceId, {
++      spenderType,
++      spenderId,
++    });
++
++    await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
++      'usageLimits',
++    ]);
++
++    for (const usageLimit of usageLimits) {
++      await this.dropCounter(usageLimit);
++    }
++  }
++
+   private async dropCounter(usageLimit: UsageLimitEntity): Promise<void> {
+     if (isStockLimit(usageLimit)) {
+       return this.usageLimitStockService.dropLimitCounter({
+diff --git a/packages/twenty-server/src/engine/core-modules/usage-limit/usage-limit.module.ts b/packages/twenty-server/src/engine/core-modules/usage-limit/usage-limit.module.ts
+index 564cffa4..f33f0710 100644
+--- a/packages/twenty-server/src/engine/core-modules/usage-limit/usage-limit.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/usage-limit/usage-limit.module.ts
+@@ -7,6 +7,7 @@ import { MetricsModule } from 'src/engine/core-modules/metrics/metrics.module';
+ import { ThrottlerModule } from 'src/engine/core-modules/throttler/throttler.module';
+ import { BillingSubscriptionUserCreditsResolver } from 'src/engine/core-modules/usage-limit/billing-subscription-user-credits.resolver';
+ import { BillingSubscriptionItemCapResolver } from 'src/engine/core-modules/usage-limit/billing-subscription-item-cap.resolver';
++import { UsageLimitSpenderCleanupListener } from 'src/engine/core-modules/usage-limit/listeners/usage-limit-spender-cleanup.listener';
+ import { UsageLimitQuotaService } from 'src/engine/core-modules/usage-limit/services/usage-limit-quota.service';
+ import { UsagePeriodService } from 'src/engine/core-modules/usage-limit/services/usage-period.service';
+ import { UsageAnalyticsModule } from 'src/engine/core-modules/usage/usage-analytics.module';
+@@ -59,6 +60,7 @@ import { WorkspaceCacheModule } from 'src/engine/workspace-cache/workspace-cache
+     UsageLimitsCacheService,
+     UsagePeriodService,
+     UsageLimitService,
++    UsageLimitSpenderCleanupListener,
+     UsageQuotaConsumptionService,
+     UsageQuotaDefinitionService,
+     UsageLimitResolver,
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..c78d7119 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -1,4 +1,5 @@
+ import { Logger } from '@nestjs/common';
++import { EventEmitter2 } from '@nestjs/event-emitter';
+ import { InjectRepository } from '@nestjs/typeorm';
+ 
+ import { type APP_LOCALES, SOURCE_LOCALE } from 'twenty-shared/translations';
+@@ -24,6 +25,8 @@ import { FileCorePictureService } from 'src/engine/core-modules/file/file-core-p
+ import { FileUrlService } from 'src/engine/core-modules/file/file-url/file-url.service';
+ import { extractFileIdFromUrl } from 'src/engine/core-modules/file/files-field/utils/extract-file-id-from-url.util';
+ import { OnboardingService } from 'src/engine/core-modules/onboarding/onboarding.service';
++import { USAGE_LIMIT_SPENDER_DELETED_EVENT } from 'src/engine/core-modules/usage-limit/constants/usage-limit-spender-deleted-event.constant';
++import { type UsageLimitSpenderDeletedEvent } from 'src/engine/core-modules/usage-limit/types/usage-limit-spender-deleted-event.type';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+ import { WorkspaceInvitationService } from 'src/engine/core-modules/workspace-invitation/services/workspace-invitation.service';
+@@ -69,6 +72,7 @@ export class UserWorkspaceService {
+     private readonly coreEntityCacheService: CoreEntityCacheService,
+     private readonly twentyConfigService: TwentyConfigService,
+     private readonly workspaceCacheService: WorkspaceCacheService,
++    private readonly eventEmitter: EventEmitter2,
+   ) {}
+ 
+   async findById(id: string): Promise<UserWorkspaceEntity | null> {
+@@ -365,6 +369,12 @@ export class UserWorkspaceService {
+         'flatRoleTargetMaps',
+         'userApplicationVariableValueMaps',
+       ]);
++
++      await this.eventEmitter.emitAsync(USAGE_LIMIT_SPENDER_DELETED_EVENT, {
++        workspaceId,
++        spenderType: 'userWorkspace',
++        spenderId: userWorkspaceId,
++      } satisfies UsageLimitSpenderDeletedEvent);
+     }
+   }
+ 

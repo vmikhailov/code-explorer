@@ -1,0 +1,102 @@
+{
+  "timestamp_utc": "2026-12-28T23:25:18.042932+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t01",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "graphify",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 118.16,
+  "num_turns": 16,
+  "conversation_id": "6d205ff7-0642-4c59-a2a6-71815a83bbf3",
+  "tokens": {
+    "uncached_input_tokens": 197364,
+    "cache_read_tokens": 1046111,
+    "total_prompt_tokens": 1243475,
+    "cache_hit_ratio": 0.8413,
+    "output_tokens": 9501,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 1.04844,
+    "cost_usd_naive_uncached": 3.87294,
+    "mcp_schema_tokens_per_turn": 79,
+    "mcp_schema_tax_total": 1264,
+    "mcp_schema_tax_pct": 0.001,
+    "peak_context_tokens": 167360,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 9,
+      "read": 7,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 383969,
+      "read": 859506,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 32,
+    "tool_breakdown": {
+      "call_mcp_tool": 7,
+      "run_command": 3,
+      "read_file": 22
+    },
+    "mcp_calls_total": 7,
+    "mcp_tool_breakdown": {
+      "bench_graphify:query_graph": 3,
+      "bench_graphify:get_neighbors": 4
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 22,
+    "unique_files_read": 20,
+    "wasted_files_read": 20,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 42685,
+      "mcp": 12966,
+      "file_read": 472,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 11,
+    "gt_matched": 8,
+    "false_positives": 1,
+    "recall": 0.7273,
+    "precision": 0.8889,
+    "f1": 0.8,
+    "missed": [
+      "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-invoice.service.ts",
+      "packages/twenty-server/src/engine/core-modules/file/file-core-picture/services/file-core-picture.service.ts",
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/services/dev-seeder-permissions.service.ts"
+    ],
+    "extra": [
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/utils/seed-workspace.util.ts"
+    ],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_graphify"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

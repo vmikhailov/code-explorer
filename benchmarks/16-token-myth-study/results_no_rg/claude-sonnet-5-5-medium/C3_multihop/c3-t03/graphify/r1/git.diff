@@ -1,0 +1,33 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..d1f5db95 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -638,6 +638,20 @@ export class RoleService {
+         isDefined(flatRoleTarget) && roleIds.includes(flatRoleTarget.roleId),
+     );
+ 
++    const defaultFlatRole = findFlatEntityByIdInFlatEntityMapsOrThrow({
++      flatEntityId: defaultRoleId,
++      flatEntityMaps: flatRoleMaps,
++    });
++
++    // The default role is only guaranteed to be assignable to users.
++    // Rebinding other targets to it would fail role target validation.
++    const canDefaultRoleBeAssignedTo = {
++      userWorkspaceId: defaultFlatRole.canBeAssignedToUsers,
++      apiKeyId: defaultFlatRole.canBeAssignedToApiKeys,
++      agentId: defaultFlatRole.canBeAssignedToAgents,
++      webhookId: defaultFlatRole.canBeAssignedToApiKeys,
++    } as const;
++
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+       (flatRoleTarget) =>
+         ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+@@ -646,6 +660,7 @@ export class RoleService {
+ 
+             if (
+               !isDefined(targetId) ||
++              !canDefaultRoleBeAssignedTo[targetMetadataForeignKey] ||
+               (targetMetadataForeignKey === 'apiKeyId' &&
+                 !activeApiKeyIds.has(targetId))
+             ) {

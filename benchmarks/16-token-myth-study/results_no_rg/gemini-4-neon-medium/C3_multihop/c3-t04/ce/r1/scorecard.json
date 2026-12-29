@@ -1,0 +1,113 @@
+{
+  "timestamp_utc": "2026-12-29T05:19:18.617420+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t04",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "ce",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.03,
+  "num_turns": 48,
+  "conversation_id": "d161a326-8fb3-42c9-8d8c-422b728aa91d",
+  "tokens": {
+    "uncached_input_tokens": 213712,
+    "cache_read_tokens": 5454129,
+    "total_prompt_tokens": 5667841,
+    "cache_hit_ratio": 0.9623,
+    "output_tokens": 35081,
+    "thinking_tokens": 19029,
+    "cost_usd_actual": 2.42403,
+    "cost_usd_naive_uncached": 14.69582,
+    "mcp_schema_tokens_per_turn": 68,
+    "mcp_schema_tax_total": 3264,
+    "mcp_schema_tax_pct": 0.0006,
+    "peak_context_tokens": 182081,
+    "context_at_first_edit_tokens": 166832
+  },
+  "phases": {
+    "turns_to_first_edit": 39,
+    "seconds_to_first_edit": 456.0,
+    "turns": {
+      "discovery": 20,
+      "read": 19,
+      "edit_test": 9
+    },
+    "prompt_tokens": {
+      "discovery": 2083657,
+      "read": 1996378,
+      "edit_test": 1587806
+    }
+  },
+  "tools": {
+    "total_tool_calls": 141,
+    "tool_breakdown": {
+      "read_file": 70,
+      "call_mcp_tool": 50,
+      "update_steps": 4,
+      "edit_file": 9,
+      "write_file": 1,
+      "run_command": 7
+    },
+    "mcp_calls_total": 50,
+    "mcp_tool_breakdown": {
+      "bench_ce:get_task_context": 1,
+      "bench_ce:find_symbol": 18,
+      "bench_ce:execute_custom_read_cypher": 12,
+      "bench_ce:get_callers": 16,
+      "bench_ce:analyze_code_impact": 1,
+      "bench_ce:get_affected_tests": 1,
+      "bench_ce:check_semantic_gates": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 70,
+    "unique_files_read": 58,
+    "wasted_files_read": 49,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 101312,
+      "mcp": 83406,
+      "file_read": 1459,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 9,
+    "lines_added": 267,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": false,
+    "hops_fixed": 3,
+    "hops_total": 3,
+    "hop_details": [
+      {
+        "hop": "hop1_cleanup_method_in_usage_limit",
+        "passed": true
+      },
+      {
+        "hop": "hop2_wired_user_workspace_delete",
+        "passed": true
+      },
+      {
+        "hop": "hop3_wired_api_key_or_agent_or_app_or_fn",
+        "passed": true
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": "src/engine/workspace-manager/workspace-migration/workspace-migration-runner/services/workspace-migration-runner.service.ts(385,50): error TS2551: Property 'idByUniversalIdentifier' does not exist on type 'FlatAgentMaps'. Did you mean 'byUniversalIdentifier'?\nsrc/engine/workspace-manager/workspace-migration/workspace-migration-runner/services/workspace-migration-runner.service.ts(399,15): error TS2551: Property 'idByUniversalIdentifier' does not exist on type 'FlatLogicFunctionMaps'. Did you mean 'byUniversalIdentifier'?\n\n"
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_ce"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

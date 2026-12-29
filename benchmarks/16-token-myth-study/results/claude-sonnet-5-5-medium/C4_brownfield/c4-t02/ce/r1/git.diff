@@ -1,0 +1,96 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts b/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
+index 1215beef..446db323 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
+@@ -1,6 +1,7 @@
+ import {
+   Body,
+   Controller,
++  Delete,
+   Get,
+   HttpCode,
+   Param,
+@@ -25,6 +26,7 @@ import {
+ import { OAuthRegisterInput } from 'src/engine/core-modules/application/application-oauth/dtos/oauth-register.input';
+ import { ApplicationRegistrationEntity } from 'src/engine/core-modules/application/application-registration/application-registration.entity';
+ import { ApplicationRegistrationSourceType } from 'src/engine/core-modules/application/application-registration/enums/application-registration-source-type.enum';
++import { ApplicationRegistrationService } from 'src/engine/core-modules/application/application-registration/application-registration.service';
+ import { AuthRestApiExceptionFilter } from 'src/engine/core-modules/auth/filters/auth-rest-api-exception.filter';
+ import { validateRedirectUri } from 'src/engine/core-modules/auth/utils/validate-redirect-uri.util';
+ import { ThrottlerException } from 'src/engine/core-modules/throttler/throttler.exception';
+@@ -48,6 +50,7 @@ export class OAuthRegistrationController {
+     @InjectRepository(ApplicationRegistrationEntity)
+     private readonly applicationRegistrationRepository: Repository<ApplicationRegistrationEntity>,
+     private readonly throttlerService: ThrottlerService,
++    private readonly applicationRegistrationService: ApplicationRegistrationService,
+   ) {}
+ 
+   @Post('register')
+@@ -216,6 +219,45 @@ export class OAuthRegistrationController {
+     };
+   }
+ 
++  // RFC 7592 de-registration. Restricted to dynamically registered
++  // (OAUTH_ONLY) clients; all other registrations are never touched.
++  @Delete('register/:clientId')
++  @HttpCode(204)
++  @UseGuards(PublicEndpointGuard, NoPermissionGuard)
++  async deleteRegistration(
++    @Param('clientId') clientId: string,
++    @Req() req: Request,
++    @Res({ passthrough: true }) res: Response,
++  ) {
++    const rateLimitResult = await this.applyRateLimit(req);
++
++    if (rateLimitResult) {
++      res.status(429);
++
++      return rateLimitResult;
++    }
++
++    const deleted =
++      await this.applicationRegistrationService.deleteOAuthOnlyByClientId(
++        clientId,
++      );
++
++    if (!deleted) {
++      res.status(404);
++
++      return {
++        error: 'invalid_client',
++        error_description: 'Client not found',
++      };
++    }
++
++    res.setHeader('Cache-Control', 'no-store');
++    res.setHeader('Pragma', 'no-cache');
++    res.status(204);
++
++    return undefined;
++  }
++
+   private async applyRateLimit(
+     req: Request,
+   ): Promise<{ error: string; error_description: string } | null> {
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration.service.ts b/packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration.service.ts
+index cce3cd30..5c5ce850 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application-registration/application-registration.service.ts
+@@ -460,6 +460,17 @@ export class ApplicationRegistrationService {
+     });
+   }
+ 
++  // Deletes only dynamically registered (OAUTH_ONLY) clients.
++  // Returns false when no such client exists.
++  async deleteOAuthOnlyByClientId(clientId: string): Promise<boolean> {
++    const deleteResult = await this.applicationRegistrationRepository.delete({
++      oAuthClientId: clientId,
++      sourceType: ApplicationRegistrationSourceType.OAUTH_ONLY,
++    });
++
++    return (deleteResult.affected ?? 0) > 0;
++  }
++
+   async findPublicByClientId(
+     clientId: string,
+   ): Promise<PublicApplicationRegistrationDTO | null> {

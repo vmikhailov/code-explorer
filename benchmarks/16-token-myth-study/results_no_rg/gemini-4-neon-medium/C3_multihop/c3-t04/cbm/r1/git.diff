@@ -1,0 +1,253 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application.module.ts b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
+index 1b18cb75..46d0491b 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application.module.ts
+@@ -11,6 +11,7 @@ import { ApplicationService } from 'src/engine/core-modules/application/applicat
+ import { WorkspaceFlatApplicationMapCacheService } from 'src/engine/core-modules/application/workspace-flat-application-map-cache.service';
+ import { ApplicationVariableEntity } from 'src/engine/core-modules/application/application-variable/application-variable.entity';
+ import { MetricsModule } from 'src/engine/core-modules/metrics/metrics.module';
++import { UsageLimitModule } from 'src/engine/core-modules/usage-limit/usage-limit.module';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
+ import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
+@@ -43,6 +44,7 @@ import { ApplicationRegistrationLookupModule } from 'src/engine/core-modules/app
+     WorkspaceManyOrAllFlatEntityMapsCacheModule,
+     WorkspaceCacheModule,
+     MetricsModule,
++    UsageLimitModule,
+   ],
+   exports: [ApplicationService, ApplicationStopModule],
+   providers: [
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application.service.ts b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+index 7c171720..d92dc0e2 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application.service.ts
+@@ -34,6 +34,8 @@ import { canCallerReachApplication } from 'src/engine/core-modules/application/u
+ import { buildApplicationIframeMediaPermissionGrantQuery } from 'src/engine/core-modules/application/utils/build-application-iframe-media-permission-grant-query.util';
+ import { findActiveFlatApplicationById } from 'src/engine/core-modules/application/utils/find-active-flat-application-by-id.util';
+ import { FileStorageService } from 'src/engine/core-modules/file-storage/services/file-storage.service';
++import { UsageLimitService } from 'src/engine/core-modules/usage-limit/services/usage-limit.service';
++import { type UsageLimitEntity } from 'src/engine/core-modules/usage-limit/usage-limit.entity';
+ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.entity';
+ import { AgentEntity } from 'src/engine/metadata-modules/ai/ai-agent/entities/agent.entity';
+ import { CommandMenuItemEntity } from 'src/engine/metadata-modules/command-menu-item/entities/command-menu-item.entity';
+@@ -81,6 +83,7 @@ export class ApplicationService {
+     private readonly applicationVariableRepository: WorkspaceScopedRepository<ApplicationVariableEntity>,
+     private readonly workspaceEventBroadcaster: WorkspaceEventBroadcaster,
+     private readonly applicationLookupService: ApplicationLookupService,
++    private readonly usageLimitService: UsageLimitService,
+   ) {}
+ 
+   async findApplicationRoleId(
+@@ -945,6 +948,8 @@ export class ApplicationService {
+     await queryRunner.connect();
+     await queryRunner.startTransaction();
+ 
++    let deletedUsageLimits: UsageLimitEntity[] = [];
++
+     try {
+       await queryRunner.manager.update(
+         ApplicationEntity,
+@@ -958,6 +963,14 @@ export class ApplicationService {
+         queryRunner,
+       });
+ 
++      deletedUsageLimits =
++        await this.usageLimitService.deleteSpenderLimitsInTransaction({
++          workspaceId,
++          spenderType: 'application',
++          spenderIds: [application.id],
++          queryRunner,
++        });
++
+       await queryRunner.manager.delete(ApplicationEntity, {
+         universalIdentifier,
+         workspaceId,
+@@ -978,6 +991,11 @@ export class ApplicationService {
+       await queryRunner.release();
+     }
+ 
++    await this.usageLimitService.finalizeDeletedLimits({
++      workspaceId,
++      deletedLimits: deletedUsageLimits,
++    });
++
+     try {
+       await this.fileStorageService.deleteApplicationFilesFromStorage({
+         workspaceId,
+diff --git a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+index ca922a30..60e8e539 100644
+--- a/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts
+@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
+ import { isNonEmptyString } from '@sniptt/guards';
+ import isEqual from 'lodash.isequal';
+ import { isDefined } from 'twenty-shared/utils';
++import { In, type QueryRunner } from 'typeorm';
+ 
+ import { ApiKeyEntity } from 'src/engine/core-modules/api-key/api-key.entity';
+ import { ApplicationEntity } from 'src/engine/core-modules/application/application.entity';
+@@ -288,13 +289,108 @@ export class UsageLimitService {
+       );
+     }
+ 
++    await this.finalizeDeletedLimits({
++      workspaceId,
++      deletedLimits: [usageLimit],
++    });
++
++    return true;
++  }
++
++  async deleteBySpender({
++    workspaceId,
++    spenderType,
++    spenderId,
++  }: {
++    workspaceId: string;
++    spenderType: SpenderType;
++    spenderId: string;
++  }): Promise<void> {
++    if (
++      !isIntraWorkspaceScoped(spenderType) ||
++      !isNonEmptyString(spenderId)
++    ) {
++      return;
++    }
++
++    const usageLimits = await this.usageLimitRepository.find(workspaceId, {
++      where: { spenderType, spenderId },
++    });
++
++    if (usageLimits.length === 0) {
++      return;
++    }
++
++    await this.usageLimitRepository.delete(workspaceId, {
++      id: In(usageLimits.map((usageLimit) => usageLimit.id)),
++    });
++
++    await this.finalizeDeletedLimits({
++      workspaceId,
++      deletedLimits: usageLimits,
++    });
++  }
++
++  async deleteSpenderLimitsInTransaction({
++    workspaceId,
++    spenderType,
++    spenderIds,
++    queryRunner,
++  }: {
++    workspaceId: string;
++    spenderType: SpenderType;
++    spenderIds: string[];
++    queryRunner: QueryRunner;
++  }): Promise<UsageLimitEntity[]> {
++    const nonEmptySpenderIds = spenderIds.filter(isNonEmptyString);
++
++    if (
++      !isIntraWorkspaceScoped(spenderType) ||
++      nonEmptySpenderIds.length === 0
++    ) {
++      return [];
++    }
++
++    const repository = queryRunner.manager.getRepository(UsageLimitEntity);
++
++    const usageLimits = await repository.find({
++      where: {
++        workspaceId,
++        spenderType,
++        spenderId: In(nonEmptySpenderIds),
++      },
++    });
++
++    if (usageLimits.length === 0) {
++      return [];
++    }
++
++    await repository.delete({
++      workspaceId,
++      id: In(usageLimits.map((usageLimit) => usageLimit.id)),
++    });
++
++    return usageLimits;
++  }
++
++  async finalizeDeletedLimits({
++    workspaceId,
++    deletedLimits,
++  }: {
++    workspaceId: string;
++    deletedLimits: UsageLimitEntity[];
++  }): Promise<void> {
++    if (deletedLimits.length === 0) {
++      return;
++    }
++
+     await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
+       'usageLimits',
+     ]);
+ 
+-    await this.dropCounter(usageLimit);
+-
+-    return true;
++    await Promise.all(
++      deletedLimits.map((usageLimit) => this.dropCounter(usageLimit)),
++    );
+   }
+ 
+   private async dropCounter(usageLimit: UsageLimitEntity): Promise<void> {
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+index 4c68817a..3e93388e 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.module.ts
+@@ -9,6 +9,7 @@ import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
+ import { WorkspaceDomainsModule } from 'src/engine/core-modules/domain/workspace-domains/workspace-domains.module';
+ import { FileModule } from 'src/engine/core-modules/file/file.module';
+ import { OnboardingModule } from 'src/engine/core-modules/onboarding/onboarding.module';
++import { UsageLimitModule } from 'src/engine/core-modules/usage-limit/usage-limit.module';
+ import { UserWorkspaceEntityCacheProviderService } from 'src/engine/core-modules/user-workspace/services/user-workspace-entity-cache-provider.service';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
+@@ -34,6 +35,7 @@ import { RoleAssignmentModule } from 'src/engine/permissions/role-assignment/rol
+     TokenModule,
+     OnboardingModule,
+     CoreEntityCacheModule,
++    UsageLimitModule,
+   ],
+   exports: [UserWorkspaceService, UserWorkspaceAuthContextService],
+   providers: [
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..278ee460 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -24,6 +24,7 @@ import { FileCorePictureService } from 'src/engine/core-modules/file/file-core-p
+ import { FileUrlService } from 'src/engine/core-modules/file/file-url/file-url.service';
+ import { extractFileIdFromUrl } from 'src/engine/core-modules/file/files-field/utils/extract-file-id-from-url.util';
+ import { OnboardingService } from 'src/engine/core-modules/onboarding/onboarding.service';
++import { UsageLimitService } from 'src/engine/core-modules/usage-limit/services/usage-limit.service';
+ import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
+ import { UserEntity } from 'src/engine/core-modules/user/user.entity';
+ import { WorkspaceInvitationService } from 'src/engine/core-modules/workspace-invitation/services/workspace-invitation.service';
+@@ -69,6 +70,7 @@ export class UserWorkspaceService {
+     private readonly coreEntityCacheService: CoreEntityCacheService,
+     private readonly twentyConfigService: TwentyConfigService,
+     private readonly workspaceCacheService: WorkspaceCacheService,
++    private readonly usageLimitService: UsageLimitService,
+   ) {}
+ 
+   async findById(id: string): Promise<UserWorkspaceEntity | null> {
+@@ -361,6 +363,11 @@ export class UserWorkspaceService {
+     } else {
+       await this.roleTargetRepository.delete(workspaceId, { userWorkspaceId }); // TODO remove once userWorkspace foreign key is added on roleTarget
+       await this.userWorkspaceRepository.delete({ id: userWorkspaceId });
++      await this.usageLimitService.deleteBySpender({
++        workspaceId,
++        spenderType: 'userWorkspace',
++        spenderId: userWorkspaceId,
++      });
+       await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
+         'flatRoleTargetMaps',
+         'userApplicationVariableValueMaps',

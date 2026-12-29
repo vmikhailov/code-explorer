@@ -1,0 +1,64 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts b/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
+index 1215beef..6b8956a8 100644
+--- a/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
++++ b/packages/twenty-server/src/engine/core-modules/application/application-oauth/controllers/oauth-registration.controller.ts
+@@ -1,6 +1,7 @@
+ import {
+   Body,
+   Controller,
++  Delete,
+   Get,
+   HttpCode,
+   Param,
+@@ -216,6 +217,51 @@ export class OAuthRegistrationController {
+     };
+   }
+ 
++  // RFC 7592 client de-registration for dynamically registered OAUTH_ONLY clients.
++  @Delete('register/:clientId')
++  @HttpCode(204)
++  @UseGuards(PublicEndpointGuard, NoPermissionGuard)
++  async deleteRegistration(
++    @Param('clientId') clientId: string,
++    @Req() req: Request,
++    @Res({ passthrough: true }) res: Response,
++  ) {
++    const rateLimitResult = await this.applyRateLimit(req);
++
++    if (rateLimitResult) {
++      res.status(429);
++
++      return rateLimitResult;
++    }
++
++    const registration = await this.applicationRegistrationRepository.findOne({
++      where: {
++        oAuthClientId: clientId,
++        sourceType: ApplicationRegistrationSourceType.OAUTH_ONLY,
++      },
++    });
++
++    if (!registration) {
++      res.status(404);
++
++      return {
++        error: 'invalid_client',
++        error_description: 'Client not found',
++      };
++    }
++
++    await this.applicationRegistrationRepository.delete({
++      id: registration.id,
++      sourceType: ApplicationRegistrationSourceType.OAUTH_ONLY,
++    });
++
++    res.setHeader('Cache-Control', 'no-store');
++    res.setHeader('Pragma', 'no-cache');
++    res.status(204);
++
++    return undefined;
++  }
++
+   private async applyRateLimit(
+     req: Request,
+   ): Promise<{ error: string; error_description: string } | null> {

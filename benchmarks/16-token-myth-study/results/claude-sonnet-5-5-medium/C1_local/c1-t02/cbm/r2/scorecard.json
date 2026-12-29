@@ -1,0 +1,89 @@
+{
+  "timestamp_utc": "2026-12-28T00:13:29.022123+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t02",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 93.58,
+  "num_turns": 8,
+  "conversation_id": "320334de-6485-4540-bc3c-4eb65fdb2cfc",
+  "tokens": {
+    "uncached_input_tokens": 34044,
+    "cache_read_tokens": 249402,
+    "total_prompt_tokens": 283446,
+    "cache_hit_ratio": 0.8799,
+    "output_tokens": 3614,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.23116,
+    "cost_usd_naive_uncached": 0.90455,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 984,
+    "mcp_schema_tax_pct": 0.0035,
+    "peak_context_tokens": 39513,
+    "context_at_first_edit_tokens": 39513
+  },
+  "phases": {
+    "turns_to_first_edit": 7,
+    "seconds_to_first_edit": 41.09,
+    "turns": {
+      "discovery": 7,
+      "read": 0,
+      "edit_test": 1
+    },
+    "prompt_tokens": {
+      "discovery": 243933,
+      "read": 0,
+      "edit_test": 39513
+    }
+  },
+  "tools": {
+    "total_tool_calls": 8,
+    "tool_breakdown": {
+      "call_mcp_tool": 1,
+      "run_command": 6,
+      "edit_file": 1
+    },
+    "mcp_calls_total": 1,
+    "mcp_tool_breakdown": {
+      "bench_cbm:search_code": 1
+    },
+    "mcp_errors": 1,
+    "file_reads_count": 0,
+    "unique_files_read": 0,
+    "wasted_files_read": 0,
+    "grep_calls_after_mcp": 1,
+    "re_grep_count": 1,
+    "re_grep_rate": 1.0,
+    "output_bytes": {
+      "total": 7056,
+      "mcp": 334,
+      "file_read": 0,
+      "grep": 589
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 60,
+    "lines_deleted": 3
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

@@ -1,0 +1,33 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..3b08a2ab 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -623,14 +623,6 @@ export class RoleService {
+     flatRoleTargetsToCreate: FlatRoleTarget[];
+     flatRoleTargetsToDelete: FlatRoleTarget[];
+   }> {
+-    const activeApiKeys = await Promise.all(
+-      roleIds.map((roleId) =>
+-        this.apiKeyRoleService.getApiKeysAssignedToRole(roleId, workspaceId),
+-      ),
+-    );
+-
+-    const activeApiKeyIds = new Set(activeApiKeys.flat().map(({ id }) => id));
+-
+     const flatRoleTargetsToDelete = Object.values(
+       flatRoleTargetMaps.byUniversalIdentifier,
+     ).filter(
+@@ -644,10 +636,11 @@ export class RoleService {
+           (targetMetadataForeignKey) => {
+             const targetId = flatRoleTarget[targetMetadataForeignKey];
+ 
++            // The default role can only be assigned to users; agents, api keys,
++            // webhooks and applications are simply unbound.
+             if (
+               !isDefined(targetId) ||
+-              (targetMetadataForeignKey === 'apiKeyId' &&
+-                !activeApiKeyIds.has(targetId))
++              targetMetadataForeignKey !== 'userWorkspaceId'
+             ) {
+               return [];
+             }

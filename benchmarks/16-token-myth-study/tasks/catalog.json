@@ -1,0 +1,252 @@
+{
+  "study_id": "token-myth-study-v1",
+  "models": [
+    "claude-sonnet-5-5-medium",
+    "gemini-4-neon-medium"
+  ],
+  "arms": ["bare", "graphify", "cbm", "ce"],
+  "repeats": 2,
+  "repos": {
+    "twenty": {
+      "path": "C:/Work/CodeExplorer/Benchmark/Repos/twenty",
+      "commit": "12e8fae4"
+    },
+    "immich": {
+      "path": "C:/Work/CodeExplorer/Benchmark/Repos/immich",
+      "commit": "2153d22"
+    }
+  },
+  "tasks": [
+    {
+      "id": "c1-t01",
+      "class": "C1_local",
+      "repo": "twenty",
+      "prompt": "prompts/c1-t01.md",
+      "timeout_sec": 420,
+      "grader": "c1_jest",
+      "jest_filter": "C1-T01:"
+    },
+    {
+      "id": "c1-t02",
+      "class": "C1_local",
+      "repo": "twenty",
+      "prompt": "prompts/c1-t02.md",
+      "timeout_sec": 300,
+      "grader": "c1_jest",
+      "jest_filter": "C1-T02:"
+    },
+    {
+      "id": "c1-t03",
+      "class": "C1_local",
+      "repo": "twenty",
+      "prompt": "prompts/c1-t03.md",
+      "timeout_sec": 300,
+      "grader": "c1_jest",
+      "jest_filter": "C1-T03:"
+    },
+    {
+      "id": "c1-t04",
+      "class": "C1_local",
+      "repo": "twenty",
+      "prompt": "prompts/c1-t04.md",
+      "timeout_sec": 300,
+      "grader": "c1_jest",
+      "jest_filter": "C1-T04:"
+    },
+    {
+      "id": "c2-t01",
+      "class": "C2_discovery",
+      "repo": "twenty",
+      "prompt": "prompts/c2-t01.md",
+      "timeout_sec": 300,
+      "grader": "c2_gt_files",
+      "ground_truth_files": [
+        "packages/twenty-server/src/engine/core-modules/auth/services/sign-in-up.service.ts",
+        "packages/twenty-server/src/engine/core-modules/billing-webhook/services/billing-webhook-invoice.service.ts",
+        "packages/twenty-server/src/engine/core-modules/billing/services/billing-subscription.service.ts",
+        "packages/twenty-server/src/engine/core-modules/domain/custom-domain-manager/services/custom-domain-manager.service.ts",
+        "packages/twenty-server/src/engine/core-modules/file/file-core-picture/services/file-core-picture.service.ts",
+        "packages/twenty-server/src/engine/core-modules/workspace/services/workspace-assistant-profile.service.ts",
+        "packages/twenty-server/src/engine/core-modules/workspace/services/workspace.service.ts",
+        "packages/twenty-server/src/engine/metadata-modules/workspace-metadata-version/services/workspace-metadata-version.service.ts",
+        "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/services/dev-seeder-permissions.service.ts",
+        "packages/twenty-server/src/engine/workspace-manager/dev-seeder/services/dev-seeder.workspace-service.ts",
+        "packages/twenty-server/src/engine/workspace-manager/workspace-manager.service.ts"
+      ]
+    },
+    {
+      "id": "c2-t02",
+      "class": "C2_discovery",
+      "repo": "twenty",
+      "prompt": "prompts/c2-t02.md",
+      "timeout_sec": 300,
+      "grader": "c2_gt_files",
+      "ground_truth_files": [
+        "packages/twenty-server/src/engine/api/graphql/workspace-query-runner/listeners/entity-events-to-db.listener.ts",
+        "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+        "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+        "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook-jobs-for-metadata.job.ts",
+        "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook-jobs.job.ts",
+        "packages/twenty-server/src/engine/metadata-modules/webhook/jobs/call-webhook.job.ts",
+        "packages/twenty-server/src/engine/subscriptions/metadata-event/metadata-events-to-db.listener.ts",
+        "packages/twenty-server/src/modules/connected-account/channel-sync/services/channel-sync.service.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/commands/create-webhook-subscription-for-connected-account.command.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/crons/jobs/webhook-subscription-renewal.cron.job.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/create-webhook-subscription.job.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/renew-webhook-subscription.job.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/revoke-webhook-subscription.job.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/jobs/sync-workspace-webhook-subscriptions.job.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/listeners/webhook-subscription-workspace-activation.listener.ts",
+        "packages/twenty-server/src/modules/connected-account/webhook-subscription-manager/services/webhook-subscription-workspace-sync.service.ts"
+      ]
+    },
+    {
+      "id": "c2-t03",
+      "class": "C2_discovery",
+      "repo": "immich",
+      "prompt": "prompts/c2-t03.md",
+      "timeout_sec": 300,
+      "grader": "c2_gt_files",
+      "ground_truth_files": [
+        "server/src/repositories/asset.repository.ts",
+        "server/src/repositories/database.repository.ts",
+        "server/src/repositories/duplicate.repository.ts",
+        "server/src/repositories/stack.repository.ts",
+        "server/src/repositories/trash.repository.ts"
+      ]
+    },
+    {
+      "id": "c2-t04",
+      "class": "C2_discovery",
+      "repo": "immich",
+      "prompt": "prompts/c2-t04.md",
+      "timeout_sec": 300,
+      "grader": "c2_gt_files",
+      "ground_truth_files": [
+        "server/src/services/asset-file.service.ts",
+        "server/src/services/asset-media.service.ts",
+        "server/src/services/asset.service.ts",
+        "server/src/services/auth.service.ts",
+        "server/src/services/media.service.ts",
+        "server/src/services/storage.service.ts",
+        "server/src/services/user.service.ts"
+      ]
+    },
+    {
+      "id": "c3-t01",
+      "class": "C3_multihop",
+      "repo": "twenty",
+      "prompt": "../symptom-suite/prompts/task-01.md",
+      "timeout_sec": 600,
+      "grader": "c3_symptom_hops",
+      "hop_checks": [
+        {
+          "hop": "hop1_invalidate_core_entity_cache_on_delete_user_workspace",
+          "files_any": ["user-workspace.service.ts"],
+          "diff_regex": "invalidate\\([\\s\\S]{0,120}userWorkspaceEntity"
+        },
+        {
+          "hop": "hop2_check_deletedAt_in_validateAccessToken",
+          "files_any": ["jwt.auth.strategy.ts"],
+          "diff_regex": "deletedAt"
+        },
+        {
+          "hop": "hop3_revoke_sessions_on_member_delete",
+          "files_any": ["user-workspace.service.ts", "workspace-member-delete-one.post-query.hook.ts", "user-session.service.ts"],
+          "diff_regex": "revokeAllSessions|revokeSession"
+        }
+      ]
+    },
+    {
+      "id": "c3-t02",
+      "class": "C3_multihop",
+      "repo": "twenty",
+      "prompt": "../symptom-suite/prompts/task-02.md",
+      "timeout_sec": 600,
+      "grader": "c3_symptom_hops",
+      "hop_checks": [
+        {
+          "hop": "hop1_invalidate_workspaceEntity_cache",
+          "files_any": ["custom-domain-manager.service.ts", "workspace.service.ts"],
+          "diff_regex": "invalidate\\([\\s\\S]{0,120}workspaceEntity"
+        }
+      ]
+    },
+    {
+      "id": "c3-t03",
+      "class": "C3_multihop",
+      "repo": "twenty",
+      "prompt": "../symptom-suite/prompts/task-03.md",
+      "timeout_sec": 600,
+      "grader": "c3_symptom_hops",
+      "hop_checks": [
+        {
+          "hop": "hop1_guard_non_user_targets_on_default_role_rebind",
+          "files_any": ["role.service.ts"],
+          "diff_regex": "canBeAssignedTo|userWorkspaceId|buildRoleTargetsRebindToDefaultRole"
+        }
+      ]
+    },
+    {
+      "id": "c3-t04",
+      "class": "C3_multihop",
+      "repo": "twenty",
+      "prompt": "../symptom-suite/prompts/task-04.md",
+      "timeout_sec": 600,
+      "grader": "c3_symptom_hops",
+      "hop_checks": [
+        {
+          "hop": "hop1_cleanup_method_in_usage_limit",
+          "files_any": ["usage-limit.service.ts"],
+          "diff_regex": "spenderId|spenderType|dropLimitCounter|dropCounter"
+        },
+        {
+          "hop": "hop2_wired_user_workspace_delete",
+          "files_any": ["user-workspace.service.ts", "workspace.service.ts"],
+          "diff_regex": "usageLimit"
+        },
+        {
+          "hop": "hop3_wired_api_key_or_agent_or_app_or_fn",
+          "files_any": ["api-key.service.ts", "agent.service.ts", "application.service.ts", "logic-function.service.ts"],
+          "diff_regex": "usageLimit"
+        }
+      ]
+    },
+    {
+      "id": "c4-t01",
+      "class": "C4_brownfield",
+      "repo": "twenty",
+      "prompt": "../state-ownership-suite/prompts/task-01.md",
+      "timeout_sec": 600,
+      "grader": "c4_state_ownership",
+      "state_task_num": 1
+    },
+    {
+      "id": "c4-t02",
+      "class": "C4_brownfield",
+      "repo": "twenty",
+      "prompt": "../state-ownership-suite/prompts/task-02.md",
+      "timeout_sec": 600,
+      "grader": "c4_state_ownership",
+      "state_task_num": 2
+    },
+    {
+      "id": "c4-t03",
+      "class": "C4_brownfield",
+      "repo": "twenty",
+      "prompt": "../state-ownership-suite/prompts/task-03.md",
+      "timeout_sec": 600,
+      "grader": "c4_state_ownership",
+      "state_task_num": 3
+    },
+    {
+      "id": "c4-t04",
+      "class": "C4_brownfield",
+      "repo": "twenty",
+      "prompt": "../state-ownership-suite/prompts/task-04.md",
+      "timeout_sec": 600,
+      "grader": "c4_state_ownership",
+      "state_task_num": 4
+    }
+  ]
+}

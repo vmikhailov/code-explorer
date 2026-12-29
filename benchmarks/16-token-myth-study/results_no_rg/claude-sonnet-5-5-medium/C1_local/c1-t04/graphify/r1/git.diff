@@ -1,0 +1,57 @@
+diff --git a/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts b/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
+index 415e9dce..d7548432 100644
+--- a/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
++++ b/packages/twenty-server/src/utils/version/__tests__/compare-version-minor-and-major.spec.ts
+@@ -3,6 +3,7 @@ import { type EachTestingContext } from 'twenty-shared/testing';
+ import {
+   type CompareVersionMajorAndMinorReturnType,
+   compareVersionMajorAndMinor,
++  isVersionWithinMinorRange,
+ } from 'src/utils/version/compare-version-minor-and-major';
+ 
+ type IsSameVersionTestCase = EachTestingContext<{
+@@ -193,3 +194,25 @@ describe('It should compare two versions with', () => {
+     },
+   );
+ });
++
++describe('isVersionWithinMinorRange', () => {
++  it.each([
++    ['1.2.0', '1.2.0', '1.5.0', true],
++    ['1.5.9', '1.2.0', '1.5.0', true],
++    ['1.3.7', '1.2.0', '1.5.0', true],
++    ['1.2.9', '1.2.0', '1.2.1', true],
++    ['1.1.9', '1.2.0', '1.5.0', false],
++    ['1.6.0', '1.2.0', '1.5.0', false],
++    ['0.9.0', '1.0.0', '2.0.0', false],
++    ['3.0.0', '1.0.0', '2.9.0', false],
++    ['1.3.0', '1.5.0', '1.2.0', false],
++  ])('%s in [%s, %s] -> %s', (v, min, max, expected) => {
++    expect(isVersionWithinMinorRange(v, min, max)).toBe(expected);
++  });
++
++  it('throws on invalid input', () => {
++    expect(() => isVersionWithinMinorRange('x', '1.0.0', '2.0.0')).toThrow(Error);
++    expect(() => isVersionWithinMinorRange('1.0.0', 'x', '2.0.0')).toThrow(Error);
++    expect(() => isVersionWithinMinorRange('1.0.0', '1.0.0', 'x')).toThrow(Error);
++  });
++});
+diff --git a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+index 11064144..d4404d01 100644
+--- a/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
++++ b/packages/twenty-server/src/utils/version/compare-version-minor-and-major.ts
+@@ -38,3 +38,14 @@ export function compareVersionMajorAndMinor(
+     }
+   }
+ }
++
++export function isVersionWithinMinorRange(
++  rawVersion: string,
++  minVersion: string,
++  maxVersion: string,
++): boolean {
++  const aboveMin = compareVersionMajorAndMinor(rawVersion, minVersion);
++  const belowMax = compareVersionMajorAndMinor(rawVersion, maxVersion);
++
++  return aboveMin !== 'lower' && belowMax !== 'higher';
++}

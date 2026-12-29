@@ -1,0 +1,35 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..276611c3 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -22,8 +22,8 @@ import { buildWorkspaceCustomApplicationFlatRole } from 'src/engine/metadata-mod
+ import { fromCreateRoleInputToFlatRoleToCreate } from 'src/engine/metadata-modules/flat-role/utils/from-create-role-input-to-flat-role-to-create.util';
+ import { fromDeleteRoleInputToFlatRoleOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-delete-role-input-to-flat-role-or-throw.util';
+ import { fromUpdateRoleInputToFlatRoleToUpdateOrThrow } from 'src/engine/metadata-modules/flat-role/utils/from-update-role-input-to-flat-role-to-update-or-throw.util';
+-import { ROLE_TARGET_FOREIGN_KEY_PROPERTIES } from 'src/engine/metadata-modules/flat-role-target/constants/role-target-foreign-key-properties.constant';
+ import { type FlatRoleTarget } from 'src/engine/metadata-modules/flat-role-target/types/flat-role-target.type';
++import { type RoleTargetForeignKeyProperties } from 'src/engine/metadata-modules/flat-role-target/types/role-target-foreign-key-properties.type';
+ import { fromFlatFieldPermissionToFieldPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-field-permission-to-field-permission-dto.util';
+ import { fromFlatObjectPermissionToObjectPermissionDto } from 'src/engine/metadata-modules/object-permission/utils/from-flat-object-permission-to-object-permission-dto.util';
+ import { MEMBER_ROLE_LABEL } from 'src/engine/permissions/role/constants/member-role-label.constants';
+@@ -45,6 +45,11 @@ import { fromCreateRoleTargetInputToFlatRoleTargetToCreate } from 'src/engine/me
+ import { WorkspaceMigrationBuilderException } from 'src/engine/workspace-manager/workspace-migration/exceptions/workspace-migration-builder-exception';
+ import { WorkspaceMigrationValidateBuildAndRunService } from 'src/engine/workspace-manager/workspace-migration/services/workspace-migration-validate-build-and-run-service';
+ 
++const REBINDABLE_ROLE_TARGET_FOREIGN_KEY_PROPERTIES = [
++  'userWorkspaceId',
++  'apiKeyId',
++] as const satisfies readonly RoleTargetForeignKeyProperties[];
++
+ @Injectable()
+ export class RoleService {
+   constructor(
+@@ -640,7 +645,7 @@ export class RoleService {
+ 
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+       (flatRoleTarget) =>
+-        ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
++        REBINDABLE_ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+           (targetMetadataForeignKey) => {
+             const targetId = flatRoleTarget[targetMetadataForeignKey];
+ 

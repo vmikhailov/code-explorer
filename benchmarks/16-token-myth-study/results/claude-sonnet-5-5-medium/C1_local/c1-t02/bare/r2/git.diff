@@ -1,0 +1,83 @@
+diff --git a/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts b/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
+index f43b4ad7..0d56d4c2 100644
+--- a/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
++++ b/packages/twenty-server/src/utils/__test__/truncate-string-to-utf8-byte-budget.spec.ts
+@@ -81,4 +81,46 @@ describe('truncateStringToUtf8ByteBudget', () => {
+     expect(result.truncated).toBe(true);
+     expect(result.value).toBe(TRUNCATION_SENTINEL);
+   });
++
++  it.each([
++    ['2-byte', 'ЖЖЖ', 3, 'Ж'],
++    ['3-byte', '日日日', 4, '日'],
++    ['4-byte', '😀😀😀', 6, '😀'],
++    ['4-byte at 7 bytes', '😀😀😀', 7, '😀'],
++  ])(
++    'never splits a %s character at the boundary',
++    (_label, input, maxBytes, expectedPrefix) => {
++      const result = truncateStringToUtf8ByteBudget(input, maxBytes);
++
++      expect(result.truncated).toBe(true);
++      expect(result.value).toBe(`${expectedPrefix}${TRUNCATION_SENTINEL}`);
++      expect(result.value).not.toContain('\uFFFD');
++    },
++  );
++
++  it('returns only the sentinel when the budget is smaller than the first character', () => {
++    const result = truncateStringToUtf8ByteBudget('😀', 3);
++
++    expect(result.value).toBe(TRUNCATION_SENTINEL);
++    expect(result.truncated).toBe(true);
++    expect(result.originalBytes).toBe(4);
++  });
++
++  it('returns the sentinel for negative budgets', () => {
++    expect(truncateStringToUtf8ByteBudget('hello', -5)).toEqual({
++      value: TRUNCATION_SENTINEL,
++      originalBytes: 5,
++      truncated: true,
++    });
++  });
++
++  it('returns an empty untruncated result for empty input regardless of budget', () => {
++    for (const budget of [-1, 0, 10]) {
++      expect(truncateStringToUtf8ByteBudget('', budget)).toEqual({
++        value: '',
++        originalBytes: 0,
++        truncated: false,
++      });
++    }
++  });
+ });
+diff --git a/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts b/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
+index fa200a3b..ba7c1507 100644
+--- a/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
++++ b/packages/twenty-server/src/utils/truncate-string-to-utf8-byte-budget.util.ts
+@@ -15,13 +15,24 @@ export const truncateStringToUtf8ByteBudget = (
+ ): Utf8TruncationResult => {
+   const originalBytes = utf8ByteLengthOf(value);
+ 
++  if (originalBytes === 0) {
++    return { value: '', originalBytes: 0, truncated: false };
++  }
++
+   if (originalBytes <= maxBytes) {
+     return { value, originalBytes, truncated: false };
+   }
+ 
+-  const truncated = Buffer.from(value, 'utf8')
+-    .subarray(0, maxBytes)
+-    .toString('utf8');
++  const buffer = Buffer.from(value, 'utf8');
++  let end = Math.max(0, Math.floor(maxBytes) || 0);
++
++  // Step back while the byte at `end` is a continuation byte (10xxxxxx),
++  // so the prefix never splits a multi-byte code point.
++  while (end > 0 && (buffer[end] & 0xc0) === 0x80) {
++    end--;
++  }
++
++  const truncated = buffer.subarray(0, end).toString('utf8');
+ 
+   return {
+     value: `${truncated}${TRUNCATION_SENTINEL}`,

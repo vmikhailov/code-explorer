@@ -1,0 +1,35 @@
+diff --git a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+index 2642d914..f364d455 100644
+--- a/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
++++ b/packages/twenty-server/src/engine/metadata-modules/role/role.service.ts
+@@ -638,14 +638,30 @@ export class RoleService {
+         isDefined(flatRoleTarget) && roleIds.includes(flatRoleTarget.roleId),
+     );
+ 
++    const defaultFlatRole = findFlatEntityByIdInFlatEntityMaps({
++      flatEntityId: defaultRoleId,
++      flatEntityMaps: flatRoleMaps,
++    });
++
++    const isDefaultRoleAssignableByForeignKey = {
++      userWorkspaceId: defaultFlatRole?.canBeAssignedToUsers === true,
++      agentId: defaultFlatRole?.canBeAssignedToAgents === true,
++      apiKeyId: defaultFlatRole?.canBeAssignedToApiKeys === true,
++      webhookId: defaultFlatRole?.canBeAssignedToApiKeys === true,
++    } as const;
++
+     const flatRoleTargetsToCreate = flatRoleTargetsToDelete.flatMap(
+       (flatRoleTarget) =>
+         ROLE_TARGET_FOREIGN_KEY_PROPERTIES.flatMap(
+           (targetMetadataForeignKey) => {
+             const targetId = flatRoleTarget[targetMetadataForeignKey];
+ 
++            // Default role may not be assignable to this kind of target
++            // (e.g. agents, api keys, webhooks): leave them without role
++            // instead of failing the migration validation
+             if (
+               !isDefined(targetId) ||
++              !isDefaultRoleAssignableByForeignKey[targetMetadataForeignKey] ||
+               (targetMetadataForeignKey === 'apiKeyId' &&
+                 !activeApiKeyIds.has(targetId))
+             ) {

@@ -1,0 +1,110 @@
+{
+  "timestamp_utc": "2026-12-29T00:54:17.880628+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t01",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "ERROR",
+  "wall_clock_seconds": 600.09,
+  "num_turns": 19,
+  "conversation_id": "98271e42-cb2d-4387-9582-6274c82d8bc6",
+  "tokens": {
+    "uncached_input_tokens": 50534,
+    "cache_read_tokens": 857145,
+    "total_prompt_tokens": 907679,
+    "cache_hit_ratio": 0.9443,
+    "output_tokens": 4402,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.47478,
+    "cost_usd_naive_uncached": 2.78907,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 2337,
+    "mcp_schema_tax_pct": 0.0026,
+    "peak_context_tokens": 54997,
+    "context_at_first_edit_tokens": 51630
+  },
+  "phases": {
+    "turns_to_first_edit": 9,
+    "seconds_to_first_edit": 69.52,
+    "turns": {
+      "discovery": 5,
+      "read": 4,
+      "edit_test": 10
+    },
+    "prompt_tokens": {
+      "discovery": 199960,
+      "read": 175875,
+      "edit_test": 531844
+    }
+  },
+  "tools": {
+    "total_tool_calls": 23,
+    "tool_breakdown": {
+      "read_file": 8,
+      "call_mcp_tool": 6,
+      "edit_file": 1,
+      "run_command": 2,
+      "manage_task": 4,
+      "schedule": 2
+    },
+    "mcp_calls_total": 6,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_graph": 3,
+      "bench_cbm:trace_path": 1,
+      "bench_cbm:search_code": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 8,
+    "unique_files_read": 7,
+    "wasted_files_read": 6,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 16251,
+      "mcp": 14225,
+      "file_read": 169,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 1,
+    "lines_added": 6,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "hops_fixed": 1,
+    "hops_total": 3,
+    "hop_details": [
+      {
+        "hop": "hop1_invalidate_core_entity_cache_on_delete_user_workspace",
+        "passed": true
+      },
+      {
+        "hop": "hop2_check_deletedAt_in_validateAccessToken",
+        "passed": false
+      },
+      {
+        "hop": "hop3_revoke_sessions_on_member_delete",
+        "passed": false
+      }
+    ],
+    "clean_solution": false,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

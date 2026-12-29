@@ -1,0 +1,97 @@
+{
+  "timestamp_utc": "2026-12-28T23:27:13.315293+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c2-t01",
+  "task_class": "C2_discovery",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 105.55,
+  "num_turns": 11,
+  "conversation_id": "e056bdf3-7ad3-4214-b0c8-e152ec540bb3",
+  "tokens": {
+    "uncached_input_tokens": 55859,
+    "cache_read_tokens": 396496,
+    "total_prompt_tokens": 452355,
+    "cache_hit_ratio": 0.8765,
+    "output_tokens": 4011,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.34669,
+    "cost_usd_naive_uncached": 1.41723,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 1353,
+    "mcp_schema_tax_pct": 0.003,
+    "peak_context_tokens": 56763,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 8,
+      "read": 3,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 311393,
+      "read": 140962,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 12,
+    "tool_breakdown": {
+      "read_file": 4,
+      "call_mcp_tool": 8
+    },
+    "mcp_calls_total": 8,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_code": 7
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 4,
+    "unique_files_read": 4,
+    "wasted_files_read": 4,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 8386,
+      "mcp": 8302,
+      "file_read": 84,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 0,
+    "lines_added": 0,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "parse_ok": true,
+    "gt_total": 11,
+    "gt_matched": 10,
+    "false_positives": 0,
+    "recall": 0.9091,
+    "precision": 1.0,
+    "f1": 0.9524,
+    "missed": [
+      "packages/twenty-server/src/engine/workspace-manager/dev-seeder/core/services/dev-seeder-permissions.service.ts"
+    ],
+    "extra": [],
+    "clean_solution": false
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

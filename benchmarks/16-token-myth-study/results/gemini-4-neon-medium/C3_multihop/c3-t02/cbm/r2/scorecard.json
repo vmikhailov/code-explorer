@@ -1,0 +1,100 @@
+{
+  "timestamp_utc": "2026-12-28T10:58:18.411839+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c3-t02",
+  "task_class": "C3_multihop",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "gemini-4-neon-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 425.47,
+  "num_turns": 25,
+  "conversation_id": "cca3455c-e655-4ade-b410-04ed74e6d169",
+  "tokens": {
+    "uncached_input_tokens": 99534,
+    "cache_read_tokens": 1268245,
+    "total_prompt_tokens": 1367779,
+    "cache_hit_ratio": 0.9272,
+    "output_tokens": 12980,
+    "thinking_tokens": 5935,
+    "cost_usd_actual": 0.7606,
+    "cost_usd_naive_uncached": 3.61415,
+    "mcp_schema_tokens_per_turn": 99,
+    "mcp_schema_tax_total": 2475,
+    "mcp_schema_tax_pct": 0.0018,
+    "peak_context_tokens": 75950,
+    "context_at_first_edit_tokens": 69385
+  },
+  "phases": {
+    "turns_to_first_edit": 17,
+    "seconds_to_first_edit": 305.07,
+    "turns": {
+      "discovery": 10,
+      "read": 7,
+      "edit_test": 8
+    },
+    "prompt_tokens": {
+      "discovery": 475528,
+      "read": 310151,
+      "edit_test": 582100
+    }
+  },
+  "tools": {
+    "total_tool_calls": 57,
+    "tool_breakdown": {
+      "read_file": 26,
+      "call_mcp_tool": 20,
+      "run_command": 8,
+      "edit_file": 2,
+      "write_file": 1
+    },
+    "mcp_calls_total": 20,
+    "mcp_tool_breakdown": {
+      "bench_cbm:list_projects": 1,
+      "bench_cbm:search_graph": 5,
+      "bench_cbm:search_code": 12,
+      "bench_cbm:trace_path": 2
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 26,
+    "unique_files_read": 21,
+    "wasted_files_read": 18,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 76295,
+      "mcp": 59143,
+      "file_read": 509,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 9,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "hops_fixed": 1,
+    "hops_total": 1,
+    "hop_details": [
+      {
+        "hop": "hop1_invalidate_workspaceEntity_cache",
+        "passed": true
+      }
+    ],
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

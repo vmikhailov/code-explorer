@@ -1,0 +1,486 @@
+{
+  "gateId": "SIG-TWENTY-002",
+  "allowedViolations": 48,
+  "entries": [
+    {
+      "fingerprint": "7d21e64f2d0e2c91f70435eebab2f7f327d40cb8e0b1794c1a5d54ba0e0f1bf7",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "commandMenuItem",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "c9283e4565970d20f93787ce7e3676dbdf72b2d99413d3ca623fa16a03551ea4",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-connected-account.service.ts",
+      "line": 96,
+      "column": 3,
+      "symbol": "persist",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a1939872c566d70899f7f39a220f1da73873c44a9de720b684dc71525cc4ba46",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connections/services/application-connection-auth-failure.service.ts",
+      "line": 29,
+      "column": 3,
+      "symbol": "reportAuthFailureOrThrow",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "45086a0841a69ec0cb5a653272be6e4859bd08098730c14533b4ee9303904664",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/create-sso-connected-account.service.ts",
+      "line": 30,
+      "column": 3,
+      "symbol": "createOrUpdateSsoConnectedAccount",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "0a974f98859e15af48a11fd3b18df872d56c5a3e2358915f16d1f93d8069b0a5",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-connected-account.service.ts",
+      "line": 201,
+      "column": 3,
+      "symbol": "findConnectedAccountForReport",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "853efbb6c8472dcbcaee7cbc40e23705b985e8dfc11bad78e4eed29c23a38f8b",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connection-provider-connected-account.service.ts",
+      "line": 234,
+      "column": 3,
+      "symbol": "assertReconnectTargetUsableByCallerOrThrow",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "467bf1c2012261bb90f5601078f58008f83bac8cef1c83a2a6a1aa2a5734165a",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connections/services/application-connections-list.service.ts",
+      "line": 64,
+      "column": 3,
+      "symbol": "list",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4c454340cb6d3cb92af672fcbfa8dbad2b674d4ab8ea2bc767cf7b36a727ca21",
+      "file": "packages/twenty-server/src/engine/core-modules/application/connection-provider/connections/services/application-connections-list.service.ts",
+      "line": 134,
+      "column": 3,
+      "symbol": "getOne",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "79446fb11ddfe307b2a57e2194e9395c2be8f0fd110b9fcb4029a431f4f72c77",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 94,
+      "column": 3,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "465c0b01c14f3d9dca6bc9351ae45607794b0cd08d15377f70201c9ee6b45289",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 90,
+      "column": 3,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "6e69fbd92caadd264c2d22054539a2ba9d42ef37e1ef6d27f57c491e7b857ba2",
+      "file": "packages/twenty-server/src/engine/core-modules/calendar/timeline-calendar-event.service.ts",
+      "line": 339,
+      "column": 3,
+      "symbol": "getSearchableCalendarChannelIds",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "e14057aa239fb9e715336e6a513eebf28d1f9790de95fa5694aff1b537c6188a",
+      "file": "packages/twenty-server/src/engine/core-modules/calendar/timeline-calendar-event.service.ts",
+      "line": 389,
+      "column": 3,
+      "symbol": "formatTimelineCalendarEvents",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "91797a52f907c66e1576d1fd78027fed3c4c1401bf1166acf045a9ac906b9061",
+      "file": "packages/twenty-server/src/engine/core-modules/messaging/services/timeline-messaging.service.ts",
+      "line": 183,
+      "column": 3,
+      "symbol": "getSearchableMessageChannelIds",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "91ab4311985996ff1f966fbb22b0c8db7add96cc6945d47107445049dba4207a",
+      "file": "packages/twenty-server/src/engine/core-modules/messaging/services/timeline-messaging.service.ts",
+      "line": 452,
+      "column": 3,
+      "symbol": "getThreadVisibilityAndChannelByThreadId",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "2d2c44ba2cdea2ece06b4ffff25451c4bde282773b4e24cc3fe5771fdf418393",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/email-composer.service.ts",
+      "line": 65,
+      "column": 3,
+      "symbol": "getConnectedAccountOrThrow",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "79b5ce636f98188dc42200ca79b0557f30e7adbfacd1bc6c5ebcc3ed965060d5",
+      "file": "packages/twenty-server/src/engine/core-modules/tool/tools/email-tool/email-composer.service.ts",
+      "line": 116,
+      "column": 3,
+      "symbol": "getDefaultConnectedAccountIdOrThrow",
+      "target": "connectedAccount",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "df6a39ffe4efc3f95161f4eb87c047a56608b48e695dd315e530e03afc31c949",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 94,
+      "column": 3,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "calendarChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4ecabdc8834720499c1023f0361f3f009c60e25eec3f527c381b4c75568c30bb",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 90,
+      "column": 3,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "calendarChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "aab9e06d284886ef91cf14dff10772ac318d82317ec2540a3bdad0a7008cf127",
+      "file": "packages/twenty-server/src/engine/core-modules/calendar/timeline-calendar-event.service.ts",
+      "line": 339,
+      "column": 3,
+      "symbol": "getSearchableCalendarChannelIds",
+      "target": "calendarChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "10b4fdf20a0e125879d33f61801764ca6b0a310050c8809833f7adcb567d8e9b",
+      "file": "packages/twenty-server/src/engine/core-modules/calendar/timeline-calendar-event.service.ts",
+      "line": 389,
+      "column": 3,
+      "symbol": "formatTimelineCalendarEvents",
+      "target": "calendarChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "fa19a8fac097b374c292d5c28d3b0c502687882df9f453976bfaedc04dda5daa",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/google-apis.service.ts",
+      "line": 94,
+      "column": 3,
+      "symbol": "refreshGoogleRefreshToken",
+      "target": "messageChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a582ccc44e04378282424a6e8545304aee63bb4b4629654aa5bc8053d5cc59e9",
+      "file": "packages/twenty-server/src/engine/core-modules/auth/services/microsoft-apis.service.ts",
+      "line": 90,
+      "column": 3,
+      "symbol": "refreshMicrosoftRefreshToken",
+      "target": "messageChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a904d8a5d401cb0350d71d8b34f32b0c4b451129fc4e1a9cda8cc3ef50ef706c",
+      "file": "packages/twenty-server/src/engine/core-modules/messaging/services/timeline-messaging.service.ts",
+      "line": 183,
+      "column": 3,
+      "symbol": "getSearchableMessageChannelIds",
+      "target": "messageChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "b4faeda9f4941ae25dbfb8e9b4ae570794be081b7ce8037eef6ee1e70bf914eb",
+      "file": "packages/twenty-server/src/engine/core-modules/messaging/services/timeline-messaging.service.ts",
+      "line": 452,
+      "column": 3,
+      "symbol": "getThreadVisibilityAndChannelByThreadId",
+      "target": "messageChannel",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "b6d15fac33b0f534c6d191cbca9790e8dfe2c65493087d70c6d9361065d862a7",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "settingsMenuItem",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f35c519991e7e8bb724732b881ce31bbf5f932a975c1b08767a97e66ac6508d4",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "agent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "86e6b244095afdba16dff6b93369672d9eba167cc3fafb6d6210baaa2cf75ee8",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts",
+      "line": 337,
+      "column": 3,
+      "symbol": "spenderExists",
+      "target": "agent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "3d918ffc524442e3292067c9fe293145b9578058ce2881a226bc6f7c250de754",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-quota-consumption.service.ts",
+      "line": 174,
+      "column": 3,
+      "symbol": "findSpenderLabelsByType",
+      "target": "agent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "428f6b795a77ac2dd729af7e39923b32ec8c7e8c0076d5b9a85f7a02345d6097",
+      "file": "packages/twenty-server/src/engine/core-modules/file/file-upload/services/file-upload.service.ts",
+      "line": 347,
+      "column": 3,
+      "symbol": "resolveUploadLocation",
+      "target": "fieldMetadata",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "5cb8ef01ab45b755b83ada5ce8a467a4b92ce9b352a7979d4a16b093708e5177",
+      "file": "packages/twenty-server/src/engine/core-modules/file/files-field/services/files-field.service.ts",
+      "line": 41,
+      "column": 3,
+      "symbol": "uploadFile",
+      "target": "fieldMetadata",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "70b0fdfbae12e59e8641b37c67d77c3279792c781915869dc5b8e4da61c06d1a",
+      "file": "packages/twenty-server/src/engine/core-modules/file/files-field/services/files-field.service.ts",
+      "line": 117,
+      "column": 3,
+      "symbol": "copyFileIntoFilesField",
+      "target": "fieldMetadata",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "2b9536bd75e331677f217cffe66118ceced6953773fc4bb42aa459e050891645",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "frontComponent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ac382fd1cf0a5c194bd380a6e01861801abac584d8e6dec0dacfb9564a2c8104",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 816,
+      "column": 3,
+      "symbol": "broadcastFrontComponentSharedDependenciesChecksumUpdates",
+      "target": "frontComponent",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "9de169786563bdf965b487bf25a4295cca59e1774bbd55b0c3392aa0af7e526e",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "801cc507d729a5ea7dd8e52eca562223dc2fe78379cac461a012dc2076c65cf2",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 396,
+      "column": 3,
+      "symbol": "isUninstallBlockedByOtherWorkspaceInstallations",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ef34f94e4d6ff90803b271b214678ce162c165974dea9c257a5d7ccf571d0159",
+      "file": "packages/twenty-server/src/engine/core-modules/logic-function/logic-function-trigger/logic-function-job-runner.service.ts",
+      "line": 41,
+      "column": 3,
+      "symbol": "run",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "a78d1606e682dd7c00e9f8d03ba80d5e871123ad59b8102c3cf0137b6b75e7d8",
+      "file": "packages/twenty-server/src/engine/core-modules/logic-function/logic-function-trigger/triggers/route/route-trigger.service.ts",
+      "line": 252,
+      "column": 3,
+      "symbol": "handle",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f7ca77ca79397901be3c7654611bd963abf7e3bb20c998a27e2b2b5aea172e8c",
+      "file": "packages/twenty-server/src/engine/core-modules/server-route-trigger/server-route-reachability.service.ts",
+      "line": 15,
+      "column": 3,
+      "symbol": "findUnreachableServerRouteRegistrations",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "9715ff0b22ea409f4ec6c116fd1b69902c17d7ce8ed4ab8d70f8e34b258bd2f9",
+      "file": "packages/twenty-server/src/engine/core-modules/server-route-trigger/server-route-trigger.service.ts",
+      "line": 224,
+      "column": 3,
+      "symbol": "createResolverQueryBuilder",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "b6240e17c218211a5e6eda55677b5167073b67525f8d9e948c90a2677cace55d",
+      "file": "packages/twenty-server/src/engine/core-modules/server-route-trigger/server-route-trigger.service.ts",
+      "line": 370,
+      "column": 3,
+      "symbol": "findLogicFunctionOrFail",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "ed6e8f0af830802f25e419e9bd8e2a43d8ddf212e1a4882f85ef36ef630808a9",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-limit.service.ts",
+      "line": 337,
+      "column": 3,
+      "symbol": "spenderExists",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "e04a281492a0723cd0195e9f7a0ef0d8d5a2bbe932cef66020316a3b5f2e921c",
+      "file": "packages/twenty-server/src/engine/core-modules/usage-limit/services/usage-quota-consumption.service.ts",
+      "line": 174,
+      "column": 3,
+      "symbol": "findSpenderLabelsByType",
+      "target": "logicFunction",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "4d81cc37ab4f7ad38f27388c3b0534a0a252593800f2e703c69b7d38781983c0",
+      "file": "packages/twenty-server/src/engine/core-modules/application/application.service.ts",
+      "line": 280,
+      "column": 3,
+      "symbol": "findOneApplicationWithRelations",
+      "target": "objectMetadata",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "7336885fde01d861b1dfafc8166916bd6ce1166948924022e7c8f449609f5d57",
+      "file": "packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts",
+      "line": 349,
+      "column": 3,
+      "symbol": "deleteUserWorkspace",
+      "target": "roleTarget",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "98357436c34611ea2a060e71760fad6cea8be0a8c3e1d446e21695b9819c18c7",
+      "file": "packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts",
+      "line": 122,
+      "column": 3,
+      "symbol": "validateAssignRoleInput",
+      "target": "roleTarget",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "cd7d0625490e6f277f0241786eaad9f85593a52943614299e03e654906b0acdd",
+      "file": "packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts",
+      "line": 192,
+      "column": 3,
+      "symbol": "getApiKeysAssignedToRole",
+      "target": "roleTarget",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "f28b0e94204a1dd5df3849e74fb707ef2468aeb9ad848026c4a66d3d169e69df",
+      "file": "packages/twenty-server/src/engine/core-modules/api-key/commands/generate-api-key.command.ts",
+      "line": 79,
+      "column": 3,
+      "symbol": "run",
+      "target": "role",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    },
+    {
+      "fingerprint": "72d87877e440b898e3d2fed600a5b2d88c3d775c9c9266605d9846e5c7ef0695",
+      "file": "packages/twenty-server/src/engine/core-modules/api-key/services/api-key-role.service.ts",
+      "line": 122,
+      "column": 3,
+      "symbol": "validateAssignRoleInput",
+      "target": "role",
+      "acknowledgedAt": "2026-12-28T06:04:05+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-28 06:04:05"
+    }
+  ]
+}

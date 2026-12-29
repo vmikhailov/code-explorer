@@ -1,0 +1,22 @@
+diff --git a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+index f1243229..20cb07a4 100644
+--- a/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
++++ b/packages/twenty-server/src/engine/core-modules/user-workspace/user-workspace.service.ts
+@@ -358,9 +358,17 @@ export class UserWorkspaceService {
+     if (softDelete) {
+       // roleTarget has no deletedAt column, so its rows stay and access is gated by the soft-deleted userWorkspace.
+       await this.userWorkspaceRepository.softDelete({ id: userWorkspaceId });
++      await this.coreEntityCacheService.invalidate(
++        'userWorkspaceEntity',
++        userWorkspaceId,
++      );
+     } else {
+       await this.roleTargetRepository.delete(workspaceId, { userWorkspaceId }); // TODO remove once userWorkspace foreign key is added on roleTarget
+       await this.userWorkspaceRepository.delete({ id: userWorkspaceId });
++      await this.coreEntityCacheService.invalidate(
++        'userWorkspaceEntity',
++        userWorkspaceId,
++      );
+       await this.workspaceCacheService.invalidateAndRecompute(workspaceId, [
+         'flatRoleTargetMaps',
+         'userApplicationVariableValueMaps',

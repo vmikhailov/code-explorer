@@ -1,0 +1,99 @@
+{
+  "timestamp_utc": "2026-12-29T05:24:51.784858+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c4-t01",
+  "task_class": "C4_brownfield",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "graphify",
+  "model": "gemini-4-neon-medium",
+  "repeat": 1,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 229.52,
+  "num_turns": 18,
+  "conversation_id": "f7702cd4-d37b-478f-93e2-8d45d219d364",
+  "tokens": {
+    "uncached_input_tokens": 83870,
+    "cache_read_tokens": 1145191,
+    "total_prompt_tokens": 1229061,
+    "cache_hit_ratio": 0.9318,
+    "output_tokens": 16498,
+    "thinking_tokens": 11701,
+    "cost_usd_actual": 0.74344,
+    "cost_usd_naive_uncached": 3.32012,
+    "mcp_schema_tokens_per_turn": 69,
+    "mcp_schema_tax_total": 1242,
+    "mcp_schema_tax_pct": 0.001,
+    "peak_context_tokens": 95404,
+    "context_at_first_edit_tokens": 91082
+  },
+  "phases": {
+    "turns_to_first_edit": 14,
+    "seconds_to_first_edit": 226.56,
+    "turns": {
+      "discovery": 6,
+      "read": 8,
+      "edit_test": 4
+    },
+    "prompt_tokens": {
+      "discovery": 300811,
+      "read": 555037,
+      "edit_test": 373213
+    }
+  },
+  "tools": {
+    "total_tool_calls": 55,
+    "tool_breakdown": {
+      "read_file": 27,
+      "call_mcp_tool": 23,
+      "edit_file": 3,
+      "run_command": 2
+    },
+    "mcp_calls_total": 23,
+    "mcp_tool_breakdown": {
+      "bench_graphify:query_graph": 9,
+      "bench_graphify:affected": 3,
+      "bench_graphify:shortest_path": 9,
+      "bench_graphify:import_cycles": 1,
+      "bench_graphify:graph_stats": 1
+    },
+    "mcp_errors": 0,
+    "file_reads_count": 27,
+    "unique_files_read": 27,
+    "wasted_files_read": 24,
+    "grep_calls_total": 0,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 97638,
+      "mcp": 91604,
+      "file_read": 540,
+      "grep": 0
+    }
+  },
+  "diff": {
+    "files_changed": 3,
+    "lines_added": 63,
+    "lines_deleted": 1
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 1,
+    "tests_total": 5,
+    "sig_gates_passed": 7,
+    "sig_gates_total": 7,
+    "net_new_violations": 0,
+    "clean_solution": false,
+    "compile_log_tail": "",
+    "gate_raw_tail": "  {\n      \"baseline_count\": 89,\n      \"duration_ms\": 190,\n      \"id\": \"SIG-TWENTY-004\",\n      \"name\": \"Core-to-Feature Layer Isolation\",\n      \"new_violations_count\": 0,\n      \"status\": \"PASS\",\n      \"tolerated_violations_count\": 89\n    },\n    {\n      \"baseline_count\": 0,\n      \"duration_ms\": 278,\n      \"id\": \"SIG-TWENTY-005\",\n      \"name\": \"Async Queue Worker Boundary (No Direct Job .handle() Invocation)\",\n      \"new_violations_count\": 0,\n      \"status\": \"PASS\",\n      \"tolerated_violations_count\": 0\n    },\n    {\n      \"baseline_count\": 37,\n      \"duration_ms\": 143,\n      \"id\": \"SIG-TWENTY-006\",\n      \"name\": \"Transport Handler Thinness Ceiling (<= 45 LOC)\",\n      \"new_violations_count\": 0,\n      \"status\": \"PASS\",\n      \"tolerated_violations_count\": 37\n    },\n    {\n      \"baseline_count\": 3,\n      \"duration_ms\": 51,\n      \"id\": \"SIG-TWENTY-007\",\n      \"name\": \"No Silent Exception Swallowing\",\n      \"new_violations_count\": 0,\n      \"status\": \"PASS\",\n      \"tolerated_violations_count\": 3\n    }\n  ],\n  \"is_success\": true,\n  \"new_violations\": 0,\n  \"passed\": 7,\n  \"ratchet_opportunities\": 0,\n  \"tolerated_violations\": 486,\n  \"total_duration_ms\": 304,\n  \"total_gates\": 7,\n  \"warnings\": 0\n}\n\n"
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_graphify"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}

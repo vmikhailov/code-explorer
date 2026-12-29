@@ -1,0 +1,88 @@
+{
+  "timestamp_utc": "2026-12-28T01:04:31.725018+00:00",
+  "study_id": "token-myth-study-v1",
+  "task_id": "c1-t04",
+  "task_class": "C1_local",
+  "repo": "twenty",
+  "commit": "12e8fae4",
+  "arm": "cbm",
+  "model": "claude-sonnet-5-5-medium",
+  "repeat": 2,
+  "agy_version": "1.6.4",
+  "status": "SUCCESS",
+  "wall_clock_seconds": 35.62,
+  "num_turns": 7,
+  "conversation_id": "5ceeee25-008a-460c-9936-dc807cc6ae01",
+  "tokens": {
+    "uncached_input_tokens": 31005,
+    "cache_read_tokens": 221368,
+    "total_prompt_tokens": 252373,
+    "cache_hit_ratio": 0.8771,
+    "output_tokens": 2425,
+    "thinking_tokens": 0,
+    "cost_usd_actual": 0.1958,
+    "cost_usd_naive_uncached": 0.79349,
+    "mcp_schema_tokens_per_turn": 123,
+    "mcp_schema_tax_total": 861,
+    "mcp_schema_tax_pct": 0.0034,
+    "peak_context_tokens": 39284,
+    "context_at_first_edit_tokens": null
+  },
+  "phases": {
+    "turns_to_first_edit": null,
+    "seconds_to_first_edit": null,
+    "turns": {
+      "discovery": 2,
+      "read": 5,
+      "edit_test": 0
+    },
+    "prompt_tokens": {
+      "discovery": 64975,
+      "read": 187398,
+      "edit_test": 0
+    }
+  },
+  "tools": {
+    "total_tool_calls": 7,
+    "tool_breakdown": {
+      "run_command": 2,
+      "read_file": 2,
+      "manage_task": 2,
+      "schedule": 1
+    },
+    "mcp_calls_total": 0,
+    "mcp_tool_breakdown": {},
+    "mcp_errors": 0,
+    "file_reads_count": 2,
+    "unique_files_read": 2,
+    "wasted_files_read": 2,
+    "grep_calls_after_mcp": 0,
+    "re_grep_count": 0,
+    "re_grep_rate": 0.0,
+    "output_bytes": {
+      "total": 3055,
+      "mcp": 0,
+      "file_read": 41,
+      "grep": 329
+    }
+  },
+  "diff": {
+    "files_changed": 2,
+    "lines_added": 59,
+    "lines_deleted": 0
+  },
+  "grade": {
+    "compile_passed": true,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "clean_solution": true,
+    "compile_log_tail": ""
+  },
+  "sandbox_purity": {
+    "passed": true,
+    "active_mcp_servers": [
+      "bench_cbm"
+    ],
+    "unexpected_mcp_calls": 0
+  }
+}
