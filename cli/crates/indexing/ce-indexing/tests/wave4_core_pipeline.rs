@@ -1808,8 +1808,8 @@ fn discovery_respects_max_file_size_bytes_and_extra_ignore_dirs() {
     let mut opts = IndexOptions::new(&ws.root, &db)
         .with_clear(true)
         .with_gitignore(false);
-    opts.max_file_size_bytes = 2048;
-    opts.extra_ignore_dirs = vec!["custom_generated".to_owned()];
+    opts.parsing.max_file_size_bytes = 2048;
+    opts.parsing.extra_ignore_dirs = vec!["custom_generated".to_owned()];
 
     indexer.scan(&opts).expect("scan with limits");
     let store = GraphStore::open_read_only(&db).expect("open db");

@@ -171,6 +171,46 @@ pub fn create_compact_fts(conn: &Connection) -> Result<()> {
 pub const META_FTS_MODE_KEY: &str = "fts_mode";
 pub const META_FTS_MODE_CONTENTLESS_NID: &str = "contentless_nid";
 
+/// Metadata key/value identifying databases whose `file_cards` + `file_keys_fts` projection is built.
+pub const META_FILE_CARDS_VERSION_KEY: &str = "file_cards_version";
+pub const META_FILE_CARDS_VERSION_VALUE: &str = "2";
+
+/// Creates the `file_cards` metadata projection table and contentless `file_keys_fts` token index
+/// powering single-shot key-only `graph_grep` queries (`rowid = file_cards.file_nid`).
+pub fn create_file_cards_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(FILE_CARDS_DDL)?;
+    Ok(())
+}
+
+const FILE_CARDS_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS file_cards (
+    file_nid     INTEGER PRIMARY KEY,
+    file_path    TEXT NOT NULL UNIQUE,
+    project      TEXT,
+    is_test      INTEGER NOT NULL DEFAULT 0,
+    is_generated INTEGER NOT NULL DEFAULT 0,
+    layer        TEXT,
+    domain       TEXT,
+    writes_csv   TEXT,
+    reads_csv    TEXT,
+    queues_csv   TEXT,
+    routes_csv   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_cards_prod ON file_cards(is_test, is_generated, project);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS file_keys_fts USING fts5(
+    decl_keys,
+    ref_keys,
+    data_keys,
+    io_keys,
+    path_keys,
+    content='',
+    contentless_delete=1,
+    tokenize="unicode61 tokenchars ':_-/'"
+);
+"#;
+
 const COMPACT_FTS_DDL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS identifier_fts USING fts5(
     full_name,

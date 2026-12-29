@@ -119,22 +119,13 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let fn_fp = ce_ontology::node_file_path_sql("fn");
-        let decl_in = RelationshipKind::DeclaredIn.id();
-        let file_k = NodeKind::File.id();
-        let test_k = NodeKind::Test.id();
-        let test_suite_k = NodeKind::TestSuite.id();
+        let is_test = node_is_test_sql("fn", None);
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
              COALESCE(json_extract(r.properties, '$.operation'), ''), \
              COALESCE({fn_fp}, fn.path, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(fn.properties, '$.start_line'), json_extract(r.properties, '$.line'), 0), \
-             fn.nid, \
-             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
-                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
-                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
-                                WHERE ed.from_id = fn.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
-                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
-                   THEN 1 ELSE 0 END) \
+             fn.nid, {is_test} \
              FROM edges r \
              JOIN nodes t ON r.to_id = t.nid \
              JOIN nodes fn ON r.from_id = fn.nid AND fn.kind = {} \
@@ -157,20 +148,11 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let fn_fp = ce_ontology::node_file_path_sql("fn");
-        let decl_in = RelationshipKind::DeclaredIn.id();
-        let file_k = NodeKind::File.id();
-        let test_k = NodeKind::Test.id();
-        let test_suite_k = NodeKind::TestSuite.id();
+        let is_test = node_is_test_sql("fn", None);
         let sql = format!(
             "SELECT t.name, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
              COALESCE({fn_fp}, fn.path, ''), \
-             COALESCE(json_extract(fn.properties, '$.start_line'), 0), fn.nid, \
-             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
-                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
-                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
-                                WHERE ed.from_id = fn.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
-                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
-                   THEN 1 ELSE 0 END) \
+             COALESCE(json_extract(fn.properties, '$.start_line'), 0), fn.nid, {is_test} \
              FROM edges r \
              JOIN nodes t ON r.from_id = t.nid \
              JOIN nodes fn ON r.to_id = fn.nid AND fn.kind = {} \
@@ -193,23 +175,13 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let q_fp = ce_ontology::node_file_path_sql("q");
-        let decl_in = RelationshipKind::DeclaredIn.id();
-        let file_k = NodeKind::File.id();
-        let test_k = NodeKind::Test.id();
-        let test_suite_k = NodeKind::TestSuite.id();
+        let is_test = node_is_test_sql("fn", Some("q"));
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(q.name, ''), \
              COALESCE(json_extract(q.properties, '$.query_text'), ''), \
              COALESCE(q.path, {q_fp}, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(q.properties, '$.line'), json_extract(q.properties, '$.start_line'), 0), \
-             COALESCE(fn.name, ''), COALESCE(owner.name, ''), COALESCE(fn.nid, 0), \
-             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
-                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
-                     OR COALESCE(CAST(json_extract(q.properties, '$.is_test') AS INTEGER), 0) != 0 \
-                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
-                                WHERE ed.from_id IN (q.nid, COALESCE(fn.nid, -1)) AND ed.kind = {decl_in} AND f.kind = {file_k} \
-                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
-                   THEN 1 ELSE 0 END) \
+             COALESCE(fn.name, ''), COALESCE(owner.name, ''), COALESCE(fn.nid, 0), {is_test} \
              FROM edges r \
              JOIN nodes t ON r.to_id = t.nid \
              JOIN nodes q ON r.from_id = q.nid AND q.kind = {} \
@@ -236,20 +208,11 @@ impl GraphStore {
         }
         let fn_in = join_i64_csv(fn_nids);
         let c_fp = ce_ontology::node_file_path_sql("c");
-        let decl_in = RelationshipKind::DeclaredIn.id();
-        let file_k = NodeKind::File.id();
-        let test_k = NodeKind::Test.id();
-        let test_suite_k = NodeKind::TestSuite.id();
+        let is_test = node_is_test_sql("c", None);
         let sql = format!(
             "SELECT ec.to_id, COALESCE(c.name, ''), COALESCE(owner.name, ''), \
              COALESCE({c_fp}, c.path, ''), \
-             COALESCE(json_extract(c.properties, '$.start_line'), 0), \
-             (CASE WHEN c.kind IN ({test_k}, {test_suite_k}) \
-                     OR COALESCE(CAST(json_extract(c.properties, '$.is_test') AS INTEGER), 0) != 0 \
-                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
-                                WHERE ed.from_id = c.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
-                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
-                   THEN 1 ELSE 0 END) \
+             COALESCE(json_extract(c.properties, '$.start_line'), 0), {is_test} \
              FROM edges ec \
              JOIN nodes c ON ec.from_id = c.nid AND c.kind = {} \
              LEFT JOIN edges em ON em.to_id = c.nid AND em.kind = {} \
@@ -720,6 +683,35 @@ fn collect_nids(res: &QueryResult) -> Vec<i64> {
         .iter()
         .filter_map(|r| r.first().and_then(|v| v.as_i64()))
         .collect()
+}
+
+/// SQL expression returning `1` when `alias` (or an optional secondary node `extra_alias`, e.g.
+/// a `Query` node paired with its accessor `Function`) is a test node or declared in a test file.
+fn node_is_test_sql(alias: &str, extra_alias: Option<&str>) -> String {
+    let decl_in = RelationshipKind::DeclaredIn.id();
+    let file_k = NodeKind::File.id();
+    let test_k = NodeKind::Test.id();
+    let test_suite_k = NodeKind::TestSuite.id();
+    match extra_alias {
+        Some(extra) => format!(
+            "(CASE WHEN {alias}.kind IN ({test_k}, {test_suite_k}) \
+                    OR COALESCE(CAST(json_extract({alias}.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                    OR COALESCE(CAST(json_extract({extra}.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                    OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                               WHERE ed.from_id IN ({extra}.nid, COALESCE({alias}.nid, -1)) \
+                                 AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                 AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                  THEN 1 ELSE 0 END)"
+        ),
+        None => format!(
+            "(CASE WHEN {alias}.kind IN ({test_k}, {test_suite_k}) \
+                    OR COALESCE(CAST(json_extract({alias}.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                    OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                               WHERE ed.from_id = {alias}.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                 AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                  THEN 1 ELSE 0 END)"
+        ),
+    }
 }
 
 #[cfg(test)]

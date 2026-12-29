@@ -1745,9 +1745,16 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
         return;
     }
 
-    let lookup_entity_table = |proj: Option<NodeIdx>, type_text: &str| -> Option<NodeIdx> {
-        let inner = extract_first_generic_type_arg(type_text)?;
-        let key = inner.to_ascii_lowercase();
+    let lookup_bare_entity_table = |proj: Option<NodeIdx>, entity_name: &str| -> Option<NodeIdx> {
+        let trimmed = entity_name.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+        {
+            return None;
+        }
+        let key = trimmed.to_ascii_lowercase();
         scoped_entity_table
             .get(&(proj, key.clone()))
             .map(|&(_, tidx)| tidx)
@@ -1756,6 +1763,11 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
                     .get(&key)
                     .and_then(|slot| slot.as_ref().map(|&(_, tidx)| tidx))
             })
+    };
+
+    let lookup_entity_table = |proj: Option<NodeIdx>, type_text: &str| -> Option<NodeIdx> {
+        let inner = extract_first_generic_type_arg(type_text)?;
+        lookup_bare_entity_table(proj, inner)
     };
 
     // 2. For each Type, map `(type_idx, field_name_lower) -> table_idx` from Members, constructor
@@ -2066,14 +2078,7 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
     }
     let mut slice_table_rels: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
     for cs in &ctx.scratch.call_slices {
-        let Some(&type_idx) = fn_owner_type.get(&cs.caller) else {
-            continue;
-        };
         let Some(recv_raw) = cs.receiver.as_deref() else {
-            continue;
-        };
-        let recv_low = recv_raw.rsplit('.').next().unwrap_or(recv_raw).trim().to_ascii_lowercase();
-        let Some(&tidx) = member_table_map.get(&(type_idx, recv_low)) else {
             continue;
         };
         let fn_lang = match ctx.graph.data(cs.caller) {
@@ -2081,15 +2086,103 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
             _ => "",
         };
         let profile = ctx.semantics.ce_profile_for_language(fn_lang);
-        if let Some(rel) = classify_orm_repo_call(profile, &cs.callee_name) {
+        let Some(rel) = classify_orm_repo_call(profile, &cs.callee_name) else {
+            continue;
+        };
+
+        let fn_proj = ctx.graph.owner_project(cs.caller);
+        let recv_low = recv_raw
+            .rsplit('.')
+            .next()
+            .unwrap_or(recv_raw)
+            .trim()
+            .to_ascii_lowercase();
+
+        // 5a. Typed repository/DbSet member on enclosing type (`this.workspaceRepository.update(...)`).
+        let mut resolved_tidx = fn_owner_type
+            .get(&cs.caller)
+            .and_then(|&type_idx| member_table_map.get(&(type_idx, recv_low.clone())).copied());
+
+        // 5b. Chained `dataSource.getRepository(WorkspaceEntity).update(...)` (TypeORM / MikroORM).
+        if resolved_tidx.is_none()
+            && let Some(entity_ident) = extract_get_repository_entity(recv_raw)
+        {
+            resolved_tidx = lookup_bare_entity_table(fn_proj, entity_ident);
+        }
+
+        // 5c. `EntityManager` / transaction manager first-arg entity (`manager.update(WorkspaceEntity, ...)`).
+        if resolved_tidx.is_none()
+            && cs.arg_index == 0
+            && is_entity_manager_receiver(&recv_low)
+        {
+            resolved_tidx = lookup_bare_entity_table(fn_proj, &cs.raw_expr);
+        }
+
+        if let Some(tidx) = resolved_tidx {
             slice_table_rels.push((cs.caller, tidx, rel));
         }
     }
+
+    // 5d. Cover 0-arg chained `dataSource.getRepository(WorkspaceEntity).find()` calls present in
+    //     `unresolved_refs` even when no `call_slices` arguments were emitted.
+    for uref in &ctx.scratch.unresolved_refs {
+        if uref.kind != RelationshipKind::Calls {
+            continue;
+        }
+        let Some(recv_raw) = uref.receiver.as_deref() else {
+            continue;
+        };
+        let Some(entity_ident) = extract_get_repository_entity(recv_raw) else {
+            continue;
+        };
+        let fn_lang = match ctx.graph.data(uref.source) {
+            NodeData::Function(fp) | NodeData::Test(fp) => fp.language.as_deref().unwrap_or(""),
+            _ => "",
+        };
+        let profile = ctx.semantics.ce_profile_for_language(fn_lang);
+        if let Some(rel) = classify_orm_repo_call(profile, &uref.target_name)
+            && let Some(tidx) =
+                lookup_bare_entity_table(ctx.graph.owner_project(uref.source), entity_ident)
+        {
+            slice_table_rels.push((uref.source, tidx, rel));
+        }
+    }
+
     for (from, to, rel) in slice_table_rels {
         if ctx.graph.add_edge(from, to, rel, EdgeData::None).is_some() {
             stats.edges_added += 1;
         }
     }
+}
+
+/// Extracts the entity class identifier from a chained TypeORM/MikroORM repository lookup
+/// receiver such as `this.coreDataSource.getRepository(WorkspaceEntity)` or
+/// `manager.getTreeRepository(CategoryEntity)`.
+fn extract_get_repository_entity(receiver: &str) -> Option<&str> {
+    const CALL_PREFIXES: &[&str] = &[
+        "getRepository(",
+        "getTreeRepository(",
+        "getMongoRepository(",
+        "getCustomRepository(",
+    ];
+    for prefix in CALL_PREFIXES {
+        if let Some(pos) = receiver.rfind(prefix) {
+            let after = &receiver[pos + prefix.len()..];
+            let close = after.find(')')?;
+            let inside = after[..close].trim();
+            let first = inside.split(',').next()?.trim();
+            if !first.is_empty() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` when a lowercased receiver name represents a TypeORM/JPA/SQLAlchemy-style
+/// `EntityManager` / transactional manager whose first argument is the target entity class.
+fn is_entity_manager_receiver(recv_low: &str) -> bool {
+    recv_low.ends_with("manager") || matches!(recv_low, "em" | "tx" | "trx")
 }
 
 fn classify_orm_repo_call(

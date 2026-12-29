@@ -281,7 +281,7 @@ pub fn run_layer2_projects(
     // in parsed project manifests (e.g. Wrangler `site.bucket: "./_dist"`, `tsconfig.json` `outDir`).
     prune_manifest_excluded_files(&snapshots, graph);
 
-    let manifest_unresolved_refs = if options.max_layer >= OntologyLayer::L4 {
+    let manifest_unresolved_refs = if options.parsing.max_layer >= OntologyLayer::L4 {
         apply_manifest_config_semantics(&snapshots, &ownership, graph)
     } else {
         Vec::new()

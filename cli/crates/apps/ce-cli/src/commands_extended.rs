@@ -727,7 +727,12 @@ pub fn prepare_gate_workspace(
     }
 
     if scan || clear {
-        let mut v2_opts = ce_indexing::IndexOptions::new(&ws_root, &db_path).with_clear(clear);
+        let mut v2_opts = if clear {
+            ce_indexing::IndexOptions::from_workspace_settings(&ws_root, &db_path)
+        } else {
+            ce_indexing::IndexOptions::for_existing_db(&ws_root, &db_path)
+        }
+        .with_clear(clear);
         if !quiet_logs {
             v2_opts = v2_opts.with_progress(std::sync::Arc::new(|msg| {
                 eprintln!("[{}] info: {msg}", crate::workspace_init::format_local_hms());

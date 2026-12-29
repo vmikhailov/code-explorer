@@ -5,6 +5,27 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-30
+
+### Added
+- **Semantic Graph Search (`graph_grep`) & File Cards Index (`ce-storage`, `ce-indexing`, `ce-server`, `ce-cli`)**:
+  - Added materialized `file_cards` + contentless `file_keys_fts` index (`--key-index standard|extended`, persisted in `graph.db` and incrementally updated on file edits) enabling sub-10 ms semantic discovery across tables, events, routes, declared symbols, and references with exact `COUNT(*)` / `exhaustive` / `omitted` guarantees.
+  - Replaced `find_symbol` with `graph_grep` in `--profile coding` (10 tools, ~1,134 tokens eager schema overhead) and added `graph_grep` to `--profile full` (22 tools) while keeping `find_symbol` callable for backward compatibility.
+  - Added compact TSV wire format, `scope` (`production` / `tests` / `all`), `view` (`files` / `symbols`), lazy `ARCH_BADGE` annotations from `.ce/gates/*.yaml`, and `# STATUS: ... exhaustive=... index_fresh=true` headers on `get_callers` and `inspect_data_lineage`.
+- **Typed `ParsingOptions` & Settings Precedence (`ce-indexing`, `ce-server`, `ce-http-server`, `ce-cli`)**:
+  - Introduced `ParsingOptions` (`KeyIndexMode::Standard | Extended`, `max_layer`, `profile`, etc.) with deterministic precedence (`CLI > .ce/settings.json > existing graph.db metadata > defaults`) via `IndexOptions::from_workspace_settings` and `IndexOptions::for_existing_db`, ensuring incremental refreshes and `ce mcp` auto-watch always preserve the active scan configuration.
+
+### Fixed
+- **TypeORM `EntityManager` & Chained `getRepository()` Write Lineage (`ce-indexing`)**:
+  - Resolved `EntityManager.<op>(EntityClass, ...)` (`manager.update(WorkspaceEntity, ...)`) and chained `*.getRepository(EntityClass).<op>(...)` calls to Layer 4 `WRITES_TO` / `READS_FROM` table edges.
+
+### Changed
+- **Code Hygiene & Shared Parser Helpers (`ce-parser-sdk`, `cypher-sql`, `ce-storage`, `ce-indexing`, `ce-parser-*`) — addresses [#24](https://github.com/vmikhailov/code-explorer/issues/24)**:
+  - Removed dead duplicate `ce-indexing/src/passes/clusters/leiden.rs` (~340 LOC), leaving `ce-analysis::leiden` as the single implementation.
+  - Consolidated shared C-style comment/string masking, balanced-delimiter utilities, UAST call/string-argument builders, and dotted-identifier call scanning into `ce-parser-sdk::helpers` across 12 language parsers (`hx`, `vala`, `dlang`, `bpmn`, `tcl`, `apex`, `delphi`, `julia`, `r`, `cue`, `moonscript`, `cython`).
+  - Collapsed the mirrored `prev_declared` / `target_already_declared` join block in `cypher-sql/src/compiler/compiler.rs` and extracted the shared `node_is_test_sql` helper in `ce-storage/src/call_lineage_queries.rs`.
+  - Updated historical v1 links in `docs/proposals/ontology-visualization-and-cypher-intellisense-proposal.md` to reference `ce-ontology`.
+
 ## [2.5.11] - 2026-12-28
 
 ### Added

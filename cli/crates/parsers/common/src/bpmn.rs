@@ -15,12 +15,11 @@
 
 use ce_parser_sdk::{
     ExtractionContext, ExtractionPolicy, FileParser, ParseContext, ParseResult, ParserId,
-    is_test_file_path, line_span, subslice_offset,
+    alloc_call_with_string_args, is_test_file_path, line_span, subslice_offset,
 };
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, LiteralSyntaxKind, MemberSyntaxKind,
-    NodeId, NodePayload, NodeRange, SourceSlice, SyntaxModifiers, TextSpan, TypeSyntaxKind,
-    UastArena,
+    FunctionSyntaxKind, LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
+    SourceSlice, SyntaxModifiers, TextSpan, TypeSyntaxKind, UastArena,
 };
 
 pub const ID: ParserId = ParserId("bpmn");
@@ -495,50 +494,7 @@ fn make_call(
     meth: &str,
     args: &[&str],
 ) -> NodeId {
-    let mut arg_ids = Vec::with_capacity(args.len());
-    for &a in args {
-        let vs = arena.intern_str(a);
-        let lit = arena.alloc(
-            sp,
-            NodePayload::LiteralExpression {
-                kind: LiteralSyntaxKind::String,
-                value: vs,
-            },
-        );
-        let arg = arena.alloc(
-            sp,
-            NodePayload::Argument {
-                name: SourceSlice::EMPTY,
-                expression: Some(lit),
-            },
-        );
-        arena.set_parent(lit, arg);
-        arg_ids.push(arg);
-    }
-    let arg_range = arena.push_children(&arg_ids);
-    let rs = if recv.is_empty() {
-        SourceSlice::EMPTY
-    } else {
-        arena.intern_str(recv)
-    };
-    let ms = arena.intern_str(meth);
-    let call = arena.alloc(
-        sp,
-        NodePayload::CallExpression {
-            kind: if recv.is_empty() {
-                CallSyntaxKind::Function
-            } else {
-                CallSyntaxKind::Method
-            },
-            semantics: CallValueSemantics::None,
-            callee: None,
-            receiver: rs,
-            method: ms,
-            arguments: arg_range,
-        },
-    );
-    arena.set_parents(arg_range, call);
-    call
+    alloc_call_with_string_args(arena, sp, recv, meth, args)
 }
 
 fn xml_local_name(raw: &str) -> &str {

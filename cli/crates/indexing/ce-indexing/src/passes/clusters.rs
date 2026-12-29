@@ -8,8 +8,6 @@
 //! over [`WorkGraph`]) and incremental scans (`refresh_l5_clusters_in_db` over [`GraphStore`])
 //! execute the exact same pure clustering core (`compute_l5_clusters`) for 0-diff parity.
 
-pub(crate) mod leiden;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -47,7 +45,6 @@ const STRUCTURAL_TWIN_MIN_GROUP: usize = 3;
 const STRUCTURAL_TWIN_MAX_DEGREE: usize = 6;
 const MIN_FAN_OUT_TWIN_COUNT: usize = 3;
 const HUB_THRESHOLD: f64 = 0.15;
-const LEIDEN_RESOLUTION: f64 = 1.0;
 const CLUSTER_EVIDENCE_CAP: usize = 64;
 const MAX_PREVIEW_ITEMS: usize = 500;
 

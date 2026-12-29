@@ -224,6 +224,14 @@ pub enum ScanProfileArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeyIndexModeArg {
+    /// Declarations + resolved graph edges (default, compact)
+    Standard,
+    /// Superset of standard: also indexes unresolved call targets and structured call literals
+    Extended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ProgressDetailArg {
     /// Suppress intermediate progress output
     Quiet,
@@ -578,11 +586,14 @@ pub struct ScanArgs {
     #[arg(long, short = 'w', default_value_t = false, help_heading = "Scan Behavior")]
     pub watch: bool,
     /// Storage detail profile: full (SIG-grade AST) or arch (lean architecture graph)
-    #[arg(long, value_enum, default_value_t = ScanProfileArg::Full, help_heading = "Indexing Depth")]
-    pub profile: ScanProfileArg,
+    #[arg(long, value_enum, help_heading = "Indexing Depth")]
+    pub profile: Option<ScanProfileArg>,
     /// Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity)
-    #[arg(long, default_value_t = 5, help_heading = "Indexing Depth")]
-    pub max_layer: u8,
+    #[arg(long, help_heading = "Indexing Depth")]
+    pub max_layer: Option<u8>,
+    /// Key-index breadth for graph_grep: standard (default) or extended (adds unresolved calls & literals)
+    #[arg(long, value_enum, help_heading = "Indexing Depth")]
+    pub key_index: Option<KeyIndexModeArg>,
     /// Output format for scan summary (text prints human-readable breakdown)
     #[arg(long, value_enum, default_value_t = ScanOutputFormat::Text, help_heading = "Output & Diagnostics")]
     pub format: ScanOutputFormat,

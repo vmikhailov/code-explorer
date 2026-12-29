@@ -5,6 +5,7 @@ pub mod blueprint_queries;
 pub mod call_lineage_queries;
 pub mod error;
 pub mod functions;
+pub mod graph_grep;
 pub mod hybrid_search;
 pub mod incremental;
 pub mod migration;
@@ -37,6 +38,10 @@ pub use types::{
 pub use workspace_paths::{
     CE_DATA_DIR_ENV, CE_DIR, GRAPH_DB_FILE, LEGACY_CE_DIR, WorkspacePaths,
     custom_ce_data_dir_override, resolve_ce_data_dir,
+};
+pub use graph_grep::{
+    FileExtendedKeys, GraphGrepFileHit, GraphGrepKind, GraphGrepRequest, GraphGrepResponse,
+    GraphGrepScope, GraphGrepSymbolHit, GraphGrepView,
 };
 pub use incremental::{
     DeltaEdge, DeltaNode, IncrementalGraphDelta, IncrementalWriteStats,

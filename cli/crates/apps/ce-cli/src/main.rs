@@ -527,6 +527,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 clear,
                 profile,
                 max_layer,
+                key_index,
                 watch,
                 format,
                 progress,
@@ -539,6 +540,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 clear,
                 profile,
                 max_layer,
+                key_index,
                 watch,
                 format,
                 progress,
@@ -1346,8 +1348,9 @@ fn cmd_scan(
     output: Option<&Path>,
     auto_init: bool,
     clear: bool,
-    profile: cli::ScanProfileArg,
-    max_layer: u8,
+    profile: Option<cli::ScanProfileArg>,
+    max_layer: Option<u8>,
+    key_index: Option<cli::KeyIndexModeArg>,
     watch: bool,
     format: ScanOutputFormat,
     progress: cli::ProgressDetailArg,
@@ -1450,19 +1453,32 @@ fn cmd_scan(
     }
     log_line(&format!("Scanning:  {}...", target_dir.display()));
 
-    let v2_profile = match profile {
-        cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
-        cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
-    };
     let progress_detail: ce_indexing::ProgressDetail = progress.into();
     let diagnostics_level: ce_indexing::DiagnosticsLevel = diagnostics.into();
-    let v2_opts = ce_indexing::IndexOptions::new(&target_dir, &db_path)
-        .with_clear(clear)
-        .with_profile(v2_profile)
-        .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
-        .with_progress_detail(progress_detail)
-        .with_diagnostics(diagnostics_level)
-        .with_progress(std::sync::Arc::new(log_line));
+    let mut v2_opts = if clear {
+        ce_indexing::IndexOptions::from_workspace_settings(&target_dir, &db_path)
+    } else {
+        ce_indexing::IndexOptions::for_existing_db(&target_dir, &db_path)
+    }
+    .with_clear(clear)
+    .with_progress_detail(progress_detail)
+    .with_diagnostics(diagnostics_level)
+    .with_progress(std::sync::Arc::new(log_line));
+    if let Some(p) = profile {
+        v2_opts = v2_opts.with_profile(match p {
+            cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
+            cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
+        });
+    }
+    if let Some(layer) = max_layer {
+        v2_opts = v2_opts.with_max_layer(ce_ontology::OntologyLayer::from_u8(layer));
+    }
+    if let Some(ki) = key_index {
+        v2_opts = v2_opts.with_key_index(match ki {
+            cli::KeyIndexModeArg::Standard => ce_indexing::KeyIndexMode::Standard,
+            cli::KeyIndexModeArg::Extended => ce_indexing::KeyIndexMode::Extended,
+        });
+    }
     let sdk_registry = platform_wiring::build_sdk_registry();
     let v2_semantics = ce_indexing::SemanticsRegistry::with_all_platforms();
     let indexer = ce_indexing::IndexerV2::new(&sdk_registry, &v2_semantics);

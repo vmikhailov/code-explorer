@@ -8,12 +8,11 @@
 
 use ce_parser_sdk::{
     FileParser, ParseContext, ParseResult, ParserId, is_generic_test_dir, line_span,
-    strip_utf8_bom,
+    scan_ident_calls, strip_utf8_bom,
 };
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, MemberSyntaxKind, NodeId, NodePayload,
-    NodeRange, ParameterPassingMode, SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind,
-    TypeSyntaxKind, UastArena,
+    FunctionSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange, ParameterPassingMode,
+    SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind, TypeSyntaxKind, UastArena,
 };
 
 pub const ID: ParserId = ParserId("cython");
@@ -851,75 +850,20 @@ fn extract_cython_calls(
     stack: &mut [CythonFrame],
     top_kids: &mut Vec<NodeId>,
 ) {
-    let bytes = code.as_bytes();
-    let mut i = 0usize;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (in_sq || in_dq) && b == b'\\' {
-            i += 1 + code[i + 1..].chars().next().map_or(0, char::len_utf8);
-            continue;
-        }
-        if !in_sq && b == b'"' {
-            in_dq = !in_dq;
-            i += 1;
-            continue;
-        }
-        if !in_dq && b == b'\'' {
-            in_sq = !in_sq;
-            i += 1;
-            continue;
-        }
-        if !in_sq && !in_dq && (b.is_ascii_alphabetic() || b == b'_') {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.'))
-            {
-                i += 1;
-            }
-            let ident = &code[start..i];
-            let mut j = i;
-            while j < bytes.len() && bytes[j] == b' ' {
-                j += 1;
-            }
-            if j < bytes.len()
-                && bytes[j] == b'('
-                && !matches!(ident, "if" | "elif" | "while" | "for" | "return" | "with" | "assert" | "sizeof")
-            {
-                let (recv, meth) = match ident.rsplit_once('.') {
-                    Some((r, m)) => (r, m),
-                    None => ("", ident),
-                };
-                if !meth.is_empty() {
-                    let rs = if recv.is_empty() {
-                        SourceSlice::EMPTY
-                    } else {
-                        arena.intern_str(recv)
-                    };
-                    let ms = arena.intern_str(meth);
-                    let call = arena.alloc(
-                        sp,
-                        NodePayload::CallExpression {
-                            kind: if recv.is_empty() {
-                                CallSyntaxKind::Function
-                            } else {
-                                CallSyntaxKind::Method
-                            },
-                            semantics: CallValueSemantics::None,
-                            callee: None,
-                            receiver: rs,
-                            method: ms,
-                            arguments: NodeRange::EMPTY,
-                        },
-                    );
-                    push_cython_node(stack, top_kids, call);
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
+    scan_ident_calls(
+        code,
+        sp,
+        arena,
+        true,
+        None,
+        |ident| {
+            matches!(
+                ident,
+                "if" | "elif" | "while" | "for" | "return" | "with" | "assert" | "sizeof"
+            )
+        },
+        |call| push_cython_node(stack, top_kids, call),
+    );
 }
 
 fn strip_py_comment<'a>(raw: &'a str, in_triple: &mut Option<&'static str>) -> &'a str {

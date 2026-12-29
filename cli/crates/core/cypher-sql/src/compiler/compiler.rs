@@ -1281,22 +1281,57 @@ impl<'a> Compiler<'a> {
         let mut rel_on_conds = Vec::new();
         self.add_rel_filters_to_conditions(rel, &esc_rel, &mut rel_on_conds);
 
-        if prev_declared && !target_already_declared {
-            let link = match rel.direction {
+        if prev_declared != target_already_declared {
+            let (
+                existing_var,
+                existing_id_sql,
+                new_node,
+                new_var,
+                new_id_sql,
+                esc_new,
+                effective_dir,
+            ) = if prev_declared {
+                (
+                    prev_var,
+                    &prev_id_sql,
+                    target_node,
+                    target_var,
+                    &target_id_sql,
+                    esc_target,
+                    rel.direction,
+                )
+            } else {
+                let flipped = match rel.direction {
+                    Direction::Outgoing => Direction::Incoming,
+                    Direction::Incoming => Direction::Outgoing,
+                    Direction::Undirected => Direction::Undirected,
+                };
+                (
+                    target_var,
+                    &target_id_sql,
+                    prev_node,
+                    prev_var,
+                    &prev_id_sql,
+                    esc_prev,
+                    flipped,
+                )
+            };
+
+            let link = match effective_dir {
                 Direction::Outgoing => {
-                    format!("{}.{} = {}", esc_rel, self.schema.edge_from_col, prev_id_sql)
+                    format!("{}.{} = {}", esc_rel, self.schema.edge_from_col, existing_id_sql)
                 }
                 Direction::Incoming => {
-                    format!("{}.{} = {}", esc_rel, self.schema.edge_to_col, prev_id_sql)
+                    format!("{}.{} = {}", esc_rel, self.schema.edge_to_col, existing_id_sql)
                 }
                 Direction::Undirected => format!(
                     "({}.{} = {} OR {}.{} = {})",
                     esc_rel,
                     self.schema.edge_from_col,
-                    prev_id_sql,
+                    existing_id_sql,
                     esc_rel,
                     self.schema.edge_to_col,
-                    prev_id_sql
+                    existing_id_sql
                 ),
             };
             rel_on_conds.insert(0, link);
@@ -1318,23 +1353,23 @@ impl<'a> Compiler<'a> {
                 on: rel_on_conds.join(" AND "),
             });
 
-            let mut target_on_conds = Vec::new();
-            match rel.direction {
-                Direction::Outgoing => target_on_conds.push(format!(
+            let mut new_on_conds = Vec::new();
+            match effective_dir {
+                Direction::Outgoing => new_on_conds.push(format!(
                     "{} = {}.{}",
-                    target_id_sql, esc_rel, self.schema.edge_to_col
+                    new_id_sql, esc_rel, self.schema.edge_to_col
                 )),
-                Direction::Incoming => target_on_conds.push(format!(
+                Direction::Incoming => new_on_conds.push(format!(
                     "{} = {}.{}",
-                    target_id_sql, esc_rel, self.schema.edge_from_col
+                    new_id_sql, esc_rel, self.schema.edge_from_col
                 )),
                 Direction::Undirected => {
                     let cond = format!(
                         "{} = CASE WHEN {}.{} = {} THEN {}.{} ELSE {}.{} END",
-                        target_id_sql,
+                        new_id_sql,
                         esc_rel,
                         self.schema.edge_from_col,
-                        prev_id_sql,
+                        existing_id_sql,
                         esc_rel,
                         self.schema.edge_to_col,
                         esc_rel,
@@ -1342,29 +1377,29 @@ impl<'a> Compiler<'a> {
                     );
                     if is_optional
                         && self.schema.dialect.name() != "clickhouse"
-                        && pre_existing_vars.contains(prev_var)
+                        && pre_existing_vars.contains(existing_var)
                     {
                         // Always retain an outer-independent link between `esc_rel` and
-                        // `target_id_sql` inside `target_on_conds` so any parenthesized
+                        // `new_id_sql` inside `new_on_conds` so any parenthesized
                         // `LEFT JOIN (edges JOIN nodes)` can never degrade into a Cartesian
                         // product (`edges × nodes`).
-                        target_on_conds.push(format!(
+                        new_on_conds.push(format!(
                             "({} = {}.{} OR {} = {}.{})",
-                            target_id_sql,
+                            new_id_sql,
                             esc_rel,
                             self.schema.edge_from_col,
-                            target_id_sql,
+                            new_id_sql,
                             esc_rel,
                             self.schema.edge_to_col
                         ));
                         outer_extra_on.push(cond);
                     } else {
-                        target_on_conds.push(cond);
+                        new_on_conds.push(cond);
                     }
                 }
             }
-            self.add_node_filters_to_conditions(target_node, target_var, &mut target_on_conds);
-            self.declared_nodes.insert(target_var.to_string());
+            self.add_node_filters_to_conditions(new_node, new_var, &mut new_on_conds);
+            self.declared_nodes.insert(new_var.to_string());
             if is_optional {
                 let extra = self.drain_ready_opt_conjs(
                     opt_conjs,
@@ -1372,115 +1407,14 @@ impl<'a> Compiler<'a> {
                     pre_existing_vars,
                     false,
                 );
-                target_on_conds.extend(extra);
+                new_on_conds.extend(extra);
             }
 
             self.joins.push(JoinModel {
                 join_type: join_keyword.to_string(),
                 table: self.schema.nodes_table.to_string(),
-                alias: esc_target,
-                on: target_on_conds.join(" AND "),
-            });
-        } else if !prev_declared && target_already_declared {
-            let link = match rel.direction {
-                Direction::Outgoing => {
-                    format!("{}.{} = {}", esc_rel, self.schema.edge_to_col, target_id_sql)
-                }
-                Direction::Incoming => format!(
-                    "{}.{} = {}",
-                    esc_rel, self.schema.edge_from_col, target_id_sql
-                ),
-                Direction::Undirected => format!(
-                    "({}.{} = {} OR {}.{} = {})",
-                    esc_rel,
-                    self.schema.edge_from_col,
-                    target_id_sql,
-                    esc_rel,
-                    self.schema.edge_to_col,
-                    target_id_sql
-                ),
-            };
-            rel_on_conds.insert(0, link);
-
-            if is_optional {
-                let extra = self.drain_ready_opt_conjs(
-                    opt_conjs,
-                    outer_extra_on,
-                    pre_existing_vars,
-                    false,
-                );
-                rel_on_conds.extend(extra);
-            }
-
-            self.joins.push(JoinModel {
-                join_type: join_keyword.to_string(),
-                table: self.schema.edges_table.to_string(),
-                alias: esc_rel.clone(),
-                on: rel_on_conds.join(" AND "),
-            });
-
-            let mut prev_on_conds = Vec::new();
-            match rel.direction {
-                Direction::Outgoing => prev_on_conds.push(format!(
-                    "{} = {}.{}",
-                    prev_id_sql, esc_rel, self.schema.edge_from_col
-                )),
-                Direction::Incoming => prev_on_conds.push(format!(
-                    "{} = {}.{}",
-                    prev_id_sql, esc_rel, self.schema.edge_to_col
-                )),
-                Direction::Undirected => {
-                    let cond = format!(
-                        "{} = CASE WHEN {}.{} = {} THEN {}.{} ELSE {}.{} END",
-                        prev_id_sql,
-                        esc_rel,
-                        self.schema.edge_from_col,
-                        target_id_sql,
-                        esc_rel,
-                        self.schema.edge_to_col,
-                        esc_rel,
-                        self.schema.edge_from_col
-                    );
-                    if is_optional
-                        && self.schema.dialect.name() != "clickhouse"
-                        && pre_existing_vars.contains(target_var)
-                    {
-                        // Always retain an outer-independent link between `esc_rel` and
-                        // `prev_id_sql` inside `prev_on_conds` so any parenthesized
-                        // `LEFT JOIN (edges JOIN nodes)` can never degrade into a Cartesian
-                        // product (`edges × nodes`).
-                        prev_on_conds.push(format!(
-                            "({} = {}.{} OR {} = {}.{})",
-                            prev_id_sql,
-                            esc_rel,
-                            self.schema.edge_from_col,
-                            prev_id_sql,
-                            esc_rel,
-                            self.schema.edge_to_col
-                        ));
-                        outer_extra_on.push(cond);
-                    } else {
-                        prev_on_conds.push(cond);
-                    }
-                }
-            }
-            self.add_node_filters_to_conditions(prev_node, prev_var, &mut prev_on_conds);
-            self.declared_nodes.insert(prev_var.to_string());
-            if is_optional {
-                let extra = self.drain_ready_opt_conjs(
-                    opt_conjs,
-                    outer_extra_on,
-                    pre_existing_vars,
-                    false,
-                );
-                prev_on_conds.extend(extra);
-            }
-
-            self.joins.push(JoinModel {
-                join_type: join_keyword.to_string(),
-                table: self.schema.nodes_table.to_string(),
-                alias: esc_prev,
-                on: prev_on_conds.join(" AND "),
+                alias: esc_new,
+                on: new_on_conds.join(" AND "),
             });
         } else {
             let mut prefix = match rel.direction {

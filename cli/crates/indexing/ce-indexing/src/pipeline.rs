@@ -22,7 +22,7 @@ use crate::error::IndexResult;
 use crate::graph::scratch::AnalysisScratch;
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids::normalize_rel_path;
-use crate::options::{IndexOptions, IndexStats};
+use crate::options::{IndexOptions, IndexStats, ParsingOptions};
 use crate::passes::{
     run_l3_resolution_passes, run_l3_symbol_resolution_only, run_l4_architecture_passes,
 };
@@ -45,7 +45,7 @@ pub fn execute_pipeline(
     let mut phases = crate::options::PhaseTimings::default();
 
     let tracker = ProgressTracker::new(
-        options.max_layer,
+        options.parsing.max_layer,
         options.progress_detail,
         options.progress_events.clone(),
         options.progress.clone(),
@@ -167,7 +167,7 @@ pub fn execute_pipeline(
     );
 
     // Early stop if `--max-layer 1` — zero higher-layer nodes ever created.
-    if effective_opts.max_layer >= OntologyLayer::L2 {
+    if effective_opts.parsing.max_layer >= OntologyLayer::L2 {
         // Phase 2 (Layer 2): Manifest UAST parsing & cross-manifest inheritance resolution.
         tracker.begin_phase(
             ProgressPhase::Layer2,
@@ -227,7 +227,7 @@ pub fn execute_pipeline(
         );
 
         // Phase 3: Streaming AST parsing & snapshot merge.
-        if effective_opts.max_layer >= OntologyLayer::L3 {
+        if effective_opts.parsing.max_layer >= OntologyLayer::L3 {
             tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing ASTs...");
             let l3_t = Instant::now();
             let file_entries = layer3_4::run_layers_3_and_4(
@@ -305,7 +305,7 @@ pub fn execute_pipeline(
         }
 
         // Cross-file resolution ([L3]) followed by service/resource & link identification ([L4]).
-        if effective_opts.max_layer >= OntologyLayer::L5 {
+        if effective_opts.parsing.max_layer >= OntologyLayer::L5 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
             tracker.begin_phase(
                 ProgressPhase::SymbolResolution,
@@ -355,7 +355,7 @@ pub fn execute_pipeline(
                 l4_edges,
                 l4_edges,
             );
-        } else if effective_opts.max_layer >= OntologyLayer::L3 {
+        } else if effective_opts.parsing.max_layer >= OntologyLayer::L3 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
             tracker.begin_phase(
                 ProgressPhase::SymbolResolution,
@@ -472,14 +472,23 @@ fn can_skip_unchanged_workspace(
         return false;
     }
     let meta = &prev.metadata;
-    let max_layer_s = options.max_layer.as_u8().to_string();
+    let max_layer_s = options.parsing.max_layer.as_u8().to_string();
+    let parsing_matches = ParsingOptions::from_metadata(meta)
+        .map(|stored| stored == options.parsing.normalized())
+        .unwrap_or(false);
     let meta_matches = meta.get(META_INDEXER_ENGINE_KEY).map(String::as_str)
         == Some(META_INDEXER_ENGINE_VALUE)
         && meta.get(META_ONTOLOGY_SCHEMA_KEY).map(String::as_str)
             == Some(META_ONTOLOGY_SCHEMA_VALUE)
         && meta.get(META_SEMANTICS_VERSION_KEY).map(String::as_str) == Some(SEMANTICS_VERSION)
-        && meta.get(META_SCAN_PROFILE_KEY).map(String::as_str) == Some(options.profile.as_str())
+        && meta.get(META_SCAN_PROFILE_KEY).map(String::as_str)
+            == Some(options.parsing.profile.as_str())
         && meta.get(META_MAX_LAYER_KEY).map(String::as_str) == Some(max_layer_s.as_str())
+        && parsing_matches
+        && meta
+            .get(ce_storage::schema::META_FILE_CARDS_VERSION_KEY)
+            .map(String::as_str)
+            == Some(ce_storage::schema::META_FILE_CARDS_VERSION_VALUE)
         && meta.get(META_CONFIG_FINGERPRINT_KEY).map(String::as_str)
             == Some(discovery.config_fingerprint.as_str());
     if !meta_matches {

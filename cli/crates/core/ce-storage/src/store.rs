@@ -232,6 +232,15 @@ impl GraphStore {
         }
     }
 
+    /// Executes an exhaustive key-only search across indexed `file_cards` and `file_keys_fts`.
+    pub fn graph_grep(
+        &self,
+        req: &crate::graph_grep::GraphGrepRequest,
+    ) -> Result<crate::graph_grep::GraphGrepResponse> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        crate::graph_grep::execute_graph_grep(&conn, req)
+    }
+
     /// Returns `(total_nodes, total_edges)` counts from `nodes` and `edges`.
     /// Uses the atomically persisted `taxonomy_v2_json` metadata snapshot in O(1) when present,
     /// falling back to `COUNT(*)` scans for synthetic/legacy databases.

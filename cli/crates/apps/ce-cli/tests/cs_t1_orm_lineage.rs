@@ -860,3 +860,94 @@ fn test_all_semantic_extensions_across_all_platforms_are_implemented() {
         "expected >= 80 unique semantic extensions across platforms; got {total_extensions}"
     );
 }
+
+#[test]
+fn test_typeorm_entity_manager_and_get_repository_write_lineage() {
+    let ws = TempWorkspace::new("typeorm_em_getrepo");
+    ws.write(
+        "package.json",
+        r#"{"name": "twenty-server", "dependencies": {"typeorm": "^0.3.20", "@nestjs/typeorm": "^10.0.0"}}"#,
+    );
+    ws.write(
+        "src/workspace.entity.ts",
+        r#"
+import { Entity, Column, PrimaryGeneratedColumn } from 'typeorm';
+
+@Entity({ name: 'workspace', schema: 'core' })
+export class WorkspaceEntity {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column()
+  logoFileId: string;
+}
+"#,
+    );
+    ws.write(
+        "src/file-core-picture.service.ts",
+        r#"
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { WorkspaceEntity } from './workspace.entity';
+
+@Injectable()
+export class FileCorePictureService {
+  constructor(
+    @InjectRepository(WorkspaceEntity)
+    private readonly workspaceRepository: Repository<WorkspaceEntity>,
+  ) {}
+
+  async claimFileAsWorkspaceLogo(workspaceId: string, fileId: string) {
+    return this.workspaceRepository.manager.transaction(async (manager) => {
+      const ws = await manager.findOneOrFail(WorkspaceEntity, { where: { id: workspaceId } });
+      await manager.update(WorkspaceEntity, workspaceId, { logoFileId: fileId });
+      return ws.logoFileId;
+    });
+  }
+}
+"#,
+    );
+    ws.write(
+        "src/dev-seeder-permissions.service.ts",
+        r#"
+import { Injectable } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import { WorkspaceEntity } from './workspace.entity';
+
+@Injectable()
+export class DevSeederPermissionsService {
+  constructor(private readonly coreDataSource: DataSource) {}
+
+  async activateWorkspace(workspaceId: string) {
+    await this.coreDataSource
+      .getRepository(WorkspaceEntity)
+      .update(workspaceId, { logoFileId: 'active' });
+  }
+}
+"#,
+    );
+
+    let store = ws.scan();
+    let writers = query_strings(
+        &store,
+        "MATCH (fn:Function)-[:WRITES_TO]->(t:Table) WHERE toLower(t.name) = 'workspace' RETURN fn.name",
+    );
+    assert!(
+        writers.iter().any(|n| n == "claimFileAsWorkspaceLogo"),
+        "EntityManager manager.update(WorkspaceEntity, ...) must emit WRITES_TO -> workspace; got {writers:?}"
+    );
+    assert!(
+        writers.iter().any(|n| n == "activateWorkspace"),
+        "dataSource.getRepository(WorkspaceEntity).update(...) must emit WRITES_TO -> workspace; got {writers:?}"
+    );
+
+    let readers = query_strings(
+        &store,
+        "MATCH (fn:Function)-[:READS_FROM]->(t:Table) WHERE toLower(t.name) = 'workspace' RETURN fn.name",
+    );
+    assert!(
+        readers.iter().any(|n| n == "claimFileAsWorkspaceLogo"),
+        "EntityManager manager.findOneOrFail(WorkspaceEntity, ...) must emit READS_FROM -> workspace; got {readers:?}"
+    );
+}

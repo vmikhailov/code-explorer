@@ -1,11 +1,11 @@
 //! Static MCP tool schemas for CodeExplorer.
 //!
 //! Supports two `tools/list` profiles to minimize MCP schema token overhead:
-//! - [`McpToolProfile::Coding`] (10 core coding/lineage/gate tools with ultra-lean schemas, ~3.5 KB / ~880 tok)
-//! - [`McpToolProfile::Full`] (all 21 tools with tightened TDQS-compliant schemas, ~14 KB / ~3,500 tok)
+//! - [`McpToolProfile::Coding`] (10 core coding/search/lineage/gate tools with ultra-lean schemas, ~4.1 KB / ~1,025 tok)
+//! - [`McpToolProfile::Full`] (all 22 tools with tightened TDQS-compliant schemas, ~15 KB / ~3,750 tok)
 //!
-//! Regardless of profile, `tools/call` in `dispatcher.rs` always dispatches all 21 tools
-//! and all optional parameters for full backward compatibility.
+//! Regardless of profile, `tools/call` in `dispatcher.rs` always dispatches all 22 tools
+//! (including backward-compatible `find_symbol`) and all optional parameters.
 
 use crate::protocol::{ToolAnnotations, ToolDefinition};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 pub enum McpToolProfile {
     /// 10 core coding, lineage, blast-radius, and invariant-gate tools (lowest token tax).
     Coding,
-    /// Full 21-tool inventory (architecture maps, blueprints, X-Ray, diagnostics, evidence).
+    /// Full 22-tool inventory (architecture maps, blueprints, X-Ray, diagnostics, evidence).
     #[default]
     Full,
 }
@@ -49,7 +49,7 @@ static CODING_TOOLS_LIST_PAYLOAD: LazyLock<Value> = LazyLock::new(|| {
     })
 });
 
-/// Returns the static full list of all 21 MCP tool definitions.
+/// Returns the static full list of all 22 MCP tool definitions.
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     &FULL_TOOL_DEFINITIONS
 }
@@ -95,16 +95,19 @@ fn build_coding_tool_definitions() -> Vec<ToolDefinition> {
             annotations: ToolAnnotations::READ_ONLY_COMPACT,
         },
         ToolDefinition {
-            name: "find_symbol",
+            name: "graph_grep",
             title: None,
-            description: "Search symbols, endpoints, tables, topics, or projects.",
+            description: "Exhaustive key-only search across files/symbols (no file reads) with arch badges and completeness counts.",
             input_schema: json!({
                 "type": "object",
-                "required": ["name"],
+                "required": ["query"],
                 "properties": {
-                    "name": { "type": "string", "description": "Name or substring." },
-                    "symbolType": { "type": "string", "enum": ["Class", "Interface", "Type", "Function", "Member", "Endpoint", "Table", "Topic", "Project"], "description": "Kind filter." },
-                    "limit": { "type": "integer", "description": "Max results (default 50)." }
+                    "query": { "type": "string", "description": "Terms (AND default; OR, w:/r:/pub:/sub:/route:/decl:/ref:)." },
+                    "view": { "type": "string", "enum": ["files", "symbols"], "description": "files (default) or symbols." },
+                    "kind": { "type": "string", "enum": ["any", "decl", "ref", "data_write", "data_read", "queue", "route"], "description": "Channel filter." },
+                    "scope": { "type": "string", "enum": ["production", "tests", "all"], "description": "Scope (default: production)." },
+                    "pathPrefix": { "type": "string", "description": "Path prefix." },
+                    "limit": { "type": "integer", "description": "Max items (default 100)." }
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY_COMPACT,
@@ -186,12 +189,12 @@ fn build_coding_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "check_semantic_gates",
             title: None,
-            description: "Auto-refreshes modified files and runs SIG architectural gates against .ce/ ratchet baseline to catch net-new violations.",
+            description: "Auto-refreshes edits and runs SIG gates against .ce/ ratchet baseline for net-new violations.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "gateId": { "type": "string", "description": "Single gate ID." },
-                    "fileFilter": { "type": "string", "description": "File path substring." },
+                    "gateId": { "type": "string", "description": "Gate ID." },
+                    "fileFilter": { "type": "string", "description": "File substring." },
                     "includeTolerated": { "type": "boolean", "description": "Include baselined debt." },
                     "projectName": { "type": "string", "description": "Project filter." }
                 }
@@ -201,12 +204,12 @@ fn build_coding_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "execute_custom_read_cypher",
             title: None,
-            description: "Run read-only Cypher query (MATCH/RETURN) against .ce/graph.db.",
+            description: "Read-only Cypher (MATCH/RETURN) against .ce/graph.db.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Cypher query." },
-                    "savedQuery": { "type": "string", "description": "Saved query name in .ce/queries/." }
+                    "savedQuery": { "type": "string", "description": "Saved query in .ce/queries/." }
                 }
             }),
             annotations: ToolAnnotations::READ_ONLY_COMPACT,
@@ -214,12 +217,13 @@ fn build_coding_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "scan_workspace",
             title: None,
-            description: "Manually trigger a full or scoped re-index of .ce/graph.db.",
+            description: "Only for clear rebuilds or keyIndex switch; edits auto-refresh before graph_grep/gates.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Subfolder scope." },
-                    "clear": { "type": "boolean", "description": "Full rebuild." }
+                    "path": { "type": "string", "description": "Subfolder." },
+                    "clear": { "type": "boolean", "description": "Full rebuild." },
+                    "keyIndex": { "type": "string", "enum": ["standard", "extended"], "description": "Key index depth." }
                 }
             }),
             annotations: ToolAnnotations::WRITE_IDEMPOTENT_COMPACT,
@@ -295,6 +299,25 @@ fn build_full_tool_definitions() -> Vec<ToolDefinition> {
                 "required": ["filePath"],
                 "properties": {
                     "filePath": { "type": "string", "description": "File or directory path." },
+                    "workspacePath": ws_prop()
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY,
+        },
+        ToolDefinition {
+            name: "graph_grep",
+            title: Some("Exhaustive Key-Only Graph Grep"),
+            description: "Exhaustive key-only search across indexed files or symbols (no disk reads) with architectural layer/gate badges and completeness counts.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Key terms (AND by default; supports OR and prefixes w:/r:/pub:/sub:/route:/decl:/ref:/path:)." },
+                    "view": { "type": "string", "enum": ["files", "symbols"], "default": "files", "description": "Output granularity: deduplicated files or matching symbols with line numbers." },
+                    "kind": { "type": "string", "enum": ["any", "decl", "ref", "data_write", "data_read", "queue", "route"], "default": "any", "description": "Key channel filter." },
+                    "scope": { "type": "string", "enum": ["production", "tests", "all"], "default": "production", "description": "File scope filter." },
+                    "pathPrefix": { "type": "string", "description": "Optional directory or project prefix." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Max items returned." },
                     "workspacePath": ws_prop()
                 }
             }),
@@ -478,12 +501,13 @@ fn build_full_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "scan_workspace",
             title: Some("Index Workspace Code Graph"),
-            description: "Manually trigger a full rebuild or subfolder scan of .ce/graph.db.",
+            description: "Only needed for full --clear rebuilds, subfolder scans, or switching keyIndex; ce mcp auto-watches file edits and auto-refreshes before graph_grep and check_semantic_gates.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Subfolder scope." },
                     "clear": { "type": "boolean", "default": false, "description": "Full rebuild from scratch." },
+                    "keyIndex": { "type": "string", "enum": ["standard", "extended"], "description": "Key index depth for graph_grep." },
                     "workspacePath": ws_prop()
                 }
             }),

@@ -73,6 +73,8 @@ pub struct IncrementalGraphDelta {
     pub affected_type_ids: Vec<String>,
     /// Whether to preserve `intents` rows for unchanged files.
     pub preserve_intents: bool,
+    /// Optional `--key-index extended` per-file keys for dirty files.
+    pub extended_file_keys: FxHashMap<String, crate::graph_grep::FileExtendedKeys>,
 }
 
 /// Summary statistics returned after applying an [`IncrementalGraphDelta`].
@@ -564,6 +566,13 @@ impl IndexedGraphWriter {
                 stmt_meta.execute(params![k.as_str(), v.as_str()])?;
             }
         }
+
+        crate::graph_grep::refresh_file_cards_for_paths(
+            &tx,
+            &delta.dirty_file_paths,
+            &delta.deleted_file_paths,
+            &delta.extended_file_keys,
+        )?;
 
         tx.commit()?;
         stats.elapsed_ms = started.elapsed().as_millis() as u64;

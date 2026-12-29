@@ -746,7 +746,12 @@ fn run_workspace_scan_with_guard(
     let ws_root_cb = ctx.workspace_root.clone();
     let req_id_cb = broadcast_request_id.to_owned();
 
-    let opts = IndexOptions::new(&ctx.workspace_root, db_path)
+    let base_opts = if clear {
+        IndexOptions::from_workspace_settings(&ctx.workspace_root, db_path)
+    } else {
+        IndexOptions::for_existing_db(&ctx.workspace_root, db_path)
+    };
+    let opts = base_opts
         .with_clear(clear)
         .with_progress_detail(detail)
         .with_progress_events(std::sync::Arc::new(move |ev| {

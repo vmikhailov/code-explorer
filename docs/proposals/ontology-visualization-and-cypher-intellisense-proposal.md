@@ -1,10 +1,10 @@
 # Stratified Ontology Visualization, Schema Audit & OpenCypher IntelliSense (Proposal)
 
-- **Status:** Partially Shipped (`proto/ontology-schema.json`, `/api/ontology`, and `OntologyExplorerView.tsx` shipped; Pillar 3 OpenCypher & SIG template IntelliSense in `CypherEditor.tsx` / `GateEditorView.tsx` remaining)
+- **Status:** Historical (v1 C# proposal; superseded by the Rust v2 ontology in [`ce-ontology`](../../cli/crates/core/ce-ontology/src/lib.rs). `proto/ontology-schema.json`, `/api/ontology`, and `OntologyExplorerView.tsx` shipped; Pillar 3 OpenCypher & SIG template IntelliSense in `CypherEditor.tsx` / `GateEditorView.tsx` remaining)
 
 ## 1. Executive Summary & Motivation
 
-CodeExplorer's graph database is governed by a formal 5-layer ontology (**38 Node Types** and **42 Relationship Types**) defined via C# source attributes (`[OntologyNode]`, `[OntologyEdge<TTo>]`, `[OntologyProperty]`, and `[OntologyRelationship]`). Currently, [`CodeExplorer.OntologyGen`](../../cli/src/Tools/CodeExplorer.OntologyGen/Program.cs) extracts this metadata at build time solely to generate a static Markdown document ([`docs/ontology.md`](../ontology.md)).
+CodeExplorer's graph database is governed by a formal 5-layer ontology (originally defined in v1 via C# source attributes and `CodeExplorer.OntologyGen`; now maintained in Rust under [`cli/crates/core/ce-ontology`](../../cli/crates/core/ce-ontology/src/lib.rs) alongside [`docs/ontology.md`](../ontology.md)).
 
 While `docs/ontology.md` serves as a reference manual, two critical workflow gaps remain for both platform developers and end users authoring queries and **Semantic Invariant Gates (SIG v2)**:
 
@@ -25,7 +25,7 @@ This proposal introduces a unified architecture powered by a **Single Source of 
 
 ## 2. Pillar 1: Single Source of Truth (`ontology-schema.json` & `/api/ontology`)
 
-Instead of maintaining separate schema definitions in C# and TypeScript, [`CodeExplorer.OntologyGen`](../../cli/src/Tools/CodeExplorer.OntologyGen/Program.cs) will emit a machine-readable JSON schema alongside `docs/ontology.md` during every build.
+Instead of maintaining separate schema definitions across backend and TypeScript, the ontology generator (originally v1 `CodeExplorer.OntologyGen`, now [`ce-ontology`](../../cli/crates/core/ce-ontology/src/lib.rs)) emits a machine-readable JSON schema alongside `docs/ontology.md`.
 
 ### 2.1. Build-Time Schema Generation (`OntologyGen`)
 

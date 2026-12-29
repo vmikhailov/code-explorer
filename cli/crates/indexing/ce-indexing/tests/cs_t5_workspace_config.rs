@@ -481,8 +481,8 @@ fn settings_default_index_options_and_ignore_dirs_initialized() {
     let ws = harness::TempWorkspace::new("settings_init");
     let opts = IndexOptions::new(&ws.root, ws.db_path("graph.db"));
 
-    assert!(opts.respect_gitignore);
-    assert!(opts.extra_ignore_dirs.is_empty());
+    assert!(opts.parsing.respect_gitignore);
+    assert!(opts.parsing.extra_ignore_dirs.is_empty());
     assert!(is_default_ignored_dir(".git"));
     assert!(is_default_ignored_dir(".ce"));
     assert!(is_default_ignored_dir(".codeexplorer"));
@@ -503,9 +503,62 @@ fn settings_exclude_patterns_normalize_and_deduplicate() {
     assert_eq!(p4, "cli/tests/CodeExplorer.Tests/TestData");
 
     let mut opts = IndexOptions::new(".", "graph.db");
-    opts.extra_ignore_dirs.push("SampleProjects".into());
+    opts.parsing.extra_ignore_dirs.push("SampleProjects".into());
     assert!(opts.is_ignored_dir("sampleprojects"));
     assert!(!opts.is_ignored_dir("UnitTests"));
+}
+
+#[test]
+fn parsing_options_precedence_cli_over_settings_over_db_over_defaults() {
+    use ce_indexing::{KeyIndexMode, ParsingOptions, ScanProfile};
+    use ce_ontology::OntologyLayer;
+    use ce_storage::IndexedGraphWriter;
+
+    let ws = harness::TempWorkspace::new("parsing_opts_precedence");
+    let db_path = ws.root.join(".ce").join("graph.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).expect("mkdir .ce");
+
+    let db_parsing = ParsingOptions {
+        profile: ScanProfile::Arch,
+        key_index: KeyIndexMode::Extended,
+        max_layer: OntologyLayer::L4,
+        ..ParsingOptions::default()
+    };
+    let json_str = db_parsing.to_metadata_json();
+    IndexedGraphWriter::write_atomic(
+        &db_path,
+        &ws.root,
+        &[],
+        &[],
+        &[],
+        &[
+            (ce_indexing::persist::META_PARSING_OPTIONS_KEY, json_str.as_str()),
+            (ce_indexing::persist::META_KEY_INDEX_MODE_KEY, "extended"),
+        ],
+        false,
+    )
+    .expect("write seeded db");
+
+    // 1. Without settings.json, for_existing_db inherits from graph.db
+    let inherited = IndexOptions::for_existing_db(&ws.root, &db_path);
+    assert_eq!(inherited.parsing.profile, ScanProfile::Arch);
+    assert_eq!(inherited.parsing.key_index, KeyIndexMode::Extended);
+    assert_eq!(inherited.parsing.max_layer, OntologyLayer::L4);
+
+    // 2. settings.json overrides specific fields while preserving others from graph.db
+    ws.write(
+        ".ce/settings.json",
+        r#"{"scan":{"profile":"full","extraIgnoreDirs":["vendor_gen"]}}"#,
+    );
+    let merged = IndexOptions::for_existing_db(&ws.root, &db_path);
+    assert_eq!(merged.parsing.profile, ScanProfile::Full);
+    assert_eq!(merged.parsing.key_index, KeyIndexMode::Extended);
+    assert_eq!(merged.parsing.max_layer, OntologyLayer::L4);
+    assert_eq!(merged.parsing.extra_ignore_dirs, vec!["vendor_gen"]);
+
+    // 3. Explicit CLI override wins over settings.json & DB
+    let cli_overridden = merged.with_key_index(KeyIndexMode::Standard);
+    assert_eq!(cli_overridden.parsing.key_index, KeyIndexMode::Standard);
 }
 
 #[test]

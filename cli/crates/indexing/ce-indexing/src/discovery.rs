@@ -164,13 +164,13 @@ pub fn discover_workspace_with_progress(
     builder
         .hidden(false)
         .follow_links(false)
-        .git_ignore(options.respect_gitignore)
-        .git_global(options.respect_gitignore)
-        .git_exclude(options.respect_gitignore)
+        .git_ignore(options.parsing.respect_gitignore)
+        .git_global(options.parsing.respect_gitignore)
+        .git_exclude(options.parsing.respect_gitignore)
         .require_git(false)
-        .ignore(options.respect_gitignore)
-        .parents(options.respect_gitignore);
-    if options.respect_gitignore {
+        .ignore(options.parsing.respect_gitignore)
+        .parents(options.parsing.respect_gitignore);
+    if options.parsing.respect_gitignore {
         builder.add_custom_ignore_filename(".ceignore");
     }
 
@@ -194,7 +194,7 @@ pub fn discover_workspace_with_progress(
     let bin_source_manifests = std::sync::Arc::new(bin_source_manifests);
     let bin_ignore_manifests = std::sync::Arc::new(bin_ignore_manifests);
 
-    let extra_ignores = options.extra_ignore_dirs.clone();
+    let extra_ignores = options.parsing.extra_ignore_dirs.clone();
     let exclude_patterns = std::sync::Arc::new(settings_excludes);
     let exclude_for_filter = std::sync::Arc::clone(&exclude_patterns);
     let root_for_filter = root.to_path_buf();
@@ -413,7 +413,7 @@ pub fn discover_workspace_with_progress(
             let Some(raw_name) = entry.file_name().to_str() else {
                 return ignore::WalkState::Continue;
             };
-            if options.respect_gitignore && is_vcs_ignore_file(raw_name) {
+            if options.parsing.respect_gitignore && is_vcs_ignore_file(raw_name) {
                 flusher.ignore_files.push(entry.path().to_path_buf());
             }
 
@@ -521,7 +521,7 @@ pub fn discover_workspace_with_progress(
             let rel_dir = parent_rel_dir(&rel_path);
             insert_ancestor_folders(&mut flusher.folders, &rel_dir);
 
-            let is_oversized = size_bytes > options.max_file_size_bytes;
+            let is_oversized = size_bytes > options.parsing.max_file_size_bytes;
             let artifact_role =
                 classify_artifact_role(&rel_path, &file_name, extension.as_deref(), is_manifest);
 
@@ -619,7 +619,7 @@ pub fn discover_workspace_with_progress(
     ignore_files.sort();
     let dirs_seen = dirs_seen.load(Ordering::Relaxed);
 
-    if options.respect_gitignore && !ignore_files.is_empty() {
+    if options.parsing.respect_gitignore && !ignore_files.is_empty() {
         if let Some(t) = tracker {
             t.report_open_ended(
                 ProgressPhase::Discovery,
@@ -645,7 +645,7 @@ pub fn discover_workspace_with_progress(
             parsers,
             cache,
             &ignore_files,
-            &options.extra_ignore_dirs,
+            &options.parsing.extra_ignore_dirs,
             &exclude_patterns,
             &libman_snapshot,
             &scoped_rules,
@@ -1187,7 +1187,7 @@ fn collect_descendant_negated_entries(
                     let mtime_utc = format_mtime_secs(&meta);
                     let rel_dir = parent_rel_dir(&rel_path);
                     insert_ancestor_folders(folder_set, &rel_dir);
-                    let is_oversized = size_bytes > options.max_file_size_bytes;
+                    let is_oversized = size_bytes > options.parsing.max_file_size_bytes;
                     let artifact_role = classify_artifact_role(
                         &rel_path,
                         &file_name,
@@ -1730,7 +1730,7 @@ fn collect_enclosing_manifests(
                     size_bytes: meta.len(),
                     mtime_utc: format_mtime_secs(&meta),
                     is_manifest: true,
-                    is_oversized: meta.len() > options.max_file_size_bytes,
+                    is_oversized: meta.len() > options.parsing.max_file_size_bytes,
                     artifact_role: ArtifactRole::Manifest,
                     cached_hash: None,
                 });
@@ -1742,6 +1742,19 @@ fn collect_enclosing_manifests(
         cur = dir.parent();
     }
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+}
+
+/// Reads and parses `.ce/settings.json` (respecting `CE_DATA_DIR`) as raw JSON.
+/// Lives in `discovery.rs` so all filesystem I/O in `ce-indexing` stays strictly confined here.
+pub(crate) fn read_workspace_settings_json(root: &Path) -> Option<serde_json::Value> {
+    let candidate = ce_storage::resolve_ce_data_dir(root).join("settings.json");
+    let path = if candidate.is_file() {
+        candidate
+    } else {
+        root.join(".ce").join("settings.json")
+    };
+    let raw = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw).ok()
 }
 
 fn read_ce_settings(root: &Path) -> (Vec<String>, Vec<String>, String) {

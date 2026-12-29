@@ -61,7 +61,7 @@ pub fn run_layers_3_and_4(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) -> Vec<FileRegistryEntry> {
-    let run_l4 = options.max_layer >= OntologyLayer::L4;
+    let run_l4 = options.parsing.max_layer >= OntologyLayer::L4;
     let has_projects = !ownership.projects().is_empty();
 
     // Ensure `SyntaxStructure` and per-project `ProjectSyntax` nodes exist deterministically.
@@ -625,7 +625,7 @@ pub(crate) fn process_one_file(
             tombstone_file: false,
         };
     }
-    if owner.is_none() && has_projects && !options.index_unowned_files {
+    if owner.is_none() && has_projects && !options.parsing.index_unowned_files {
         let is_unowned_infra = policy == ExtractionPolicy::INFRA_DECLARATIVE
             || (parser.id().as_str() == "yaml"
                 && !ce_semantics::is_generic_test_dir(&df.rel_path)

@@ -9,11 +9,11 @@
 
 use ce_parser_sdk::{
     ExtractionContext, ExtractionPolicy, FileParser, ParseContext, ParseResult, ParserId,
-    is_test_file_path, line_span, strip_utf8_bom, subslice_offset,
+    is_test_file_path, line_span, scan_ident_calls, strip_utf8_bom, subslice_offset,
 };
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
-    SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind, TypeSyntaxKind, UastArena,
+    MemberSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice, SyntaxModifiers, TextSpan,
+    TypeRefKind, TypeSyntaxKind, UastArena,
 };
 
 use crate::uast_util::{LineIndex, make_tag_ann};
@@ -763,71 +763,7 @@ fn extract_inline_cue_members(
 }
 
 fn extract_cue_calls(expr: &str, sp: TextSpan, arena: &mut UastArena, out: &mut Vec<NodeId>) {
-    let bytes = expr.as_bytes();
-    let mut i = 0usize;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (in_sq || in_dq) && b == b'\\' {
-            i += 1 + expr[i + 1..].chars().next().map_or(0, char::len_utf8);
-            continue;
-        }
-        if !in_sq && b == b'"' {
-            in_dq = !in_dq;
-            i += 1;
-            continue;
-        }
-        if !in_dq && b == b'\'' {
-            in_sq = !in_sq;
-            i += 1;
-            continue;
-        }
-        if !in_sq && !in_dq && (b.is_ascii_alphabetic() || b == b'_') {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.'))
-            {
-                i += 1;
-            }
-            let ident = &expr[start..i];
-            let mut j = i;
-            while j < bytes.len() && bytes[j] == b' ' {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'(' && !ident.is_empty() {
-                let (recv, meth) = match ident.rsplit_once('.') {
-                    Some((r, m)) => (r, m),
-                    None => ("", ident),
-                };
-                if !meth.is_empty() {
-                    let rs = if recv.is_empty() {
-                        SourceSlice::EMPTY
-                    } else {
-                        arena.intern_str(recv)
-                    };
-                    let ms = arena.intern_str(meth);
-                    out.push(arena.alloc(
-                        sp,
-                        NodePayload::CallExpression {
-                            kind: if recv.is_empty() {
-                                CallSyntaxKind::Function
-                            } else {
-                                CallSyntaxKind::Method
-                            },
-                            semantics: CallValueSemantics::None,
-                            callee: None,
-                            receiver: rs,
-                            method: ms,
-                            arguments: NodeRange::EMPTY,
-                        },
-                    ));
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
+    scan_ident_calls(expr, sp, arena, true, None, |_| false, |call| out.push(call));
 }
 
 #[cfg(test)]

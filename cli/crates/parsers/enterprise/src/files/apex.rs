@@ -9,7 +9,10 @@
 //! - Inline SOQL `[SELECT ... FROM SObject ...]` -> `SqlStatement` (automatic `Table` + `Query` lineage!)
 //! - DML statements (`insert`/`update`/`upsert`/`delete`/`merge`) -> `CallExpression(dml.<op>)`
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, line_span};
+use ce_parser_sdk::{
+    FileParser, ParseContext, ParseResult, ParserId, alloc_call_expression,
+    alloc_string_literal_arg, is_test_file_path, line_span,
+};
 use ce_uast::{
     CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload,
     NodeRange, SourceSlice, SqlOperationKind, SyntaxModifiers, TextSpan, TypeRefKind,
@@ -467,48 +470,9 @@ fn collect_apex_body_signals(
                 };
                 let mut arg_ids = Vec::new();
                 if let Some(q) = first_single_quoted(&code[i + 1..]) {
-                    let vs = arena.intern_str(q);
-                    let lit = arena.alloc(
-                        span,
-                        NodePayload::LiteralExpression {
-                            kind: LiteralSyntaxKind::String,
-                            value: vs,
-                        },
-                    );
-                    let arg = arena.alloc(
-                        span,
-                        NodePayload::Argument {
-                            name: SourceSlice::EMPTY,
-                            expression: Some(lit),
-                        },
-                    );
-                    arena.set_parent(lit, arg);
-                    arg_ids.push(arg);
+                    arg_ids.push(alloc_string_literal_arg(arena, span, q));
                 }
-                let args = arena.push_children(&arg_ids);
-                let r_s = if recv.is_empty() {
-                    SourceSlice::EMPTY
-                } else {
-                    arena.intern_str(recv)
-                };
-                let m_s = arena.intern_str(meth);
-                let call = arena.alloc(
-                    span,
-                    NodePayload::CallExpression {
-                        kind: if recv.is_empty() {
-                            CallSyntaxKind::Function
-                        } else {
-                            CallSyntaxKind::Method
-                        },
-                        semantics: CallValueSemantics::None,
-                        callee: None,
-                        receiver: r_s,
-                        method: m_s,
-                        arguments: args,
-                    },
-                );
-                arena.set_parents(args, call);
-                out.push(call);
+                out.push(alloc_call_expression(arena, span, recv, meth, &arg_ids));
             }
             continue;
         }

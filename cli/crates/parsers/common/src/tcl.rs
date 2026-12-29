@@ -9,12 +9,12 @@
 //! - Command & `[subcommand ...]` invocations -> `CallExpression`
 
 use ce_parser_sdk::{
-    FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, strip_utf8_bom,
-    subslice_offset,
+    FileParser, ParseContext, ParseResult, ParserId, alloc_call_expression,
+    alloc_string_literal_arg, is_test_file_path, strip_utf8_bom, subslice_offset,
 };
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload,
-    NodeRange, ParameterPassingMode, SourceSlice, SyntaxModifiers, TextSpan, UastArena,
+    FunctionSyntaxKind, NodeId, NodePayload, NodeRange, ParameterPassingMode, SourceSlice,
+    SyntaxModifiers, TextSpan, UastArena,
 };
 
 pub const ID: ParserId = ParserId("tcl");
@@ -458,49 +458,10 @@ fn emit_tcl_call(
     let mut arg_ids = Vec::new();
     for w in args.iter().take(6) {
         if !w.inner.is_empty() && !w.inner.starts_with('[') && !w.inner.starts_with('$') {
-            let v = arena.intern_str(w.inner);
-            let lit = arena.alloc(
-                sp,
-                NodePayload::LiteralExpression {
-                    kind: LiteralSyntaxKind::String,
-                    value: v,
-                },
-            );
-            let arg = arena.alloc(
-                sp,
-                NodePayload::Argument {
-                    name: SourceSlice::EMPTY,
-                    expression: Some(lit),
-                },
-            );
-            arena.set_parent(lit, arg);
-            arg_ids.push(arg);
+            arg_ids.push(alloc_string_literal_arg(arena, sp, w.inner));
         }
     }
-    let arg_range = arena.push_children(&arg_ids);
-    let rs = if recv.is_empty() {
-        SourceSlice::EMPTY
-    } else {
-        arena.intern_str(recv)
-    };
-    let ms = arena.intern_str(meth);
-    let call = arena.alloc(
-        sp,
-        NodePayload::CallExpression {
-            kind: if recv.is_empty() {
-                CallSyntaxKind::Function
-            } else {
-                CallSyntaxKind::Method
-            },
-            semantics: CallValueSemantics::None,
-            callee: None,
-            receiver: rs,
-            method: ms,
-            arguments: arg_range,
-        },
-    );
-    arena.set_parents(arg_range, call);
-    out.push(call);
+    out.push(alloc_call_expression(arena, sp, recv, meth, &arg_ids));
 }
 
 fn extract_bracket_calls(

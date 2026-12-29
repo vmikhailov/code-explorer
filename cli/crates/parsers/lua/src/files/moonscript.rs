@@ -9,12 +9,11 @@
 
 use ce_parser_sdk::{
     FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, line_span,
-    strip_utf8_bom,
+    scan_ident_calls, strip_utf8_bom,
 };
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, MemberSyntaxKind, NodeId, NodePayload,
-    NodeRange, ParameterPassingMode, SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind,
-    TypeSyntaxKind, UastArena,
+    FunctionSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange, ParameterPassingMode,
+    SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind, TypeSyntaxKind, UastArena,
 };
 
 pub const ID: ParserId = ParserId("moonscript");
@@ -534,70 +533,20 @@ fn parse_moon_params(
 }
 
 fn extract_moon_calls(code: &str, sp: TextSpan, arena: &mut UastArena, out: &mut Vec<NodeId>) {
-    let bytes = code.as_bytes();
-    let mut i = 0usize;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (in_sq || in_dq) && b == b'\\' {
-            i += 1 + code[i + 1..].chars().next().map_or(0, char::len_utf8);
-            continue;
-        }
-        if !in_sq && b == b'"' {
-            in_dq = !in_dq;
-            i += 1;
-            continue;
-        }
-        if !in_dq && b == b'\'' {
-            in_sq = !in_sq;
-            i += 1;
-            continue;
-        }
-        if !in_sq && !in_dq && (b.is_ascii_alphabetic() || b == b'_') {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'.' | b'\\'))
-            {
-                i += 1;
-            }
-            let ident = &code[start..i];
-            if i < bytes.len()
-                && bytes[i] == b'('
-                && !matches!(ident, "if" | "unless" | "for" | "while" | "switch" | "when" | "return" | "require")
-            {
-                let (recv, meth) = match ident.rsplit_once(['.', '\\']) {
-                    Some((r, m)) => (r, m),
-                    None => ("", ident),
-                };
-                if !meth.is_empty() {
-                    let rs = if recv.is_empty() {
-                        SourceSlice::EMPTY
-                    } else {
-                        arena.intern_str(recv)
-                    };
-                    let ms = arena.intern_str(meth);
-                    out.push(arena.alloc(
-                        sp,
-                        NodePayload::CallExpression {
-                            kind: if recv.is_empty() {
-                                CallSyntaxKind::Function
-                            } else {
-                                CallSyntaxKind::Method
-                            },
-                            semantics: CallValueSemantics::None,
-                            callee: None,
-                            receiver: rs,
-                            method: ms,
-                            arguments: NodeRange::EMPTY,
-                        },
-                    ));
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
+    scan_ident_calls(
+        code,
+        sp,
+        arena,
+        false,
+        Some(b'\\'),
+        |ident| {
+            matches!(
+                ident,
+                "if" | "unless" | "for" | "while" | "switch" | "when" | "return" | "require"
+            )
+        },
+        |call| out.push(call),
+    );
 }
 
 fn strip_moon_comment<'a>(raw: &'a str, in_long: &mut bool) -> &'a str {

@@ -19,6 +19,7 @@ fn tools_list_exposes_all_thirteen_tools() {
     for expected in [
         "get_architecture_map",
         "get_project_dependencies",
+        "graph_grep",
         "find_symbol",
         "get_call_chain",
         "get_callers",
@@ -41,21 +42,24 @@ fn tools_list_exposes_all_thirteen_tools() {
     ] {
         assert!(names.contains(&expected), "missing tool: {expected}");
     }
-    assert_eq!(defs.len(), 21);
+    assert_eq!(defs.len(), 22);
 
     let coding_defs = tool_definitions_for_profile(McpToolProfile::Coding);
     assert_eq!(coding_defs.len(), 10);
+    let coding_names: Vec<&str> = coding_defs.iter().map(|t| t.name).collect();
+    assert!(coding_names.contains(&"graph_grep"), "coding profile must advertise graph_grep");
+    assert!(!coding_names.contains(&"find_symbol"), "graph_grep replaces find_symbol in coding profile");
     let coding_json = serde_json::to_string(tools_list_result_for_profile(McpToolProfile::Coding)).unwrap();
     let full_json = serde_json::to_string(tools_list_result_for_profile(McpToolProfile::Full)).unwrap();
     println!("coding tools/list = {} bytes (~{} tok/turn)", coding_json.len(), coding_json.len() / 4);
     println!("full   tools/list = {} bytes (~{} tok/turn)", full_json.len(), full_json.len() / 4);
     assert!(
-        coding_json.len() < 4_500,
+        coding_json.len() < 4_600,
         "coding tools/list payload unexpectedly large: {} bytes",
         coding_json.len()
     );
     assert!(
-        full_json.len() < 18_000,
+        full_json.len() < 18_500,
         "full tools/list payload unexpectedly large: {} bytes",
         full_json.len()
     );
@@ -100,7 +104,7 @@ fn jsonrpc_initialize_ping_tools_list_and_call() {
             .expect("tools/list response"),
     )
     .unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 22);
 
     // tools/call
     let call: Value = serde_json::from_str(

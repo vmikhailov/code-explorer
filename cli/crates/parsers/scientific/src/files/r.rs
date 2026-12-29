@@ -8,10 +8,13 @@
 //! - Function calls (`DBI::dbGetQuery`, `httr::GET`, `dplyr::tbl`, etc.) -> `CallExpression`
 //! - R Markdown (`.Rmd`) ```` ```{r} ```` and ```` ```{sql} ```` code chunks (splicing SQL via `ctx.registry`)
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, line_span, is_test_file_path};
+use ce_parser_sdk::{
+    FileParser, ParseContext, ParseResult, ParserId, alloc_call_expression, is_test_file_path,
+    line_span,
+};
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload,
-    NodeRange, SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind, TypeSyntaxKind, UastArena,
+    FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice,
+    SyntaxModifiers, TextSpan, TypeRefKind, TypeSyntaxKind, UastArena,
 };
 
 pub const ID: ParserId = ParserId("r");
@@ -515,30 +518,7 @@ fn collect_r_calls(code: &str, span: TextSpan, arena: &mut UastArena, out: &mut 
                 };
                 let args_slice = &code[i + 1..];
                 let arg_nodes = extract_string_args(args_slice, span, arena);
-                let arg_range = arena.push_children(&arg_nodes);
-                let r_s = if recv.is_empty() {
-                    SourceSlice::EMPTY
-                } else {
-                    arena.intern_str(recv)
-                };
-                let m_s = arena.intern_str(meth);
-                let call = arena.alloc(
-                    span,
-                    NodePayload::CallExpression {
-                        kind: if recv.is_empty() {
-                            CallSyntaxKind::Function
-                        } else {
-                            CallSyntaxKind::Method
-                        },
-                        semantics: CallValueSemantics::None,
-                        callee: None,
-                        receiver: r_s,
-                        method: m_s,
-                        arguments: arg_range,
-                    },
-                );
-                arena.set_parents(arg_range, call);
-                out.push(call);
+                out.push(alloc_call_expression(arena, span, recv, meth, &arg_nodes));
             }
             continue;
         }

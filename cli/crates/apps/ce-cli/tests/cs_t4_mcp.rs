@@ -469,6 +469,7 @@ fn test_tools_list_omits_domain_and_bounded_context_tools_and_satisfies_tdqs() {
         "get_architecture_map",
         "get_project_dependencies",
         "get_service_contracts",
+        "graph_grep",
         "find_symbol",
         "get_file_outline",
         "fetch_code_snippets",
@@ -596,12 +597,17 @@ fn test_tools_list_default_coding_profile_is_compact_and_dispatches_all_tools() 
     }));
     let tools = resp["result"]["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 10, "default coding profile must advertise 10 core tools");
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"graph_grep"), "coding profile must include graph_grep: {names:?}");
+    assert!(!names.contains(&"find_symbol"), "coding profile replaces find_symbol with graph_grep: {names:?}");
     let raw = serde_json::to_string(tools).unwrap();
-    assert!(raw.len() < 7_000, "coding tools/list too large: {} bytes", raw.len());
+    assert!(raw.len() < 4_600, "coding tools/list too large: {} bytes", raw.len());
 
-    // Non-listed tools remain callable via tools/call for backward compatibility.
+    // Non-listed tools (including backward-compatible find_symbol) remain callable via tools/call.
     let tax = mcp.call_tool("get_taxonomy", json!({ "statusOnly": true }));
     assert!(tax.contains("ready"), "{tax}");
+    let legacy_find = mcp.call_tool("find_symbol", json!({ "name": "OrdersController" }));
+    assert!(legacy_find.contains("OrdersController"), "{legacy_find}");
 }
 
 #[test]
@@ -844,5 +850,119 @@ fn test_callers_and_impact_distinguish_unresolved_symbol_from_zero_callers() {
         callers_stdout.contains("symbol_not_found")
             && callers_stdout.contains("OrdersController.chargeOrder"),
         "unexpected CLI callers output for typo:\n{callers_stdout}"
+    );
+}
+
+#[test]
+fn test_graph_grep_exhaustive_badges_extended_keys_and_auto_refresh() {
+    let ws = TempWorkspace::new_nestjs("graph_grep_e2e");
+    // Seed a workspace gate targeting the CodeExplorer project so ARCH_BADGE can lazily annotate it.
+    std::fs::write(
+        ws.root.join(".ce").join("gates").join("sig-orders-001.yaml"),
+        r#"id: SIG-ORDERS-001
+category: Architectural
+platform: agnostic
+scope: Method
+dimension: Boundaries
+name: Guard Orders Controller
+target: CodeExplorer
+query: "MATCH (ep:Endpoint) RETURN ep.path AS file, 1 AS line, ep.name AS symbol, 'orders' AS target, 'orders route' AS message"
+"#,
+    )
+    .expect("write gate");
+
+    // Spawn with --no-watch to verify synchronous auto-refresh inside graph_grep.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ce"))
+        .args([
+            "mcp",
+            "--no-watch",
+            "--dir",
+            &ws.root.to_string_lossy(),
+            "--db-path",
+            &ws.db.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ce mcp --no-watch");
+
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut mcp = McpClient {
+        child,
+        stdin,
+        stdout,
+        next_id: 1,
+    };
+    let _ = mcp.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }
+    }));
+
+    // 1. Default view=files with ARCH_BADGE & completeness header
+    let out_files = mcp.call_tool("graph_grep", json!({ "query": "OrdersController" }));
+    assert!(
+        out_files.contains("GRAPH_GREP query=\"OrdersController\" view=files scope=production")
+            && out_files.contains("exhaustive=true")
+            && out_files.contains("index_fresh=true")
+            && out_files.contains("key_index=standard")
+            && out_files.contains("CodeExplorer/server.ts")
+            && out_files.contains("gates=SIG-ORDERS-001"),
+        "unexpected graph_grep files output:\n{out_files}"
+    );
+
+    // 2. view=symbols includes line numbers
+    let out_syms = mcp.call_tool(
+        "graph_grep",
+        json!({ "query": "OrdersController", "view": "symbols" }),
+    );
+    assert!(
+        out_syms.contains("view=symbols")
+            && out_syms.contains("OrdersController (Type)")
+            && out_syms.contains("CodeExplorer/server.ts:"),
+        "unexpected graph_grep symbols output:\n{out_syms}"
+    );
+
+    // 3. Edit a file on disk WITHOUT calling scan_workspace -> graph_grep auto-refreshes!
+    let ctrl_path = ws.root.join("CodeExplorer").join("server.ts");
+    let mut ctrl_src = std::fs::read_to_string(&ctrl_path).expect("read server.ts");
+    ctrl_src.push_str("\nexport function autoRefreshedGraphGrepFn() { return process.env.CE_G_GREP_KEY; }\n");
+    std::fs::write(&ctrl_path, &ctrl_src).expect("update server.ts");
+
+    let out_fresh = mcp.call_tool("graph_grep", json!({ "query": "autoRefreshedGraphGrepFn" }));
+    assert!(
+        out_fresh.contains("total_files=1")
+            && out_fresh.contains("exhaustive=true")
+            && out_fresh.contains("CodeExplorer/server.ts"),
+        "graph_grep did not auto-refresh modified file:\n{out_fresh}"
+    );
+
+    // 4. Switch to keyIndex=extended via scan_workspace and verify persistence across subsequent calls
+    let _ = mcp.call_tool(
+        "scan_workspace",
+        json!({ "clear": true, "keyIndex": "extended" }),
+    );
+    let out_ext = mcp.call_tool("graph_grep", json!({ "query": "OrdersController" }));
+    assert!(
+        out_ext.contains("key_index=extended"),
+        "expected key_index=extended after scan_workspace switch:\n{out_ext}"
+    );
+
+    // 5. Completeness headers on get_callers & inspect_data_lineage
+    let callers_out = mcp.call_tool("get_callers", json!({ "target": "OrdersController" }));
+    assert!(
+        callers_out.starts_with("# STATUS: total_count=")
+            && callers_out.contains("index_fresh=true"),
+        "expected completeness header on get_callers:\n{callers_out}"
+    );
+    let lineage_out = mcp.call_tool("inspect_data_lineage", json!({ "tableName": "orders" }));
+    assert!(
+        lineage_out.starts_with("# STATUS: tables_matched=")
+            && lineage_out.contains("exhaustive=true")
+            && lineage_out.contains("index_fresh=true"),
+        "expected completeness header on inspect_data_lineage:\n{lineage_out}"
     );
 }

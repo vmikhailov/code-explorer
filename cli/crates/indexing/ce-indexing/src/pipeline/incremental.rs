@@ -23,7 +23,7 @@ use ce_ontology::{
 };
 use ce_parser_sdk::{ParserId, ParserRegistry};
 use ce_storage::{
-    DeltaEdge, DeltaNode, FileRegistryEntry, GraphStore, IncrementalGraphDelta,
+    DeltaEdge, DeltaNode, FileExtendedKeys, FileRegistryEntry, GraphStore, IncrementalGraphDelta,
     IndexedGraphWriter, StoredFileRegistry,
 };
 use rayon::prelude::*;
@@ -36,7 +36,9 @@ use crate::graph::profile::should_persist_node;
 use crate::graph::scratch::{AnalysisScratch, BrokerWrapperSeed, FnParamSignal, VarBinding};
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
-use crate::options::{IndexOptions, IndexStats, PhaseTimings, ScanDiagnostics};
+use crate::options::{
+    IndexOptions, IndexStats, KeyIndexMode, ParsingOptions, PhaseTimings, ScanDiagnostics,
+};
 use crate::ownership::{OwnershipIndex, ResolvedProject};
 use crate::passes::{
     arg_propagation::ArgPropagationPass, backward_provenance::BackwardProvenancePass,
@@ -47,9 +49,10 @@ use crate::passes::{
     PassContext,
 };
 use crate::persist::{
-    META_CONFIG_FINGERPRINT_KEY, META_CQRS_WRAPPERS_KEY, META_INDEXER_ENGINE_KEY,
-    META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
-    META_ONTOLOGY_SCHEMA_VALUE, META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
+    collect_extended_file_keys, META_CONFIG_FINGERPRINT_KEY, META_CQRS_WRAPPERS_KEY,
+    META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE, META_KEY_INDEX_MODE_KEY,
+    META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE,
+    META_PARSING_OPTIONS_KEY, META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
 };
 use crate::pipeline::layer3_4::{
     merge_outcomes_batch, outcome_path, process_one_file, FileWorkOutcome,
@@ -85,7 +88,7 @@ pub fn try_incremental_update(
     // Only engage incremental mode on full-workspace L3+ scans with matching DB metadata.
     if options.clear
         || options.subtree_root.is_some()
-        || options.max_layer < OntologyLayer::L3
+        || options.parsing.max_layer < OntologyLayer::L3
         || !metadata_matches_incremental(options, discovery, prev)
     {
         return Ok(IncrementalOutcome::FallbackFullScan);
@@ -264,7 +267,7 @@ pub fn try_incremental_update(
     };
     let ownership = skeleton.ownership;
     let has_projects = !ownership.projects().is_empty();
-    let run_l4 = options.max_layer >= OntologyLayer::L4;
+    let run_l4 = options.parsing.max_layer >= OntologyLayer::L4;
 
     // Snapshot old Endpoints & Endpoint callers for dirty files BEFORE parsing, so we can detect
     // cross-service endpoint contract changes or project role shifts (`Service <-> Library`).
@@ -476,7 +479,7 @@ pub fn try_incremental_update(
     // 7. Hydrate ONLY symbol candidates referenced by `scratch.unresolved_refs` and run local L5!
     let l5_t = Instant::now();
     let mut modified_shared_nodes: FxHashSet<NodeIdx> = FxHashSet::default();
-    if options.max_layer >= OntologyLayer::L5 {
+    if options.parsing.max_layer >= OntologyLayer::L5 {
         if !persisted_cqrs_wrappers.is_empty() {
             hydrate_nodes_by_ids(
                 &store,
@@ -601,7 +604,7 @@ pub fn try_incremental_update(
         // Emit canonical 1-to-1 inverse mirrors (`CALLED_BY`, `ACCESSED_BY`, `PUBLISHED_BY`,
         // `SUBSCRIBED_BY`, `EXPOSED_BY`, `IMPLEMENTED_BY`, `TRIGGERS`) for dirty nodes.
         emit_local_mirror_edges(&mut graph, &hydrated_nodes);
-    } else if options.max_layer >= OntologyLayer::L3 {
+    } else if options.parsing.max_layer >= OntologyLayer::L3 {
         hydrate_referenced_symbol_targets(
             &store,
             options,
@@ -628,6 +631,11 @@ pub fn try_incremental_update(
     let layer5_ms = l5_t.elapsed().as_millis() as u64;
 
     // 8. Build `IncrementalGraphDelta` and commit atomically in one WAL transaction.
+    let extended_file_keys = if options.parsing.key_index == KeyIndexMode::Extended {
+        collect_extended_file_keys(&graph, &scratch)
+    } else {
+        FxHashMap::default()
+    };
     drop(scratch);
     drop(store);
 
@@ -642,10 +650,11 @@ pub fn try_incremental_update(
         updated_registry_entries,
         &affected_project_ids,
         &discovery.config_fingerprint,
+        extended_file_keys,
     )?;
 
     let write_stats = IndexedGraphWriter::apply_incremental_delta(&options.output_db, &delta)?;
-    let (final_nodes, final_edges) = if options.max_layer >= OntologyLayer::L5 {
+    let (final_nodes, final_edges) = if options.parsing.max_layer >= OntologyLayer::L5 {
         crate::passes::clusters::refresh_l5_clusters_in_db(
             &options.output_db,
             &options.workspace_root,
@@ -694,13 +703,22 @@ fn metadata_matches_incremental(
     prev: &StoredFileRegistry,
 ) -> bool {
     let meta = &prev.metadata;
-    let max_layer_s = options.max_layer.as_u8().to_string();
+    let max_layer_s = options.parsing.max_layer.as_u8().to_string();
+    let parsing_matches = ParsingOptions::from_metadata(meta)
+        .map(|stored| stored == options.parsing.normalized())
+        .unwrap_or(false);
     meta.get(META_INDEXER_ENGINE_KEY).map(String::as_str) == Some(META_INDEXER_ENGINE_VALUE)
         && meta.get(META_ONTOLOGY_SCHEMA_KEY).map(String::as_str)
             == Some(META_ONTOLOGY_SCHEMA_VALUE)
         && meta.get(META_SEMANTICS_VERSION_KEY).map(String::as_str) == Some(SEMANTICS_VERSION)
-        && meta.get(META_SCAN_PROFILE_KEY).map(String::as_str) == Some(options.profile.as_str())
+        && meta.get(META_SCAN_PROFILE_KEY).map(String::as_str)
+            == Some(options.parsing.profile.as_str())
         && meta.get(META_MAX_LAYER_KEY).map(String::as_str) == Some(max_layer_s.as_str())
+        && parsing_matches
+        && meta
+            .get(ce_storage::schema::META_FILE_CARDS_VERSION_KEY)
+            .map(String::as_str)
+            == Some(ce_storage::schema::META_FILE_CARDS_VERSION_VALUE)
         && meta.get(META_CONFIG_FINGERPRINT_KEY).map(String::as_str)
             == Some(discovery.config_fingerprint.as_str())
 }
@@ -3364,6 +3382,7 @@ fn build_incremental_delta(
     updated_registry_entries: Vec<FileRegistryEntry>,
     affected_project_ids: &FxHashSet<String>,
     config_fingerprint: &str,
+    extended_file_keys: FxHashMap<String, FileExtendedKeys>,
 ) -> IndexResult<IncrementalGraphDelta> {
     let mut upserted_nodes: Vec<DeltaNode> = Vec::new();
     let mut persisted_indices: FxHashSet<NodeIdx> = FxHashSet::default();
@@ -3385,14 +3404,14 @@ fn build_incremental_delta(
             continue;
         }
         let target = &raw_nodes[to_idx];
-        if target.kind() == NodeKind::File && should_persist_node(target, options.profile) {
+        if target.kind() == NodeKind::File && should_persist_node(target, options.parsing.profile) {
             defined_in_file_path[from_idx] = target.path.as_deref();
         }
     }
 
     for nidx in graph.alive_nodes() {
         let node = graph.node(nidx);
-        if !should_persist_node(node, options.profile) {
+        if !should_persist_node(node, options.parsing.profile) {
             continue;
         }
         persisted_indices.insert(nidx);
@@ -3517,7 +3536,8 @@ fn build_incremental_delta(
         });
     }
 
-    let max_layer_str = options.max_layer.as_u8().to_string();
+    let max_layer_str = options.parsing.max_layer.as_u8().to_string();
+    let parsing_json = options.parsing.to_metadata_json();
     let extra_metadata = vec![
         (
             META_INDEXER_ENGINE_KEY.to_owned(),
@@ -3533,9 +3553,14 @@ fn build_incremental_delta(
         ),
         (
             META_SCAN_PROFILE_KEY.to_owned(),
-            options.profile.as_str().to_owned(),
+            options.parsing.profile.as_str().to_owned(),
         ),
         (META_MAX_LAYER_KEY.to_owned(), max_layer_str),
+        (
+            META_KEY_INDEX_MODE_KEY.to_owned(),
+            options.parsing.key_index.as_str().to_owned(),
+        ),
+        (META_PARSING_OPTIONS_KEY.to_owned(), parsing_json),
         (
             META_CONFIG_FINGERPRINT_KEY.to_owned(),
             config_fingerprint.to_owned(),
@@ -3553,5 +3578,6 @@ fn build_incremental_delta(
         affected_resource_ids: affected_resource_ids.into_iter().collect(),
         affected_type_ids,
         preserve_intents: options.preserve_intents,
+        extended_file_keys,
     })
 }

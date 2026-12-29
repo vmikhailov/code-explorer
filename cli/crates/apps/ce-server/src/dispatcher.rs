@@ -143,7 +143,7 @@ impl CodeExplorerDispatcher {
             .scan_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut opts = IndexOptions::new(&paths.root, &paths.db_path);
+        let mut opts = IndexOptions::for_existing_db(&paths.root, &paths.db_path);
         opts.clear = false;
         opts.progress = None;
         let semantics = SemanticsRegistry::with_all_platforms();
@@ -433,6 +433,69 @@ impl CodeExplorerDispatcher {
         }
     }
 
+    fn handle_graph_grep(&self, args: &Value) -> CallToolResult {
+        let Some(query) = str_arg(args, "query") else {
+            return CallToolResult::error("Missing 'query' argument.");
+        };
+        let view = match str_arg(args, "view") {
+            Some(v) => match ce_storage::GraphGrepView::parse(v) {
+                Ok(parsed) => parsed,
+                Err(e) => return CallToolResult::error(e),
+            },
+            None => ce_storage::GraphGrepView::Files,
+        };
+        let kind = match str_arg(args, "kind") {
+            Some(k) => match ce_storage::GraphGrepKind::parse(k) {
+                Ok(parsed) => parsed,
+                Err(e) => return CallToolResult::error(e),
+            },
+            None => ce_storage::GraphGrepKind::Any,
+        };
+        let scope = match str_arg(args, "scope") {
+            Some(s) => match ce_storage::GraphGrepScope::parse(s) {
+                Ok(parsed) => parsed,
+                Err(e) => return CallToolResult::error(e),
+            },
+            None => ce_storage::GraphGrepScope::Production,
+        };
+        let path_prefix = str_arg(args, "pathPrefix").map(ToOwned::to_owned);
+        let limit = usize_arg(args, "limit", 100, 1, 500);
+
+        let paths = match self.resolve_or_standby(args) {
+            Ok(Some(p)) => p,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err) => return err,
+        };
+
+        let index_fresh = self.refresh_workspace_if_needed(&paths).is_ok();
+        let store = match GraphStore::open_read_only(&paths.db_path) {
+            Ok(s) => s,
+            Err(e) => return CallToolResult::error(format!("Failed to open graph DB: {e}")),
+        };
+
+        let req = ce_storage::GraphGrepRequest {
+            query: query.to_owned(),
+            view,
+            kind,
+            scope,
+            path_prefix,
+            limit,
+        };
+        let resp = match store.graph_grep(&req) {
+            Ok(r) => r,
+            Err(e) => return CallToolResult::error(e.to_string()),
+        };
+
+        // Lazily load `.ce/gates/*.yaml` scope metadata ONLY when there are shown hits (zero Cypher execution).
+        let gate_hints = if !resp.files.is_empty() || !resp.symbols.is_empty() {
+            load_lazy_gate_badge_hints(&paths.root)
+        } else {
+            Vec::new()
+        };
+
+        CallToolResult::text(format_graph_grep_wire(&resp, index_fresh, &gate_hints))
+    }
+
     fn handle_find_symbol(&self, args: &Value) -> CallToolResult {
         let Some(name) = str_arg(args, "name") else {
             return CallToolResult::error("Missing 'name' argument.");
@@ -486,11 +549,31 @@ impl CodeExplorerDispatcher {
         let allow_all = bool_arg(args, "all", false);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
-        let (_, store) = require_store!(self, args);
+        let paths = match self.resolve_or_standby(args) {
+            Ok(Some(p)) => p,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err) => return err,
+        };
+        let index_fresh = self.refresh_workspace_if_needed(&paths).is_ok();
+        let store = match GraphStore::open_read_only(&paths.db_path) {
+            Ok(s) => s,
+            Err(e) => return CallToolResult::error(format!("Failed to open graph DB: {e}")),
+        };
 
         let svc = AnalysisService::new(&store);
         match svc.callers_scoped(&effective_target, file, project, allow_all, include_tests, limit) {
-            Ok(report) => format_analysis(&report, OutputFormat::Yaml),
+            Ok(report) => {
+                let truncated = report.more_callers > 0;
+                let shown = report.callers.len();
+                let header = format!(
+                    "# STATUS: total_count={} shown={} truncated={} exhaustive={} index_fresh={}\n",
+                    report.total_callers, shown, truncated, !truncated, index_fresh
+                );
+                match format_report(&report, OutputFormat::Yaml) {
+                    Ok(body) => CallToolResult::text(format!("{header}{body}")),
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
             Err(e) => CallToolResult::error(e.to_string()),
         }
     }
@@ -522,11 +605,31 @@ impl CodeExplorerDispatcher {
             return CallToolResult::error("Missing 'tableName' argument.");
         };
 
-        let (_, store) = require_store!(self, args);
+        let paths = match self.resolve_or_standby(args) {
+            Ok(Some(p)) => p,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err) => return err,
+        };
+        let index_fresh = self.refresh_workspace_if_needed(&paths).is_ok();
+        let store = match GraphStore::open_read_only(&paths.db_path) {
+            Ok(s) => s,
+            Err(e) => return CallToolResult::error(format!("Failed to open graph DB: {e}")),
+        };
 
         let svc = AnalysisService::new(&store);
         match svc.inspect_data_lineage(table_name) {
-            Ok(report) => format_analysis(&report, OutputFormat::Yaml),
+            Ok(report) => {
+                let total_writers: usize = report.tables.iter().map(|t| t.writers.len()).sum();
+                let total_readers: usize = report.tables.iter().map(|t| t.readers.len()).sum();
+                let header = format!(
+                    "# STATUS: tables_matched={} total_writers={} total_readers={} truncated=false exhaustive=true index_fresh={}\n",
+                    report.tables_matched, total_writers, total_readers, index_fresh
+                );
+                match format_report(&report, OutputFormat::Yaml) {
+                    Ok(body) => CallToolResult::text(format!("{header}{body}")),
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
             Err(e) => CallToolResult::error(e.to_string()),
         }
     }
@@ -871,8 +974,19 @@ impl CodeExplorerDispatcher {
             .unwrap_or_else(|| {
                 ce_storage::resolve_ce_data_dir(&root).join(ce_storage::GRAPH_DB_FILE)
             });
-        let mut opts = IndexOptions::new(&root, &out_db);
-        opts.clear = bool_arg(args, "clear", false);
+        let clear = bool_arg(args, "clear", false);
+        let mut opts = if clear {
+            IndexOptions::from_workspace_settings(&root, &out_db)
+        } else {
+            IndexOptions::for_existing_db(&root, &out_db)
+        };
+        opts.clear = clear;
+        if let Some(raw_ki) = str_arg(args, "keyIndex") {
+            match ce_indexing::KeyIndexMode::parse(raw_ki) {
+                Ok(mode) => opts.parsing.key_index = mode,
+                Err(e) => return CallToolResult::error(e),
+            }
+        }
         opts.progress = None;
         let _guard = self
             .scan_lock
@@ -1446,6 +1560,7 @@ impl ToolDispatcher for CodeExplorerDispatcher {
             "get_project_dependencies" => self.handle_get_project_dependencies(args),
             "get_service_contracts" => self.handle_get_service_contracts(args),
             "get_file_outline" => self.handle_get_file_outline(args),
+            "graph_grep" => self.handle_graph_grep(args),
             "find_symbol" => self.handle_find_symbol(args),
             "get_call_chain" => self.handle_get_call_chain(args),
             "get_callers" => self.handle_get_callers(args),
@@ -1621,4 +1736,216 @@ fn resolve_architecture_view_kind(norm_view: Option<&str>) -> ArchitectureViewKi
         Some("database" | "db") => ArchitectureViewKind::DatabaseMap,
         other => ArchitectureViewKind::from_opt(other),
     }
+}
+
+struct GateBadgeHint {
+    id: String,
+    target_lower: Option<String>,
+    query_lower: String,
+    baseline_files: HashSet<String>,
+}
+
+fn load_lazy_gate_badge_hints(workspace_root: &std::path::Path) -> Vec<GateBadgeHint> {
+    let repo = FileGateRepository::new(workspace_root);
+    let Ok(gates) = repo.get_all_gates() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(gates.len());
+    for gate in gates {
+        let mut baseline_files = HashSet::new();
+        if let Ok(Some(baseline)) = repo.load_baseline(&gate) {
+            for entry in baseline.entries {
+                if let Some(f) = entry.file {
+                    let norm = f.replace('\\', "/").to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        baseline_files.insert(norm);
+                    }
+                }
+            }
+        }
+        out.push(GateBadgeHint {
+            id: gate.id,
+            target_lower: gate
+                .target
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty()),
+            query_lower: gate.query.to_ascii_lowercase(),
+            baseline_files,
+        });
+    }
+    out
+}
+
+fn matching_gate_ids_for_file(
+    hints: &[GateBadgeHint],
+    file_path: &str,
+    project: Option<&str>,
+    layer: Option<&str>,
+    writes: &[String],
+    queues: &[String],
+) -> Vec<String> {
+    if hints.is_empty() {
+        return Vec::new();
+    }
+    let path_low = file_path.replace('\\', "/").to_ascii_lowercase();
+    let proj_low = project.map(str::to_ascii_lowercase);
+    let mut matched = Vec::new();
+    for g in hints {
+        if matched.len() >= 3 {
+            break;
+        }
+        let hit = g.baseline_files.contains(&path_low)
+            || g.target_lower.as_deref().is_some_and(|t| {
+                path_low.contains(t)
+                    || proj_low.as_deref().is_some_and(|p| p.contains(t))
+            })
+            || (!writes.is_empty()
+                && g.query_lower.contains("writes_to")
+                && writes
+                    .iter()
+                    .any(|w| w.len() >= 3 && g.query_lower.contains(&w.to_ascii_lowercase())))
+            || (!queues.is_empty()
+                && (g.query_lower.contains("publishes_to") || g.query_lower.contains("subscribes_to"))
+                && queues.iter().any(|q| {
+                    let raw = q
+                        .strip_prefix("pub:")
+                        .or_else(|| q.strip_prefix("sub:"))
+                        .unwrap_or(q);
+                    raw.len() >= 3 && g.query_lower.contains(&raw.to_ascii_lowercase())
+                }))
+            || (layer == Some("controller")
+                && (g.query_lower.contains("controller") || g.query_lower.contains("endpoint"))
+                && g.query_lower.contains("writes_to")
+                && !writes.is_empty());
+        if hit {
+            matched.push(g.id.clone());
+        }
+    }
+    matched
+}
+
+fn format_arch_badge(
+    layer: Option<&str>,
+    writes: &[String],
+    queues: &[String],
+    gates: &[String],
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(l) = layer {
+        parts.push(format!("layer={l}"));
+    }
+    if !writes.is_empty() {
+        let top: Vec<&str> = writes.iter().take(3).map(String::as_str).collect();
+        parts.push(format!("writes={}", top.join(",")));
+    }
+    if !queues.is_empty() {
+        let top: Vec<&str> = queues.iter().take(2).map(String::as_str).collect();
+        parts.push(format!("queues={}", top.join(",")));
+    }
+    if !gates.is_empty() {
+        parts.push(format!("gates={}", gates.join(",")));
+    }
+    if parts.is_empty() {
+        "-".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn format_graph_grep_wire(
+    resp: &ce_storage::GraphGrepResponse,
+    index_fresh: bool,
+    gate_hints: &[GateBadgeHint],
+) -> String {
+    let mut out = String::with_capacity(512);
+    let count_label = match resp.view {
+        ce_storage::GraphGrepView::Files => "total_files",
+        ce_storage::GraphGrepView::Symbols => "total_symbols",
+    };
+    out.push_str(&format!(
+        "GRAPH_GREP query=\"{}\" view={} scope={}\n",
+        resp.query.replace('"', "\\\""),
+        resp.view.as_str(),
+        resp.scope.as_str(),
+    ));
+    out.push_str(&format!(
+        "STATUS: {count_label}={} shown={} exhaustive={} index_fresh={} key_index={} elapsed_ms={}",
+        resp.total_matches,
+        resp.shown,
+        resp.exhaustive,
+        index_fresh,
+        resp.key_index_mode,
+        resp.elapsed_ms,
+    ));
+    if resp.omitted > 0 {
+        out.push_str(&format!(
+            " omitted={} hint=\"narrow with pathPrefix, kind, or add a second key term\"",
+            resp.omitted
+        ));
+    }
+    out.push('\n');
+    if let Some(ref note) = resp.note {
+        out.push_str(&format!("NOTE: {note}\n"));
+    }
+
+    match resp.view {
+        ce_storage::GraphGrepView::Files => {
+            if !resp.files.is_empty() {
+                out.push_str("\nFILE | MATCHED_KEYS | ARCH_BADGE\n");
+                for f in &resp.files {
+                    let gates = matching_gate_ids_for_file(
+                        gate_hints,
+                        &f.file_path,
+                        f.project.as_deref(),
+                        f.layer.as_deref(),
+                        &f.writes,
+                        &f.queues,
+                    );
+                    let badge = format_arch_badge(
+                        f.layer.as_deref(),
+                        &f.writes,
+                        &f.queues,
+                        &gates,
+                    );
+                    out.push_str(&format!(
+                        "{} | {} | {}\n",
+                        f.file_path,
+                        f.matched_keys.join(", "),
+                        badge,
+                    ));
+                }
+            }
+        }
+        ce_storage::GraphGrepView::Symbols => {
+            if !resp.symbols.is_empty() {
+                out.push_str("\nLOCATION | SYMBOL (KIND) | ARCH_BADGE\n");
+                for s in &resp.symbols {
+                    let gates = matching_gate_ids_for_file(
+                        gate_hints,
+                        &s.file_path,
+                        s.project.as_deref(),
+                        s.layer.as_deref(),
+                        &s.writes,
+                        &s.queues,
+                    );
+                    let badge = format_arch_badge(
+                        s.layer.as_deref(),
+                        &s.writes,
+                        &s.queues,
+                        &gates,
+                    );
+                    let loc = if s.line > 0 {
+                        format!("{}:{}", s.file_path, s.line)
+                    } else {
+                        s.file_path.clone()
+                    };
+                    out.push_str(&format!(
+                        "{loc} | {} ({}) | {badge}\n",
+                        s.symbol_name, s.symbol_kind
+                    ));
+                }
+            }
+        }
+    }
+    out
 }

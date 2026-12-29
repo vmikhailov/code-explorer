@@ -6,6 +6,7 @@
 //! - Every [`FileParser`] and [`ProjectParser`] produces strictly `(UastArena, NodeId)`.
 
 pub mod error;
+pub mod helpers;
 pub mod registry;
 pub mod traits;
 #[cfg(feature = "tree-sitter")]
@@ -13,6 +14,11 @@ pub mod ts_helpers;
 
 pub use ce_uast;
 pub use error::{ParseError, ParseResult};
+pub use helpers::{
+    CommentMaskOptions, alloc_call_expression, alloc_call_with_string_args,
+    alloc_string_literal_arg, inner_balanced_range, mask_c_comments_and_strings,
+    mask_c_comments_and_strings_with_options, scan_ident_calls, skip_balanced,
+};
 pub use registry::ParserRegistry;
 pub use traits::{
     ExtractionContext, ExtractionPolicy, FileParser, MAX_EMBED_DEPTH, ParseContext, ParserId,

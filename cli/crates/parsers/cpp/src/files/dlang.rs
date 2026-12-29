@@ -11,7 +11,8 @@
 //! - Functions / methods / constructors / `unittest` -> `FunctionDeclaration` + `ParameterDeclaration` + `CallExpression`s
 
 use ce_parser_sdk::{
-    FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, strip_utf8_bom,
+    CommentMaskOptions, FileParser, ParseContext, ParseResult, ParserId, inner_balanced_range,
+    is_test_file_path, mask_c_comments_and_strings_with_options, skip_balanced, strip_utf8_bom,
 };
 use ce_uast::{
     CallSyntaxKind, CallValueSemantics, FunctionSyntaxKind, MemberSyntaxKind, NodeId, NodePayload,
@@ -176,7 +177,13 @@ pub(crate) fn parse_dlang_to_uast(source: &str) -> (UastArena, NodeId) {
     let mut arena = UastArena::with_capacity((source.len() / 24).max(32));
     let line_starts = compute_line_starts(source);
     let (body, base_off) = strip_utf8_bom(source);
-    let masked = mask_d_comments_and_strings(body);
+    let masked = mask_c_comments_and_strings_with_options(
+        body,
+        CommentMaskOptions {
+            nested_plus_comments: true,
+            backtick_strings: true,
+        },
+    );
     let mut top_kids = Vec::new();
 
     parse_d_scope(
@@ -788,119 +795,6 @@ fn extract_d_body_calls(
     Some(blk)
 }
 
-fn mask_d_comments_and_strings(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                out[i] = b' ';
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            out[i] = b' ';
-            out[i + 1] = b' ';
-            i += 2;
-            while i < bytes.len() {
-                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    i += 2;
-                    break;
-                }
-                if bytes[i] != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-            }
-            continue;
-        }
-        // D nested `/+ ... +/` comments
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'+') {
-            out[i] = b' ';
-            out[i + 1] = b' ';
-            i += 2;
-            let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'+') {
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    depth += 1;
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'+' && bytes.get(i + 1) == Some(&b'/') {
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    depth -= 1;
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i] == b'"' || bytes[i] == b'\'' || bytes[i] == b'`' {
-            let q = bytes[i];
-            out[i] = b' ';
-            i += 1;
-            while i < bytes.len() {
-                if q != b'`' && bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    let ch_len = src[i + 1..].chars().next().map_or(0, char::len_utf8);
-                    let esc_end = (i + 1 + ch_len).min(bytes.len());
-                    for b in &mut out[i..esc_end] {
-                        if *b != b'\n' {
-                            *b = b' ';
-                        }
-                    }
-                    i = esc_end;
-                    continue;
-                }
-                let ch = bytes[i];
-                if ch >= 0x80 {
-                    let ch_len = src[i..].chars().next().map_or(1, char::len_utf8);
-                    let end_c = (i + ch_len).min(bytes.len());
-                    for b in &mut out[i..end_c] {
-                        *b = b' ';
-                    }
-                    i = end_c;
-                    continue;
-                }
-                if ch != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-                if ch == q {
-                    break;
-                }
-            }
-            continue;
-        }
-        if bytes[i] >= 0x80 {
-            i += src[i..].chars().next().map_or(1, char::len_utf8);
-            continue;
-        }
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| src.to_owned())
-}
-
-#[inline]
-fn inner_balanced_range(bytes: &[u8], open: usize, close: usize, close_byte: u8) -> (usize, usize) {
-    let start = open + 1;
-    if close > start && bytes.get(close - 1) == Some(&close_byte) {
-        (start, close - 1)
-    } else {
-        (start, close.max(start))
-    }
-}
-
 fn is_d_ident(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -911,23 +805,6 @@ fn is_d_ident(s: &str) -> bool {
 
 fn is_d_dotted_ident(s: &str) -> bool {
     !s.is_empty() && s.split('.').all(is_d_ident)
-}
-
-fn skip_balanced(bytes: &[u8], start: usize, end: usize, open: u8, close: u8) -> usize {
-    let mut i = start;
-    let mut depth = 0usize;
-    while i < end {
-        if bytes[i] == open {
-            depth += 1;
-        } else if bytes[i] == close {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return i + 1;
-            }
-        }
-        i += 1;
-    }
-    end
 }
 
 fn find_stmt_end(bytes: &[u8], start: usize, end: usize) -> usize {

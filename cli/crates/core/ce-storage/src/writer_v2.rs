@@ -184,7 +184,7 @@ impl IndexedGraphWriter {
     }
 
     /// Atomically writes `graph.db` while streaming continuous `0.0..=1.0` sub-progress
-    /// across node inserts, edge inserts, index creation, FTS5 indexing, and atomic swap.
+    /// across node inserts, edge inserts, index creation, FTS5 indexing, `file_cards` building, and atomic swap.
     #[allow(clippy::too_many_arguments)]
     pub fn write_atomic_with_progress(
         output_db: &Path,
@@ -193,6 +193,33 @@ impl IndexedGraphWriter {
         edges: &[IndexedEdgeRecord],
         file_registry: &[FileRegistryEntry],
         extra_metadata: &[(&str, &str)],
+        preserve_intents: bool,
+        on_progress: Option<WriteProgressCallback<'_>>,
+    ) -> Result<WriteStats> {
+        let empty = FxHashMap::default();
+        Self::write_atomic_with_extended_keys(
+            output_db,
+            workspace_root,
+            nodes,
+            edges,
+            file_registry,
+            extra_metadata,
+            &empty,
+            preserve_intents,
+            on_progress,
+        )
+    }
+
+    /// Full atomic writer supporting optional per-file `--key-index extended` keys for `file_keys_fts`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_atomic_with_extended_keys(
+        output_db: &Path,
+        workspace_root: &Path,
+        nodes: &[IndexedNodeRecord<'_>],
+        edges: &[IndexedEdgeRecord],
+        file_registry: &[FileRegistryEntry],
+        extra_metadata: &[(&str, &str)],
+        extended_keys: &FxHashMap<String, crate::graph_grep::FileExtendedKeys>,
         preserve_intents: bool,
         on_progress: Option<WriteProgressCallback<'_>>,
     ) -> Result<WriteStats> {
@@ -234,6 +261,7 @@ impl IndexedGraphWriter {
                 edges,
                 file_registry,
                 extra_metadata,
+                extended_keys,
                 &preserved,
                 on_progress,
             )?;
@@ -278,6 +306,7 @@ fn write_into_connection(
     edges: &[IndexedEdgeRecord],
     file_registry: &[FileRegistryEntry],
     extra_metadata: &[(&str, &str)],
+    extended_keys: &FxHashMap<String, crate::graph_grep::FileExtendedKeys>,
     preserved_intents: &[PreservedIntentRow],
     on_progress: Option<WriteProgressCallback<'_>>,
 ) -> Result<WriteStats> {
@@ -548,6 +577,7 @@ fn write_into_connection(
             }
             fts_tx.commit()?;
         }
+        let _ = crate::graph_grep::rebuild_all_file_cards(conn, extended_keys)?;
         let fts_ms = t_fts.elapsed().as_millis() as u64;
         Ok((fts_ms, fts_indexed))
     })();
