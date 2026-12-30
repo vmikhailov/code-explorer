@@ -221,6 +221,38 @@ fn apply_generic_di_var_bindings<'a>(
     });
 }
 
+/// Generic resolution methods of `Microsoft.Extensions.DependencyInjection`.
+const SERVICE_RESOLUTION_METHODS: [&str; 4] = [
+    "GetRequiredService",
+    "GetService",
+    "GetKeyedService",
+    "GetRequiredKeyedService",
+];
+
+/// `T` in `sp.GetRequiredService<T>()` and its siblings: the call returns a `T` as surely as
+/// `new T()` does. Keeps nested generic arguments whole (`IRepo<int, Order>`). `None` for any
+/// other call and for the non-generic overloads.
+pub fn resolved_service_type<'a>(method: &str, call: &'a str) -> Option<&'a str> {
+    let name = method.split('<').next().unwrap_or(method).trim();
+    if !SERVICE_RESOLUTION_METHODS.contains(&name) {
+        return None;
+    }
+    let after = &call[call.rfind(&format!("{name}<"))? + name.len() + 1..];
+    let mut depth = 0i32;
+    for (i, c) in after.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth == 0 => {
+                let ty = after[..i].trim();
+                return (!ty.is_empty()).then_some(ty);
+            }
+            '>' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn extract_generic_di_type<'a>(
     arena: &UastArena,
     node_id: NodeId,
@@ -230,13 +262,7 @@ fn extract_generic_di_type<'a>(
     match &node.payload {
         NodePayload::CallExpression { method, .. } => {
             let meth = arena.slice_trimmed(*method, src);
-            if matches!(
-                meth,
-                "GetRequiredService"
-                    | "GetService"
-                    | "GetKeyedService"
-                    | "GetRequiredKeyedService"
-            ) {
+            if SERVICE_RESOLUTION_METHODS.contains(&meth) {
                 let raw = node.span.slice().as_trimmed(src);
                 return extract_first_generic_arg(raw, meth);
             }
@@ -1713,5 +1739,32 @@ fn split_url_host_proto_path(url: &str) -> (String, String, Option<String>) {
             (host, proto, Some(path))
         }
         None => (after.to_owned(), proto, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_service_type_reads_the_generic_argument_of_service_resolution() {
+        let ty = |method, call| resolved_service_type(method, call);
+        assert_eq!(
+            ty("GetRequiredService", "scope.ServiceProvider.GetRequiredService<PriceService>()"),
+            Some("PriceService")
+        );
+        assert_eq!(
+            ty("GetService", "sp.GetService<IRepo<int, Order>>()"),
+            Some("IRepo<int, Order>")
+        );
+        // Generics in the arguments or in the receiver belong to other calls.
+        assert_eq!(
+            ty("GetRequiredKeyedService", "sp.GetRequiredKeyedService<PriceService>(Key<Eu>())"),
+            Some("PriceService")
+        );
+        assert_eq!(ty("GetService", "sp.GetService<A>().GetService<B>()"), Some("B"));
+        // The non-generic overload and unrelated generic calls say nothing.
+        assert_eq!(ty("GetRequiredService", "sp.GetRequiredService(typeof(PriceService))"), None);
+        assert_eq!(ty("Create", "factory.Create<PriceService>()"), None);
     }
 }
