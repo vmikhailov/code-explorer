@@ -1459,3 +1459,36 @@ def load_events(eid):
         "Redis must never own SQL tables in multi-DB project; got {db_table_links:?}"
     );
 }
+
+#[test]
+fn python_is_not_none_guard_keeps_the_receiver_type_of_calls_in_the_branch() {
+    let ws = TempWorkspace::new("none_guard");
+    ws.write("pyproject.toml", "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n");
+    ws.write(
+        "shop.py",
+        r#"
+class StockService:
+    def refresh(self) -> None:
+        pass
+
+
+def truthy(stock: StockService) -> None:
+    if stock:
+        stock.refresh()
+
+
+def guarded(stock: StockService) -> None:
+    if stock is not None:
+        stock.refresh()
+"#,
+    );
+
+    let calls = query_pairs(&ws.scan(), "MATCH (a)-[:CALLS]->(b) RETURN a.name, b.name");
+
+    for caller in ["truthy", "guarded"] {
+        assert!(
+            calls.contains(&(caller.to_string(), "refresh".to_string())),
+            "missing {caller} -> refresh in {calls:?}"
+        );
+    }
+}

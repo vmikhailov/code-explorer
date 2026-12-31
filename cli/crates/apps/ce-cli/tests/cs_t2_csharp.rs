@@ -555,3 +555,33 @@ public sealed class Workers(IServiceProvider sp)
     // Knowing the receiver must not link anything else of the same type.
     assert!(!calls.iter().any(|(_, callee)| callee == "RefreshAsync"), "{calls:?}");
 }
+
+#[test]
+fn null_guard_keeps_the_receiver_type_of_calls_in_the_branch() {
+    let ws = TempWorkspace::new("null_guard");
+    ws.write("Shop.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"></Project>"#);
+    ws.write(
+        "Shop.cs",
+        r#"
+namespace Shop;
+
+public sealed class PriceService { public void Reset() { } }
+
+public sealed class Worker
+{
+    public void Guarded(PriceService prices) { if (prices is not null) prices.Reset(); }
+
+    public void NotEqual(PriceService prices) { if (prices != null) prices.Reset(); }
+}
+"#,
+    );
+
+    let calls = query_pairs(&ws.scan(), "MATCH (a)-[:CALLS]->(b) RETURN a.name, b.name");
+
+    for (caller, callee) in [("NotEqual", "Reset"), ("Guarded", "Reset")] {
+        assert!(
+            calls.contains(&(caller.to_string(), callee.to_string())),
+            "missing {caller} -> {callee} in {calls:?}"
+        );
+    }
+}
