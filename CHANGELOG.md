@@ -5,6 +5,15 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-31
+
+### Fixed
+- **Blazor `@inject` & C# Generic DI Service Resolution (`ce-parser-dotnet`, `ce-semantics`, `ce-indexing`) — fixes [#20](https://github.com/vmikhailov/code-explorer/issues/20) & [#21](https://github.com/vmikhailov/code-explorer/issues/21) via [#25](https://github.com/vmikhailov/code-explorer/pull/25) (thanks @peopleworks!)**:
+  - Lowered Razor `@inject T Name` directives to property `MemberDeclaration` nodes alongside the existing annotation (matching `[Inject]`), linking calls through injected services inside `@code` blocks (including nested generics such as `IRepo<int, Order>`).
+  - Taught C# / Razor local variable inference about `GetRequiredService<T>()`, `GetService<T>()`, `GetRequiredKeyedService<T>()`, and `GetKeyedService<T>()` so `var x = sp.GetRequiredService<T>()` types `x` and resolves downstream calls on `x`.
+- **Rust 1.97 Clippy Cleanup (`ce-storage`)**:
+  - Removed redundant `drop(push_uniq)` in `graph_grep.rs` (`clippy::drop_non_drop`).
+
 ## [2.6.0] - 2026-12-30
 
 ### Added

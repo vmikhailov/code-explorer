@@ -1907,7 +1907,6 @@ fn assemble_matched_keys_for_files(
 
         // If the match came from an extended key (e.g. CallLiteral/unresolved call not persisted as edge),
         // fall back cleanly to the file's primary write/queue/declaration key so MATCHED_KEYS is never empty.
-        drop(push_uniq);
         if keys.is_empty() {
             if let Some(w) = card.writes.first() {
                 keys.push(format!("w:{w}"));
