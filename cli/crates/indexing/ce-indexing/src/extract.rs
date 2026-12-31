@@ -20,7 +20,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use ce_parser_sdk::ExtractionPolicy;
 use ce_semantics::{
-    classify_sql_query_name, looks_like_sql, starts_with_sql_lead,
+    classify_sql_query_name, dotnet::enhancements::resolved_service_type, looks_like_sql,
+    starts_with_sql_lead,
     typed_bridge::is_non_primitive_type,
 };
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
@@ -5225,6 +5226,14 @@ impl<'a> Extractor<'a> {
                 let short = strip_generics(&raw);
                 if is_non_primitive_type(short) {
                     return Some(binding_type_name(&raw, self.language));
+                }
+            } else if matches!(self.language, "csharp" | "razor") {
+                let m = self.arena.slice_trimmed(*method, self.source);
+                let call = node.span.slice().as_trimmed(self.source);
+                if let Some(ty) = resolved_service_type(m, call)
+                    && is_non_primitive_type(strip_generics(ty))
+                {
+                    return Some(binding_type_name(ty, self.language));
                 }
             } else if self.language == "python" {
                 let recv = self.arena.slice_trimmed(*receiver, self.source);

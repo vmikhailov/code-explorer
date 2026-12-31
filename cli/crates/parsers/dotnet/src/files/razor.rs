@@ -13,8 +13,8 @@ use ce_parser_sdk::{
     FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, line_span, subslice_offset,
 };
 use ce_uast::{
-    FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice,
-    SyntaxModifiers, TextSpan, TypeRefKind, UastArena,
+    FunctionSyntaxKind, LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
+    SourceSlice, SyntaxModifiers, TextSpan, TypeRefKind, UastArena,
 };
 
 use super::csharp;
@@ -203,6 +203,32 @@ fn lower_razor_line(
             ));
         }
     } else if let Some(rest) = trimmed.strip_prefix("@inject ") {
+        if let Some((ty, name)) = split_inject_directive(rest) {
+            // Razor compiles `@inject T Name` to an injected property on the component, so lower it to
+            // the same member an explicit `[Inject] T Name { get; set; }` produces. The member is what
+            // gives calls such as `Name.DoAsync()` in `@code` their receiver type.
+            let ty_off = subslice_offset(source, ty);
+            let name_off = subslice_offset(source, name);
+            let ty_ref = arena.alloc(
+                line_span(ty_off, ty_off + ty.len(), line_0based),
+                NodePayload::TypeReference {
+                    kind: TypeRefKind::Named,
+                    name: SourceSlice::new(ty_off, ty_off + ty.len()),
+                    type_args: NodeRange::EMPTY,
+                },
+            );
+            out.push(arena.alloc(
+                sp,
+                NodePayload::MemberDeclaration {
+                    kind: MemberSyntaxKind::Property,
+                    name: SourceSlice::new(name_off, name_off + name.len()),
+                    modifiers: SyntaxModifiers::PRIVATE,
+                    type_ref: Some(ty_ref),
+                    initializer: None,
+                    annotations: NodeRange::EMPTY,
+                },
+            ));
+        }
         if let Some(svc_tok) = rest.split_whitespace().next() {
             let clean = svc_tok.split('<').next().unwrap_or(svc_tok).trim();
             if !clean.is_empty() {
@@ -845,9 +871,43 @@ fn scan_razor_tag_close(bytes: &[u8], mut i: usize) -> Option<(usize, bool)> {
     None
 }
 
+/// Splits the operand of `@inject` into type and property name, keeping generic arguments that
+/// contain spaces (`IRepo<int, Order> Orders`) together.
+fn split_inject_directive(rest: &str) -> Option<(&str, &str)> {
+    let rest = rest.trim().trim_end_matches(';').trim_end();
+    let mut depth = 0i32;
+    let mut split = None;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            c if c.is_whitespace() && depth == 0 => split = Some(i),
+            _ => {}
+        }
+    }
+    let (ty, name) = rest.split_at(split?);
+    let (ty, name) = (ty.trim(), name.trim());
+    let is_ident = name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '@')
+        && name.chars().skip(1).all(|c| c.is_alphanumeric() || c == '_');
+    (!ty.is_empty() && is_ident).then_some((ty, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inject_directive_splits_into_type_and_property_name() {
+        assert_eq!(split_inject_directive("PriceService Prices"), Some(("PriceService", "Prices")));
+        assert_eq!(
+            split_inject_directive("IRepo<int, Order>  Orders ;"),
+            Some(("IRepo<int, Order>", "Orders"))
+        );
+        // Still being typed, or not a property name: no member, as before.
+        assert_eq!(split_inject_directive("PriceService"), None);
+        assert_eq!(split_inject_directive("IRepo<int, Order>"), None);
+        assert_eq!(split_inject_directive("PriceService Prices!"), None);
+    }
 
     #[test]
     fn razor_inline_markup_delegate_sanitizes_cleanly_without_syntax_errors() {

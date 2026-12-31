@@ -424,3 +424,134 @@ public static class ReaderHelper
         "Expected USES_TYPE/OF_TYPE in impact report:\n{yaml}"
     );
 }
+
+const PRICE_SERVICE: &str = r#"
+namespace Shop;
+
+public sealed class Order { }
+
+public interface IRepo<TKey, TItem>
+{
+    Task SaveAsync(TItem item);
+}
+
+public sealed class PriceService
+{
+    public Task ResetAsync() => Task.CompletedTask;
+    public Task RefreshAsync() => Task.CompletedTask;
+}
+"#;
+
+const CALLS_BY_NAME: &str = "MATCH (a:Method)-[:CALLS]->(b:Method) RETURN a.name, b.name";
+
+#[test]
+fn razor_inject_directive_types_the_receiver_of_calls_in_code_block() {
+    let ws = TempWorkspace::new("razor_inject");
+    ws.write("Shop.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.Web"></Project>"#);
+    ws.write("PriceService.cs", PRICE_SERVICE);
+    ws.write(
+        "Prices.razor",
+        r#"@page "/prices"
+@inject PriceService Prices
+@inject IRepo<int, Order> Orders
+
+<button @onclick="ResetClicked">Reset</button>
+
+@code {
+    private async Task ResetClicked() { await Prices.ResetAsync(); }
+
+    private async Task SaveClicked() { await Orders.SaveAsync(new Order()); }
+}
+"#,
+    );
+    // The explicit form always worked: both have to give the same edge.
+    ws.write(
+        "Explicit.razor",
+        r#"@page "/explicit"
+
+@code {
+    [Inject] private PriceService Prices { get; set; } = default!;
+
+    private async Task ExplicitClicked() { await Prices.ResetAsync(); }
+}
+"#,
+    );
+
+    let calls = query_pairs(&ws.scan(), CALLS_BY_NAME);
+
+    for (caller, callee) in [
+        ("ExplicitClicked", "ResetAsync"),
+        ("ResetClicked", "ResetAsync"),
+        ("SaveClicked", "SaveAsync"),
+    ] {
+        assert!(
+            calls.contains(&(caller.to_string(), callee.to_string())),
+            "missing {caller} -> {callee} in {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn csharp_var_bound_to_generic_service_resolution_types_the_receiver() {
+    let ws = TempWorkspace::new("di_var");
+    ws.write("Shop.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>"#);
+    ws.write("PriceService.cs", PRICE_SERVICE);
+    ws.write(
+        "Workers.cs",
+        r#"
+using Microsoft.Extensions.DependencyInjection;
+namespace Shop;
+
+public sealed class Workers(IServiceProvider sp)
+{
+    public async Task Required()
+    {
+        using var scope = sp.CreateScope();
+        var prices = scope.ServiceProvider.GetRequiredService<PriceService>();
+        await prices.ResetAsync();
+    }
+
+    public async Task Optional()
+    {
+        var prices = sp.GetService<PriceService>();
+        if (prices != null) await prices.ResetAsync();
+    }
+
+    public async Task RequiredKeyed()
+    {
+        var prices = sp.GetRequiredKeyedService<PriceService>("eu");
+        await prices.ResetAsync();
+    }
+
+    public async Task Keyed()
+    {
+        var prices = sp.GetKeyedService<PriceService>("eu");
+        await prices!.ResetAsync();
+    }
+
+    public async Task NestedGeneric()
+    {
+        var orders = sp.GetRequiredService<IRepo<int, Order>>();
+        await orders.SaveAsync(new Order());
+    }
+}
+"#,
+    );
+
+    let calls = query_pairs(&ws.scan(), CALLS_BY_NAME);
+
+    for (caller, callee) in [
+        ("Required", "ResetAsync"),
+        ("Optional", "ResetAsync"),
+        ("RequiredKeyed", "ResetAsync"),
+        ("Keyed", "ResetAsync"),
+        ("NestedGeneric", "SaveAsync"),
+    ] {
+        assert!(
+            calls.contains(&(caller.to_string(), callee.to_string())),
+            "missing {caller} -> {callee} in {calls:?}"
+        );
+    }
+    // Knowing the receiver must not link anything else of the same type.
+    assert!(!calls.iter().any(|(_, callee)| callee == "RefreshAsync"), "{calls:?}");
+}
