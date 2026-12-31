@@ -6361,7 +6361,9 @@ fn extract_if_narrowings(
             let rhs_parts: Vec<&str> = rhs.split_whitespace().collect();
             let ty_raw = rhs_parts.first().copied().unwrap_or("");
             let short = strip_generics(ty_raw);
-            if is_simple_var_path(var) && is_non_primitive_type(short) {
+            // `x is not null` / `x is not None` / `x is not Foo` is a negated test: `not` is the
+            // operator, never the type of `x`, and the branch keeps the type `x` already has.
+            if ty_raw != "not" && is_simple_var_path(var) && is_non_primitive_type(short) {
                 let bound = binding_type_name(ty_raw, language);
                 out.push((var.to_owned(), bound.clone()));
                 // Java/C# pattern variable: `if (x instanceof Foo f)` / `if (x is Foo f)`.
@@ -7680,6 +7682,13 @@ mod tests {
             vec![("tag".to_owned(), "JSONTag".to_owned())]
         );
         assert!(extract_if_narrowings("!(x instanceof JSXNode)", "typescript", &variants).is_empty());
+        // A null guard says nothing about the type: `not` must not be read as one.
+        assert!(extract_if_narrowings("prices is not null", "csharp", &variants).is_empty());
+        assert!(extract_if_narrowings("prices is not None", "python", &variants).is_empty());
+        assert_eq!(
+            extract_if_narrowings("a is not null && b is OrderContext", "csharp", &variants),
+            vec![("b".to_owned(), "OrderContext".to_owned())]
+        );
     }
 
     #[test]
